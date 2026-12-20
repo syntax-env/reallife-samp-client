@@ -799,6 +799,15 @@ static void DrainKcpLocked() {
                 if (evName == "CreateBrowser" && !args.empty() && args[0].type == kArgInt) {
                     int32_t realBid = args[0].intVal;
                     const char *urlStr = (args.size() >= 2 && args[1].type == kArgString) ? args[1].strVal.c_str() : "";
+                    bool focused = (args.size() >= 3 && args[2].type == kArgBool) ? args[2].boolVal : false;
+                    bool hidden = (args.size() >= 4 && args[3].type == kArgBool) ? args[3].boolVal : false;
+                    if (focused && !hidden) {
+                        g_sess.focusedBrowsers.insert(realBid);
+                        if (!g_sess.hasFocusedBrowser.load()) {
+                            g_sess.hasFocusedBrowser = true;
+                            CEF_LOGI("CEF interactive focus -> ON (via CreateBrowser id=%d)", realBid);
+                        }
+                    }
                     CEF_LOGI("  -> CreateBrowser id=%d url='%s'", realBid, urlStr);
                     if (g_sess.resourcesReady) {
                         std::vector<OmpArg> reply(3);
@@ -1183,6 +1192,9 @@ static void HandleHttpClient(SocketHandle c) {
 #else
     int flags = fcntl(c, F_GETFL, 0);
     if (flags >= 0) fcntl(c, F_SETFL, flags & ~O_NONBLOCK);
+    // Prevent speculative/idle WKWebView connections from blocking HttpServerLoop forever
+    struct timeval rcvTv = {0, 500000};
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rcvTv, sizeof(rcvTv));
 #ifdef SO_NOSIGPIPE
     int noSigPipe = 1;
     setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));

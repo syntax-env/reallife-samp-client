@@ -288,6 +288,9 @@ static void *GameThreadMain(void *arg)
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     printf("[GTASA-iOS] WKWebView CEF didFailProvisionalNavigation: %s\n",
            error.localizedDescription.UTF8String ?: "unknown");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        self.cefNavigated = NO;
+    });
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
