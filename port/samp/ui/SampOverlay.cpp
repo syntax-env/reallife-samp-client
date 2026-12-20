@@ -544,7 +544,7 @@ static void DrawQuickKeysBar(float sw, float sh) {
                     IM_COL32(255, 255, 255, 42), 1.0f);
     }
     // Crisp hairline outer rim
-    dl->AddRect(dMin, dMax, IM_COL32(255, 255, 255, 34), g_dockRadius, 0, 1.15f);
+    dl->AddRect(dMin, dMax, IM_COL32(255, 255, 255, 34), g_dockRadius, ImDrawCornerFlags_All, 1.15f);
 
     // 2. Subtle hairline vertical dividers between ergonomic groups (fade with dock morph)
     if (g_quickKeysAnim > 0.25f) {
