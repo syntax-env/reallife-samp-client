@@ -278,9 +278,19 @@ void Tick() {
         NavigateIfReady();
     }
     if (g_ready && g_navigated && g_visible) {
-        SyncOverlayGeometry(false);
-        bool wantFocus = OmpCefHandshake::HasFocusedBrowser();
-        SetWebViewInputEnabled(wantFocus);
+        static bool s_hiddenByMenu = false;
+        bool menuOpen = OmpCefHandshake::IsGameMenuActive();
+        if (menuOpen != s_hiddenByMenu) {
+            s_hiddenByMenu = menuOpen;
+            if (g_overlayHwnd) ShowWindow(g_overlayHwnd, menuOpen ? SW_HIDE : SW_SHOWNOACTIVATE);
+            if (g_controller) g_controller->put_IsVisible(menuOpen ? FALSE : TRUE);
+            if (menuOpen && g_parentHwnd) SetFocus(g_parentHwnd);
+        }
+        if (!menuOpen) {
+            SyncOverlayGeometry(false);
+            bool wantFocus = OmpCefHandshake::HasFocusedBrowser();
+            SetWebViewInputEnabled(wantFocus);
+        }
     }
 }
 

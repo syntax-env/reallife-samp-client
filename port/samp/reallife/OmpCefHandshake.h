@@ -31,6 +31,8 @@ void Stop();
 bool IsConnected();
 bool IsResourcesReady();
 bool HasFocusedBrowser();
+void SetGameMenuActive(bool active);
+bool IsGameMenuActive();
 DownloadProgress GetDownloadProgress();
 uint16_t GetHttpPort();
 int GetVfsResourceCount();

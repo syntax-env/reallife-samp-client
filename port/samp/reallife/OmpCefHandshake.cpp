@@ -504,6 +504,7 @@ struct Session {
     std::deque<std::string> eventQueue;
     std::unordered_set<int32_t> focusedBrowsers;
     std::atomic<bool> hasFocusedBrowser{false};
+    std::atomic<bool> gameMenuActive{false};
     bool keyCaptureEnabled = false;
     std::unordered_set<int32_t> enabledKeys;
 };
@@ -1189,6 +1190,10 @@ function rewriteUrl(url) {
 }
 function handleCmd(msg) {
   const ev = msg.event, args = msg.args || [];
+  if (ev === '__SetOverlayHidden') {
+    document.body.style.display = args[0] ? 'none' : '';
+    return;
+  }
   if (ev === 'CreateBrowser') {
     const id = args[0] ?? msg.browserId;
     const url = rewriteUrl(args[1] || '');
@@ -1640,6 +1645,16 @@ void Stop() {
 bool IsConnected() { return g_sess.connected.load(); }
 bool IsResourcesReady() { return g_sess.resourcesReady.load(); }
 bool HasFocusedBrowser() { return g_sess.hasFocusedBrowser.load(); }
+void SetGameMenuActive(bool active) {
+    bool prev = g_sess.gameMenuActive.exchange(active);
+    if (prev != active) {
+        std::string item = std::string("{\"browserId\":0,\"event\":\"__SetOverlayHidden\",\"args\":[") +
+                           (active ? "true" : "false") + "]}";
+        std::lock_guard<std::mutex> lk(g_sess.evMutex);
+        g_sess.eventQueue.push_back(std::move(item));
+    }
+}
+bool IsGameMenuActive() { return g_sess.gameMenuActive.load(); }
 
 DownloadProgress GetDownloadProgress() {
     std::lock_guard<std::mutex> lk(g_sess.progressMutex);

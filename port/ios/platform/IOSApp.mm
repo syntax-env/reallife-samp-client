@@ -358,7 +358,11 @@ static void *GameThreadMain(void *arg)
         }
     }
     if (self.cefNavigated) {
-        BOOL wantFocus = OmpCefHandshake::HasFocusedBrowser() ? YES : NO;
+        BOOL menuOpen = OmpCefHandshake::IsGameMenuActive() ? YES : NO;
+        if (self.cefWebView.hidden != menuOpen) {
+            self.cefWebView.hidden = menuOpen;
+        }
+        BOOL wantFocus = (!menuOpen && OmpCefHandshake::HasFocusedBrowser()) ? YES : NO;
         if (self.cefWebView.userInteractionEnabled != wantFocus) {
             self.cefWebView.userInteractionEnabled = wantFocus;
         }

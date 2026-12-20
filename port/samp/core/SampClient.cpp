@@ -34,6 +34,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Core/Camera.h"
 #include "Code/Core/Clock.h"
 #include "Code/Core/Game.h"
+#include "Code/FrontEnd/MobileMenu.h"
 #include "Code/Core/Pad.h"
 #include "Code/Core/Pools.h"
 #include "Code/Core/Timer.h"
@@ -2302,6 +2303,7 @@ static void OnRenderWorld() {
 }
 
 static void OnRender2D() {
+    OmpCefHandshake::SetGameMenuActive(gMobileMenu.IsActive() || gMobileMenu.DisplayingMap || gMobileMenu.isMapMode);
     SampOverlay::Render(RsGlobal.screenWidth, RsGlobal.screenHeight);
 }
 
