@@ -17,6 +17,7 @@
 #include "Code/Peds/CopPed.h"
 #include "Code/Peds/PlayerPed.h"
 #include "Code/Renderer/sprite2d.h"
+#include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"

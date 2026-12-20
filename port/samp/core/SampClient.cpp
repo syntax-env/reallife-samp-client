@@ -47,6 +47,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Renderer/Streaming.h"
 #include "Code/Renderer/Weather.h"
 #include "Code/Task/TaskCar.h"
+#include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
