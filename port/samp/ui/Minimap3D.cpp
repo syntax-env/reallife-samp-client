@@ -373,21 +373,31 @@ void Render(int screenWidth, int screenHeight) {
     CVector camFwd = TheCamera.GetMatrix().GetForward();
     float camAngle = atan2f(-camFwd.x, camFwd.y); // 0 = North (+Y), CCW positive
 
-    // Responsive GTA V bottom-left rectangle sizing
+    // Responsive GTA V rectangle sizing:
+    // - Windows PC: bottom-left (classic GTA V / FiveM PC)
+    // - Android & iOS: top-left (clear of bottom-left touch joystick & safe from notch)
     float sw = (float)screenWidth;
     float sh = (float)screenHeight;
     float mapW = ClampF(sw * 0.155f, 190.0f, 340.0f);
     float mapH = ClampF(mapW * 0.62f, 118.0f, 210.0f);
     float barH = ClampF(sh * 0.011f, 8.0f, 13.0f);
     float barGap = 4.0f;
-    float marginX = ClampF(sw * 0.016f, 16.0f, 36.0f);
-    float marginY = ClampF(sh * 0.022f, 16.0f, 34.0f);
-
     float framePad = 4.0f;
     float totalH = mapH + barGap + barH;
+
+#if defined(GTASA_WINDOWS) || defined(_WIN32)
+    float marginX = ClampF(sw * 0.016f, 16.0f, 36.0f);
+    float marginY = ClampF(sh * 0.022f, 16.0f, 34.0f);
     float mapLeft = marginX;
     float mapBottom = sh - marginY - barH - barGap;
     float mapTop = mapBottom - mapH;
+#else
+    float marginX = ClampF(sw * 0.026f, 22.0f, 56.0f);
+    float marginY = ClampF(sh * 0.028f, 18.0f, 36.0f);
+    float mapLeft = marginX;
+    float mapTop = marginY;
+    float mapBottom = mapTop + mapH;
+#endif
     float mapRight = mapLeft + mapW;
 
     PerspectiveMap pm;
