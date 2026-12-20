@@ -12,12 +12,25 @@ namespace OmpCefHandshake {
 
 using ReadyCallback = void (*)(const char *hostUrl);
 
+struct DownloadProgress {
+    bool active = false;
+    uint64_t fileDownloaded = 0;
+    uint64_t fileTotal = 0;
+    uint64_t totalDownloaded = 0;
+    uint64_t totalSize = 0;
+    double bytesPerSec = 0.0;
+    uint32_t filesDone = 0;
+    uint32_t filesTotal = 0;
+    char currentFile[128] = {};
+};
+
 void SetReadyCallback(ReadyCallback cb);
 void Start(const char *host, uint16_t gamePort, int32_t playerId);
 void Stop();
 bool IsConnected();
 bool IsResourcesReady();
 bool HasFocusedBrowser();
+DownloadProgress GetDownloadProgress();
 uint16_t GetHttpPort();
 std::string GetLocalHostUrl();
 

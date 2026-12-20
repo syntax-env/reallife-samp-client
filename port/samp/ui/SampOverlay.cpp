@@ -1,5 +1,6 @@
 #include "SampOverlay.h"
 #include "reallife/OmpCefHandshake.h"
+#include "reallife/OmpCefHandshake.h"
 #include "reallife/RealLifeProtocols.h"
 #include "reallife/SampVoiceClient.h"
 #if defined(_WIN32)
@@ -1252,6 +1253,111 @@ bool IsScoreboardOpen() {
     return g_scoreboardOpen;
 }
 
+static void FormatByteSize(uint64_t bytes, char *out, size_t outSz) {
+    if (bytes >= 1024ULL * 1024ULL) {
+        snprintf(out, outSz, "%.2f MB", (double)bytes / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        snprintf(out, outSz, "%.2f KB", (double)bytes / 1024.0);
+    } else {
+        snprintf(out, outSz, "%llu B", (unsigned long long)bytes);
+    }
+}
+
+static void DrawCefDownloadCard(float screenW, float screenH) {
+    OmpCefHandshake::DownloadProgress dp = OmpCefHandshake::GetDownloadProgress();
+    if (!dp.active) return;
+
+    float scale = screenH / 720.0f;
+    if (scale < 0.85f) scale = 0.85f;
+    if (scale > 1.35f) scale = 1.35f;
+
+    float cardW = screenW * 0.42f;
+    if (cardW < 360.0f * scale) cardW = 360.0f * scale;
+    if (cardW > 520.0f * scale) cardW = 520.0f * scale;
+    if (cardW > screenW - 32.0f) cardW = screenW - 32.0f;
+    float cardH = 148.0f * scale;
+
+    float x0 = (screenW - cardW) * 0.5f;
+    float y0 = (screenH - cardH) * 0.5f;
+    float x1 = x0 + cardW;
+    float y1 = y0 + cardH;
+    float pad = 20.0f * scale;
+    float rounding = 12.0f * scale;
+
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    float baseFontSz = ImGui::GetFontSize();
+
+    // Subtle drop shadow + dark rounded card matching reference UI
+    dl->AddRectFilled(ImVec2(x0 + 2.0f, y0 + 4.0f), ImVec2(x1 + 2.0f, y1 + 6.0f),
+                      IM_COL32(0, 0, 0, 110), rounding);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                      IM_COL32(22, 22, 25, 242), rounding);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1),
+                IM_COL32(255, 255, 255, 28), rounding, ImDrawCornerFlags_All, 1.0f);
+
+    float curY = y0 + 18.0f * scale;
+
+    // Title: "Downloading resources ..."
+    float titleSz = baseFontSz * 1.25f * scale;
+    dl->AddText(font, titleSz, ImVec2(x0 + pad, curY), IM_COL32(255, 255, 255, 255),
+                "Downloading resources ...");
+    curY += titleSz + 8.0f * scale;
+
+    // Subtitle: "12.34 MB / 33.63 MB  *  Total 12.34 MB / 33.63 MB"
+    char fileDoneBuf[32], fileTotBuf[32], totDoneBuf[32], totSzBuf[32];
+    FormatByteSize(dp.fileDownloaded, fileDoneBuf, sizeof(fileDoneBuf));
+    FormatByteSize(dp.fileTotal, fileTotBuf, sizeof(fileTotBuf));
+    FormatByteSize(dp.totalDownloaded, totDoneBuf, sizeof(totDoneBuf));
+    FormatByteSize(dp.totalSize, totSzBuf, sizeof(totSzBuf));
+
+    char subLine[160];
+    snprintf(subLine, sizeof(subLine), "%s / %s  \xE2\x80\xA2  Total %s / %s",
+             fileDoneBuf, fileTotBuf, totDoneBuf, totSzBuf);
+    float subSz = baseFontSz * 0.90f * scale;
+    dl->AddText(font, subSz, ImVec2(x0 + pad, curY), IM_COL32(195, 195, 204, 255), subLine);
+    curY += subSz + 14.0f * scale;
+
+    // Rounded orange progress bar
+    float barW = cardW - pad * 2.0f;
+    float barH = 10.0f * scale;
+    float barR = barH * 0.5f;
+    float frac = (dp.totalSize > 0) ? (float)((double)dp.totalDownloaded / (double)dp.totalSize) : 0.0f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
+    dl->AddRectFilled(ImVec2(x0 + pad, curY), ImVec2(x0 + pad + barW, curY + barH),
+                      IM_COL32(54, 54, 60, 255), barR);
+    if (frac > 0.005f) {
+        float fillW = barW * frac;
+        if (fillW < barH) fillW = barH;
+        dl->AddRectFilled(ImVec2(x0 + pad, curY), ImVec2(x0 + pad + fillW, curY + barH),
+                          IM_COL32(245, 130, 31, 255), barR);
+    }
+    curY += barH + 12.0f * scale;
+
+    // Bottom row: current filename left, percentage right
+    const char *fname = dp.currentFile[0] ? dp.currentFile : "Connecting to CEF...";
+    char pctBuf[16];
+    snprintf(pctBuf, sizeof(pctBuf), "%d%%", (int)(frac * 100.0f + 0.5f));
+    float smallSz = baseFontSz * 0.88f * scale;
+    dl->AddText(font, smallSz, ImVec2(x0 + pad, curY), IM_COL32(195, 195, 204, 255), fname);
+    ImVec2 pctSz = font->CalcTextSizeA(smallSz, FLT_MAX, 0.0f, pctBuf);
+    dl->AddText(font, smallSz, ImVec2(x1 - pad - pctSz.x, curY), IM_COL32(215, 215, 222, 255), pctBuf);
+    curY += smallSz + 6.0f * scale;
+
+    // Speed line: "129.10 KB/s" or "1.45 MB/s"
+    char speedBuf[48];
+    if (dp.bytesPerSec >= 1024.0 * 1024.0) {
+        snprintf(speedBuf, sizeof(speedBuf), "%.2f MB/s", dp.bytesPerSec / (1024.0 * 1024.0));
+    } else if (dp.bytesPerSec >= 1024.0) {
+        snprintf(speedBuf, sizeof(speedBuf), "%.2f KB/s", dp.bytesPerSec / 1024.0);
+    } else {
+        snprintf(speedBuf, sizeof(speedBuf), "%.0f B/s", dp.bytesPerSec);
+    }
+    dl->AddText(font, smallSz * 0.94f, ImVec2(x0 + pad, curY), IM_COL32(155, 155, 166, 255), speedBuf);
+}
+
 void Render(int screenWidth, int screenHeight) {
     if (screenWidth <= 0 || screenHeight <= 0) return;
     if (!g_imguiCreated) Init();
@@ -1360,6 +1466,7 @@ void Render(int screenWidth, int screenHeight) {
     DrawKillFeed((float)screenWidth);
     DrawScoreboard((float)screenWidth, (float)screenHeight);
     DrawDialogModal((float)screenWidth, (float)screenHeight);
+    DrawCefDownloadCard((float)screenWidth, (float)screenHeight);
 
     ImGui::Render();
     g_wantCaptureMouse = io.WantCaptureMouse || g_dialog.active || g_chatInputOpen;

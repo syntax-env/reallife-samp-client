@@ -52,6 +52,7 @@ static void InitIosFileLogging()
     signal(SIGBUS, IosCrashSignalHandler);
     signal(SIGABRT, IosCrashSignalHandler);
     signal(SIGILL, IosCrashSignalHandler);
+    signal(SIGPIPE, SIG_IGN);
 }
 
 #ifdef SAMP_BUILD
@@ -174,7 +175,7 @@ enum {
 }
 @end
 
-@interface RealLifeViewController : UIViewController <UITextFieldDelegate>
+@interface RealLifeViewController : UIViewController <UITextFieldDelegate, WKNavigationDelegate>
 @property (nonatomic, strong) GTASAGLView *glView;
 @property (nonatomic, strong) WKWebView *cefWebView;
 @property (nonatomic, strong) GTASAKeyboardField *keyboardField;
@@ -235,11 +236,15 @@ static void *GameThreadMain(void *arg)
     }
     self.cefWebView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:cfg];
     self.cefWebView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.cefWebView.navigationDelegate = self;
     self.cefWebView.opaque = NO;
     self.cefWebView.backgroundColor = [UIColor clearColor];
     self.cefWebView.scrollView.backgroundColor = [UIColor clearColor];
     self.cefWebView.scrollView.bounces = NO;
     self.cefWebView.scrollView.scrollEnabled = NO;
+    if (@available(iOS 11.0, *)) {
+        self.cefWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
     self.cefWebView.hidden = YES;
     self.cefWebView.userInteractionEnabled = NO;
     [self.view addSubview:self.cefWebView];
@@ -260,6 +265,33 @@ static void *GameThreadMain(void *arg)
                                                     repeats:YES];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    self.glView.frame = self.view.bounds;
+    self.cefWebView.frame = self.view.bounds;
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    printf("[GTASA-iOS] WKWebView CEF didFinishNavigation: %s (frame=%.0fx%.0f)\n",
+           webView.URL.absoluteString.UTF8String ?: "",
+           webView.frame.size.width, webView.frame.size.height);
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    printf("[GTASA-iOS] WKWebView CEF didFailProvisionalNavigation: %s\n",
+           error.localizedDescription.UTF8String ?: "unknown");
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    printf("[GTASA-iOS] WKWebView CEF didFailNavigation: %s\n",
+           error.localizedDescription.UTF8String ?: "unknown");
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    printf("[GTASA-iOS] WKWebView CEF content process terminated — reloading\n");
+    [webView reload];
+}
+
 - (void)pollCefAndKeyboard {
 #ifdef SAMP_BUILD
     if (!self.cefNavigated && OmpCefHandshake::IsResourcesReady()) {
@@ -268,9 +300,12 @@ static void *GameThreadMain(void *arg)
             self.cefNavigated = YES;
             NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:urlStr.c_str()]];
             if (url) {
+                self.cefWebView.frame = self.view.bounds;
                 self.cefWebView.hidden = NO;
+                [self.view bringSubviewToFront:self.cefWebView];
                 [self.cefWebView loadRequest:[NSURLRequest requestWithURL:url]];
-                printf("[GTASA-iOS] WKWebView CEF navigating to %s\n", urlStr.c_str());
+                printf("[GTASA-iOS] WKWebView CEF navigating to %s (frame=%.0fx%.0f)\n",
+                       urlStr.c_str(), self.cefWebView.frame.size.width, self.cefWebView.frame.size.height);
             }
         }
     }

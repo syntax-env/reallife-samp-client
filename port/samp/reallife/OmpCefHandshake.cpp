@@ -443,6 +443,16 @@ struct Session {
     uint64_t lastFileDataMs = 0;
     uint64_t lastRetryMs = 0;
     int downloadRetries = 0;
+    uint64_t totalManifestBytes = 0;
+    uint64_t completedBytes = 0;
+    uint64_t speedWindowStartMs = 0;
+    uint64_t speedWindowBytes = 0;
+    double speedBytesPerSec = 0.0;
+    std::string activeFileName;
+    uint64_t activeFileReceived = 0;
+    uint64_t activeFileTotal = 0;
+    std::mutex progressMutex;
+    DownloadProgress progressSnapshot;
     std::vector<std::pair<int32_t, std::string>> pendingBrowserAcks;
 
     std::mutex vfsMutex;
@@ -549,11 +559,35 @@ static bool LoadPakIntoVfsLocked(const std::string &resource, const uint8_t *byt
     return true;
 }
 
+static void UpdateProgressSnapshotLocked(bool active) {
+    uint64_t inFlight = 0;
+    for (const auto &kv : g_sess.assembling) {
+        inFlight += kv.second.receivedBytes;
+    }
+    DownloadProgress p{};
+    p.active = active;
+    p.fileDownloaded = g_sess.activeFileReceived;
+    p.fileTotal = g_sess.activeFileTotal;
+    p.totalDownloaded = g_sess.completedBytes + inFlight;
+    p.totalSize = g_sess.totalManifestBytes;
+    if (p.totalSize > 0 && p.totalDownloaded > p.totalSize) {
+        p.totalDownloaded = p.totalSize;
+    }
+    p.bytesPerSec = g_sess.speedBytesPerSec;
+    p.filesDone = (uint32_t)g_sess.completed.size();
+    p.filesTotal = (uint32_t)g_sess.manifest.size();
+    snprintf(p.currentFile, sizeof(p.currentFile), "%s", g_sess.activeFileName.c_str());
+
+    std::lock_guard<std::mutex> lk(g_sess.progressMutex);
+    g_sess.progressSnapshot = p;
+}
+
 static void FinishResourcesLocked() {
     if (g_sess.downloadStarted) {
         SendKcpLocked(EncodeClientEmit(0, "DownloadFinish", {}));
         g_sess.downloadStarted = false;
     }
+    UpdateProgressSnapshotLocked(false);
     std::vector<uint8_t> dc = {kTypeDownloadComplete};
     SendKcpLocked(dc);
     g_sess.resourcesReady = true;
@@ -597,9 +631,22 @@ static void DrainKcpLocked() {
             g_sess.expectedFiles.clear();
 
             std::vector<std::pair<std::string, std::string>> toReq;
+            g_sess.totalManifestBytes = 0;
+            g_sess.completedBytes = 0;
+            g_sess.speedWindowStartMs = NowMs();
+            g_sess.speedWindowBytes = 0;
+            g_sess.speedBytesPerSec = 0.0;
+            g_sess.activeFileName.clear();
+            g_sess.activeFileReceived = 0;
+            g_sess.activeFileTotal = 0;
             for (const auto &kv : g_sess.manifest) {
                 g_sess.expectedFiles[kv.first] = kv.second;
+                g_sess.totalManifestBytes += kv.second.size;
                 toReq.emplace_back(kv.second.resource, kv.second.path);
+                if (g_sess.activeFileName.empty()) {
+                    g_sess.activeFileName = kv.second.path.empty() ? kv.second.resource : kv.second.path;
+                    g_sess.activeFileTotal = kv.second.size;
+                }
             }
 
             if (toReq.empty()) {
@@ -609,6 +656,7 @@ static void DrainKcpLocked() {
                 g_sess.lastFileDataMs = NowMs();
                 g_sess.lastRetryMs = g_sess.lastFileDataMs;
                 g_sess.downloadRetries = 0;
+                UpdateProgressSnapshotLocked(true);
                 SendKcpLocked(EncodeClientEmit(0, "DownloadStart", {}));
                 std::vector<uint8_t> req;
                 WriteU8(req, kTypeRequestFiles);
@@ -641,10 +689,30 @@ static void DrainKcpLocked() {
                 af.present.assign((size_t)totalChunks, false);
             }
             if (!af.present[(size_t)chunkIdx]) {
+                size_t chunkSz = data.size();
                 af.chunks[(size_t)chunkIdx] = std::move(data);
                 af.present[(size_t)chunkIdx] = true;
-                af.receivedBytes += af.chunks[(size_t)chunkIdx].size();
-                g_sess.lastFileDataMs = NowMs();
+                af.receivedBytes += chunkSz;
+                uint64_t now = NowMs();
+                g_sess.lastFileDataMs = now;
+                g_sess.speedWindowBytes += chunkSz;
+                if (now >= g_sess.speedWindowStartMs + 500) {
+                    double dt = (double)(now - g_sess.speedWindowStartMs) / 1000.0;
+                    if (dt > 0.0) {
+                        double inst = (double)g_sess.speedWindowBytes / dt;
+                        g_sess.speedBytesPerSec = (g_sess.speedBytesPerSec > 0.0)
+                            ? (g_sess.speedBytesPerSec * 0.4 + inst * 0.6)
+                            : inst;
+                    }
+                    g_sess.speedWindowStartMs = now;
+                    g_sess.speedWindowBytes = 0;
+                }
+                const char *slash = strrchr(relPath.c_str(), '/');
+                g_sess.activeFileName = (slash && slash[1]) ? std::string(slash + 1)
+                                      : (!relPath.empty() ? relPath : resName);
+                g_sess.activeFileReceived = af.receivedBytes;
+                g_sess.activeFileTotal = af.meta.size;
+                UpdateProgressSnapshotLocked(true);
             }
             bool allPresent = true;
             for (bool ok : af.present) { if (!ok) { allPresent = false; break; } }
@@ -653,13 +721,16 @@ static void DrainKcpLocked() {
             std::vector<uint8_t> complete;
             complete.reserve((size_t)af.meta.size);
             for (const auto &c : af.chunks) complete.insert(complete.end(), c.begin(), c.end());
+            uint64_t metaSize = af.meta.size;
             g_sess.assembling.erase(key);
 
-            if (complete.size() == af.meta.size &&
+            if (complete.size() == metaSize &&
                 EqualsIgnoreCase(sha256Hex(complete.data(), complete.size()), af.meta.hash)) {
                 LoadPakIntoVfsLocked(resName, complete.data(), complete.size());
                 g_sess.completed.insert(key);
+                g_sess.completedBytes += metaSize;
                 g_sess.expectedFiles.erase(key);
+                UpdateProgressSnapshotLocked(g_sess.completed.size() < g_sess.manifest.size());
                 if (g_sess.completed.size() >= g_sess.manifest.size()) {
                     FinishResourcesLocked();
                 }
@@ -1112,6 +1183,10 @@ static void HandleHttpClient(SocketHandle c) {
 #else
     int flags = fcntl(c, F_GETFL, 0);
     if (flags >= 0) fcntl(c, F_SETFL, flags & ~O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    int noSigPipe = 1;
+    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+#endif
 #endif
     char reqBuf[16384];
     int total = 0;
@@ -1390,6 +1465,11 @@ void Stop() {
 bool IsConnected() { return g_sess.connected.load(); }
 bool IsResourcesReady() { return g_sess.resourcesReady.load(); }
 bool HasFocusedBrowser() { return g_sess.hasFocusedBrowser.load(); }
+
+DownloadProgress GetDownloadProgress() {
+    std::lock_guard<std::mutex> lk(g_sess.progressMutex);
+    return g_sess.progressSnapshot;
+}
 uint16_t GetHttpPort() { return g_sess.httpPort.load(); }
 
 bool OnKeyEvent(int32_t vkCode, int32_t scancode, bool isDown, int32_t modifiers) {

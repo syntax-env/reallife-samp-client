@@ -58,6 +58,8 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>RealLifeSA uses the microphone for in-game SampVoice chat.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>RealLifeSA uses local networking to connect to SA-MP servers and the embedded CEF UI bridge.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
