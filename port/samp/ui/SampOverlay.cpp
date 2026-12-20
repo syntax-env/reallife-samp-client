@@ -2368,6 +2368,15 @@ bool OnKeyEvent(int sampKey, bool pressed) {
         return true;
     }
 
+    // B: push-to-talk for SampVoice on PC (hold B to speak, release to stop)
+    if (sampKey == SAMP_KEY_B && !g_dialog.active && !g_chatInputOpen && !IsMicHudEditing()) {
+        if (SampVoiceClient::IsConnected() && !SampVoiceClient::IsServerMuted()) {
+            SampVoiceClient::SetTalking(pressed);
+            return true;
+        }
+        return false;
+    }
+
     // Hotkeys to open chat or toggle HUD elements when not already in a dialog or typing
     if (pressed && !g_dialog.active && !g_chatInputOpen) {
         if (sampKey == SAMP_KEY_F7) {
