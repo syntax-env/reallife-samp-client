@@ -219,6 +219,7 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
 void ClearPlayerAnimations(CPed *ped);
 void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, int sampBone,
                           const float offset[3], const float rot[3], const float scale[3]);
+void RenderAttachedObjectsForPed(CPed *ped);
 CPed *GetRemotePlayerPed(uint16_t playerId);
 
 // Per-frame interpolation & cleanup (called from SampClient::OnGameProcess)

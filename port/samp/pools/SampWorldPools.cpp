@@ -341,7 +341,6 @@ void ResetAll() {
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         if (g_attached[i].obj) {
             if (CObject *o = CPools::GetObjectPool().GetAt(g_attached[i].objHandle)) {
-                CWorld::Remove(o);
                 delete o;
             }
         }
@@ -1544,35 +1543,36 @@ void UpdateAll(float dt) {
         obj->UpdateRwMatrix();
         obj->UpdateRwFrame();
     }
+}
 
-    // Update attached objects on local + remote peds
+void RenderAttachedObjectsForPed(CPed *ped) {
+    if (!ped || !ped->m_pRwObject || !ped->m_nFlags.bIsVisible) return;
+    bool any = false;
+    for (int i = 0; i < kMaxAttachedObjects; ++i) {
+        if (g_attached[i].active && g_attached[i].ped == ped) { any = true; break; }
+    }
+    if (!any) return;
+
+    ped->UpdateRpHAnim();
+    RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump((RpClump *)ped->m_pRwObject);
+    if (!hier) return;
+    RwMatrix *boneMats = RpHAnimHierarchyGetMatrixArray(hier);
+    if (!boneMats) return;
+
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         AttachedObjectSlot &a = g_attached[i];
-        if (!a.active) continue;
+        if (!a.active || a.ped != ped) continue;
         CObject *obj = (a.objHandle >= 0) ? CPools::GetObjectPool().GetAt(a.objHandle) : nullptr;
-        if (!obj) {
+        if (!obj || !obj->m_pRwObject) {
             a.active = false;
             a.obj = nullptr;
             a.objHandle = -1;
             continue;
         }
-        bool pedValid = (a.ped == localPed);
-        if (!pedValid && a.ped) {
-            for (int p = 0; p < kMaxPlayers; ++p) {
-                if (g_players[p].streamedIn && g_players[p].ped == a.ped) { pedValid = true; break; }
-            }
-        }
-        if (!pedValid || !a.ped->m_pRwObject || !a.ped->m_nFlags.bIsVisible) {
-            obj->m_nFlags.bIsVisible = false;
-            continue;
-        }
-        a.ped->UpdateRpHAnim();
-        RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump((RpClump *)a.ped->m_pRwObject);
-        if (!hier) { obj->m_nFlags.bIsVisible = false; continue; }
         int idx = RpHAnimIDGetIndex(hier, a.internalBone);
-        if (idx < 0) { obj->m_nFlags.bIsVisible = false; continue; }
+        if (idx < 0) continue;
 
-        RwMatrix *bm = &RpHAnimHierarchyGetMatrixArray(hier)[idx];
+        RwMatrix *bm = &boneMats[idx];
         RwMatrix fm = *bm;
         RwV3d finalPos;
         finalPos.x = bm->pos.x + bm->right.x * a.offset[0] + bm->up.x * a.offset[1] + bm->at.x * a.offset[2];
@@ -1593,6 +1593,7 @@ void UpdateAll(float dt) {
         obj->m_nFlags.bIsVisible = true;
         obj->UpdateRwMatrix();
         obj->UpdateRwFrame();
+        obj->Render();
     }
 }
 
@@ -1909,7 +1910,6 @@ void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, in
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         if (g_attached[i].active && g_attached[i].ped == ped && g_attached[i].slot == slot) {
             if (CObject *o = CPools::GetObjectPool().GetAt(g_attached[i].objHandle)) {
-                CWorld::Remove(o);
                 delete o;
             }
             g_attached[i] = AttachedObjectSlot{};
@@ -1926,7 +1926,8 @@ void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, in
     obj->SetUsesCollision(false);
     CVector pos = ped->GetPosition();
     obj->SetPosition(pos);
-    CWorld::Add(obj);
+    // Do NOT add to CWorld — rendered directly in RenderAttachedObjectsForPed() so
+    // stale CWorld sectors never cull attached objects when the player moves/rotates camera.
 
     AttachedObjectSlot &a = g_attached[freeIdx];
     a.active = true;

@@ -2965,6 +2965,12 @@ static void OnGameShutdown() {
 
 }  // namespace
 
+static bool OnRenderPed(void *ped) {
+    bool replaced = RealLifeProtocols::OnRenderPed(ped);
+    SampWorldPools::RenderAttachedObjectsForPed(reinterpret_cast<CPed *>(ped));
+    return replaced;
+}
+
 void RegisterClientHooks() {
     SampEngineHooks &h = SampGetEngineHooks();
     h.on_game_init_once = OnGameInitOnce;
@@ -2972,7 +2978,7 @@ void RegisterClientHooks() {
     h.on_game_process = OnGameProcess;
     h.on_render_world = OnRenderWorld;
     h.on_render_2d = OnRender2D;
-    h.on_render_ped = RealLifeProtocols::OnRenderPed;
+    h.on_render_ped = OnRenderPed;
     h.on_touch_event = OnTouchEvent;
     h.on_game_shutdown = OnGameShutdown;
 }
