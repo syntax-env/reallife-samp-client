@@ -16,3 +16,8 @@
 #ifndef OPENAL_DEPRECATED
 #define OPENAL_DEPRECATED
 #endif
+
+// zlib-1.1.3 zconf.h skips `typedef unsigned char Byte;` when TARGET_OS_MAC is defined.
+#ifndef __OBJC__
+typedef unsigned char Byte;
+#endif
