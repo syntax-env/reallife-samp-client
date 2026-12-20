@@ -26,9 +26,17 @@ RenderQueue::RenderQueue()
       useMutex(true)
 {
     commandMutex = OS_MutexCreate("RenderCommand");
+#ifdef SAMP_BUILD
+    // High-poly custom SA-MP / Binco skinned meshes can exceed 1 MB per vertex buffer.
+    // Start with an 8 MB command ring buffer (and allow GrowTo() if an even larger upload arrives).
+    const size_t initialQueueBytes = 0x800000;
+    queueStart = (char *)malloc(initialQueueBytes);
+    queueEnd = queueStart + initialQueueBytes;
+#else
     // 512 KB of commands on low-spec devices, else 1 MB
     queueStart = (char *)malloc(IsLowSpecDevice() ? 0x80000 : 0x100000);
     queueEnd = queueStart + (IsLowSpecDevice() ? 0x80000 : 0x100000);
+#endif
     renderPointer = queueStart;
     mainPointer = queueStart;
     mainWorkPointer = queueStart;
@@ -100,6 +108,31 @@ void RenderQueue::Flush()
     else
         Reset();
 }
+
+#ifdef SAMP_BUILD
+void RenderQueue::GrowTo(unsigned int minCapacity)
+{
+    Flush();
+    if (useMutex)
+        OS_MutexObtain(commandMutex);
+    size_t curCap = (size_t)(queueEnd - queueStart);
+    if (minCapacity > curCap)
+    {
+        char *newBuf = (char *)malloc(minCapacity);
+        if (newBuf)
+        {
+            free(queueStart);
+            queueStart = newBuf;
+            queueEnd = newBuf + minCapacity;
+            renderPointer = newBuf;
+            mainPointer = newBuf;
+            mainWorkPointer = newBuf;
+        }
+    }
+    if (useMutex)
+        OS_MutexRelease(commandMutex);
+}
+#endif
 
 void RenderQueue::Finish()
 {

@@ -133,7 +133,14 @@ struct RenderQueue
     {
         if (!HasFree(size))
             Flush();
+#ifdef SAMP_BUILD
+        if (!HasFree(size))
+            GrowTo(size + RQ_ALIGN_MASK + 0x100000);
+#endif
     }
+#ifdef SAMP_BUILD
+    void GrowTo(unsigned int minCapacity);
+#endif
     bool HasFree(unsigned int size) { return mainPointer + size + RQ_ALIGN_MASK <= queueEnd; }
     static void Initialize();
     static void Kill();
