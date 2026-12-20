@@ -387,7 +387,7 @@ static int g_chatVisMode = 0; // 0 = full, 1 = no background, 2 = hidden (SA-MP 
 static bool g_killFeedVisible = true; // SA-MP F9 toggle
 static bool g_hideHudHeld = false; // SA-MP F10 hold to hide HUD
 
-#if !defined(_WIN32)
+#if defined(__ANDROID__) || defined(__APPLE__)
 // Collapsible circular SA-MP extra-keys bar (Android & iOS touch HUD, matching
 // the circular translucent strip below the top-left minimap).
 struct QuickKeyBtn {
@@ -1659,7 +1659,7 @@ void Render(int screenWidth, int screenHeight) {
 
     if (!g_hideHudHeld) {
         Minimap3D::Render(screenWidth, screenHeight);
-#if !defined(_WIN32)
+#if defined(__ANDROID__) || defined(__APPLE__)
         DrawQuickKeysBar((float)screenWidth, (float)screenHeight);
 #endif
     }
@@ -1671,7 +1671,7 @@ void Render(int screenWidth, int screenHeight) {
 }
 
 bool OnTouch(int actionType, int pointerId, int x, int y) {
-#if !defined(_WIN32)
+#if defined(__ANDROID__) || defined(__APPLE__)
     if (HandleQuickKeysTouch(actionType, pointerId, x, y)) {
         return true;
     }
