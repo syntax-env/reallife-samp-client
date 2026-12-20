@@ -446,7 +446,7 @@ static inline float ClampQk(float v, float lo, float hi) {
 }
 
 static void LayoutQuickKeys(float sw, float sh) {
-    // Pixel-locked to Minimap3D's exact top-left outer frame
+    // Anchored beneath Minimap3D's top-left outer frame with generous thumb-friendly sizing
     float mapW = ClampQk(sw * 0.155f, 190.0f, 340.0f);
     float mapH = ClampQk(mapW * 0.62f, 118.0f, 210.0f);
     float barH = ClampQk(sh * 0.011f, 8.0f, 13.0f);
@@ -455,28 +455,31 @@ static void LayoutQuickKeys(float sw, float sh) {
     float marginX = ClampQk(sw * 0.026f, 22.0f, 56.0f);
     float marginY = ClampQk(sh * 0.028f, 18.0f, 36.0f);
 
-    g_deckLeft = marginX - framePad;
-    g_deckRight = marginX + mapW + framePad;
-    float deckW = g_deckRight - g_deckLeft;
+    // Ensure at least ~244-356px deck width so each of the 3 columns is >= 72px wide
+    float minComfortW = ClampQk(sw * 0.21f, 244.0f, 356.0f);
+    float deckW = (mapW + framePad * 2.0f) > minComfortW ? (mapW + framePad * 2.0f) : minComfortW;
 
-    g_deckTop = marginY + mapH + barGap + barH + framePad + 8.0f;
-    float headerH = ClampQk(sh * 0.032f, 30.0f, 38.0f);
+    g_deckLeft = marginX - framePad;
+    g_deckRight = g_deckLeft + deckW;
+
+    g_deckTop = marginY + mapH + barGap + barH + framePad + 9.0f;
+    float headerH = ClampQk(sh * 0.038f, 34.0f, 44.0f);
     g_headerBottom = g_deckTop + headerH;
 
-    float padX = 6.0f;
-    float padY = 6.0f;
-    float gapX = 5.0f;
-    float gapY = 5.0f;
+    float padX = 8.0f;
+    float padY = 8.0f;
+    float gapX = 7.0f;
+    float gapY = 7.0f;
 
     float keyW = (deckW - padX * 2.0f - gapX * (float)(kQuickKeyCols - 1)) / (float)kQuickKeyCols;
-    float keyH = ClampQk(sh * 0.044f, 40.0f, 48.0f);
+    float keyH = ClampQk(sh * 0.054f, 48.0f, 60.0f);
 
-    // Keep deck clear of bottom-left virtual analog stick on compact displays
-    float maxDeckBottom = sh * 0.54f;
+    // Keep deck clear of bottom-left virtual analog stick while preserving >= 44px touch targets
+    float maxDeckBottom = sh * 0.58f;
     float rawGridH = padY * 2.0f + keyH * (float)kQuickKeyRows + gapY * (float)(kQuickKeyRows - 1);
     if (g_headerBottom + rawGridH > maxDeckBottom) {
         float avail = maxDeckBottom - g_headerBottom - padY * 2.0f - gapY * (float)(kQuickKeyRows - 1);
-        keyH = ClampQk(avail / (float)kQuickKeyRows, 32.0f, keyH);
+        keyH = ClampQk(avail / (float)kQuickKeyRows, 44.0f, keyH);
         rawGridH = padY * 2.0f + keyH * (float)kQuickKeyRows + gapY * (float)(kQuickKeyRows - 1);
     }
 
@@ -498,7 +501,7 @@ static void LayoutQuickKeys(float sw, float sh) {
 static void DrawQuickKeysBar(float sw, float sh) {
     if (g_dialog.active || g_chatInputOpen) return;
 
-    // Smooth ~170ms exponential spring easing for accordion & mechanical keyswitch physics
+    // Smooth ~170ms exponential spring easing for accordion & tactile keyswitch physics
     float dt = ImGui::GetIO().DeltaTime;
     if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
     float targetExp = g_quickKeysExpanded ? 1.0f : 0.0f;
@@ -527,79 +530,85 @@ static void DrawQuickKeysBar(float sw, float sh) {
     ImFont *font = ImGui::GetFont();
     float baseFontSz = ImGui::GetFontSize();
 
-    const float deckRad = 7.0f;
-    const float keyRad = 5.0f;
+    float headerH = g_headerBottom - g_deckTop;
+    float deckRad = ClampQk(headerH * 0.48f, 15.0f, 20.0f);
+    float keyHBase = g_quickKeys[0].y1 - g_quickKeys[0].y0;
+    float keyRad = ClampQk(keyHBase * 0.36f, 13.0f, 20.0f);
 
-    // 1. Architectural Slate-Obsidian Deck Frame (matches Minimap3D)
+    // 1. Rounded Obsidian-Slate Glass Deck Frame
     ImVec2 dMin(g_deckLeft, g_deckTop);
     ImVec2 dMax(g_deckRight, g_deckBottom);
 
     // Soft grounded shadow (tinted dark slate, never pure black)
-    dl->AddRectFilled(ImVec2(dMin.x, dMin.y + 2.5f), ImVec2(dMax.x, dMax.y + 3.5f),
-                      IM_COL32(5, 8, 14, 125), deckRad);
+    dl->AddRectFilled(ImVec2(dMin.x, dMin.y + 3.0f), ImVec2(dMax.x, dMax.y + 4.5f),
+                      IM_COL32(5, 8, 14, 128), deckRad);
     // Translucent obsidian-slate surface
-    dl->AddRectFilled(dMin, dMax, IM_COL32(13, 17, 25, 184), deckRad);
+    dl->AddRectFilled(dMin, dMax, IM_COL32(14, 18, 27, 188), deckRad);
     // 1px top inner specular refraction highlight
     dl->AddLine(ImVec2(dMin.x + deckRad, dMin.y + 1.0f),
                 ImVec2(dMax.x - deckRad, dMin.y + 1.0f),
-                IM_COL32(255, 255, 255, 44), 1.0f);
+                IM_COL32(255, 255, 255, 46), 1.0f);
     // Hairline outer frame border
-    dl->AddRect(dMin, dMax, IM_COL32(255, 255, 255, 30), deckRad, ImDrawCornerFlags_All, 1.0f);
+    dl->AddRect(dMin, dMax, IM_COL32(255, 255, 255, 34), deckRad, ImDrawCornerFlags_All, 1.1f);
 
-    // 2. Compact Header Strip (Toggle Handle)
+    // 2. Rounded Header Strip (Easy-to-tap Toggle Handle)
     {
         float hMidY = (g_deckTop + g_headerBottom) * 0.5f;
         if (g_quickHeaderPressAnim > 0.01f) {
-            uint8_t hTintA = (uint8_t)(g_quickHeaderPressAnim * 36.0f);
+            uint8_t hTintA = (uint8_t)(g_quickHeaderPressAnim * 40.0f);
             dl->AddRectFilled(dMin, ImVec2(dMax.x, g_headerBottom),
                               IM_COL32(232, 154, 60, hTintA), deckRad,
                               g_quickKeysAnim > 0.1f ? ImDrawCornerFlags_Top : ImDrawCornerFlags_All);
         }
 
-        // Crisp 2x2 vector grid glyph on the left (zero emoji)
-        float gx = g_deckLeft + 11.0f;
-        float gy = hMidY - 4.0f;
-        float sq = 3.0f;
-        float sg = 2.0f;
-        ImU32 glyphCol = g_quickKeysExpanded ? IM_COL32(232, 154, 60, 225) : IM_COL32(168, 179, 196, 200);
-        dl->AddRectFilled(ImVec2(gx, gy), ImVec2(gx + sq, gy + sq), glyphCol, 0.8f);
-        dl->AddRectFilled(ImVec2(gx + sq + sg, gy), ImVec2(gx + sq * 2.0f + sg, gy + sq), glyphCol, 0.8f);
-        dl->AddRectFilled(ImVec2(gx, gy + sq + sg), ImVec2(gx + sq, gy + sq * 2.0f + sg), glyphCol, 0.8f);
-        dl->AddRectFilled(ImVec2(gx + sq + sg, gy + sq + sg), ImVec2(gx + sq * 2.0f + sg, gy + sq * 2.0f + sg), glyphCol, 0.8f);
+        // Crisp 2x2 rounded dot-grid glyph on the left
+        float gx = g_deckLeft + 15.0f;
+        float gy = hMidY - 3.2f;
+        float dotR = 1.9f;
+        float dg = 6.4f;
+        ImU32 glyphCol = g_quickKeysExpanded ? IM_COL32(232, 154, 60, 230) : IM_COL32(172, 184, 202, 205);
+        dl->AddCircleFilled(ImVec2(gx, gy), dotR, glyphCol, 10);
+        dl->AddCircleFilled(ImVec2(gx + dg, gy), dotR, glyphCol, 10);
+        dl->AddCircleFilled(ImVec2(gx, gy + dg), dotR, glyphCol, 10);
+        dl->AddCircleFilled(ImVec2(gx + dg, gy + dg), dotR, glyphCol, 10);
 
         // Micro-label "KEYS"
         if (font) {
-            float labelSz = ClampQk((g_headerBottom - g_deckTop) * 0.36f, 11.0f, 13.5f);
+            float labelSz = ClampQk(headerH * 0.36f, 12.0f, 14.5f);
             if (labelSz > baseFontSz) labelSz = baseFontSz;
             const char *title = "KEYS";
             ImVec2 tsz = font->CalcTextSizeA(labelSz, FLT_MAX, 0.0f, title);
-            ImU32 titleCol = g_quickKeysExpanded ? IM_COL32(236, 240, 246, 220) : IM_COL32(180, 190, 206, 210);
-            dl->AddText(font, labelSz, ImVec2(gx + 14.0f, hMidY - tsz.y * 0.5f), titleCol, title);
+            ImU32 titleCol = g_quickKeysExpanded ? IM_COL32(240, 244, 250, 230) : IM_COL32(186, 196, 212, 215);
+            dl->AddText(font, labelSz, ImVec2(gx + 15.0f, hMidY - tsz.y * 0.5f), titleCol, title);
         }
 
-        // Right-side animated chevron (^ when expanded, v when collapsed)
-        float cx = g_deckRight - 15.0f;
-        float chevW = 4.2f;
-        float chevH = 2.6f * (2.0f * g_quickKeysAnim - 1.0f); // +2.6 = up (^), -2.6 = down (v)
-        ImU32 chevCol = IM_COL32(188, 198, 214, 215);
-        dl->AddLine(ImVec2(cx - chevW, hMidY + chevH * 0.5f), ImVec2(cx, hMidY - chevH * 0.5f), chevCol, 1.6f);
-        dl->AddLine(ImVec2(cx, hMidY - chevH * 0.5f), ImVec2(cx + chevW, hMidY + chevH * 0.5f), chevCol, 1.6f);
+        // Right-side circular chevron pill badge
+        float pillR = ClampQk(headerH * 0.32f, 10.0f, 13.0f);
+        float cx = g_deckRight - 14.0f - pillR * 0.4f;
+        dl->AddCircleFilled(ImVec2(cx, hMidY), pillR, IM_COL32(255, 255, 255, 18), 20);
+        dl->AddCircle(ImVec2(cx, hMidY), pillR, IM_COL32(255, 255, 255, 32), 20, 1.0f);
+
+        float chevW = pillR * 0.42f;
+        float chevH = pillR * 0.28f * (2.0f * g_quickKeysAnim - 1.0f); // + = up (^), - = down (v)
+        ImU32 chevCol = IM_COL32(226, 234, 246, 230);
+        dl->AddLine(ImVec2(cx - chevW, hMidY + chevH * 0.5f), ImVec2(cx, hMidY - chevH * 0.5f), chevCol, 1.8f);
+        dl->AddLine(ImVec2(cx, hMidY - chevH * 0.5f), ImVec2(cx + chevW, hMidY + chevH * 0.5f), chevCol, 1.8f);
 
         // Active TAB indicator dot in header when collapsed and scoreboard is open
         if (g_scoreboardOpen && g_quickKeysAnim < 0.5f) {
-            dl->AddCircleFilled(ImVec2(cx - 13.0f, hMidY), 2.8f, IM_COL32(232, 154, 60, 240), 10);
+            dl->AddCircleFilled(ImVec2(cx - pillR - 9.0f, hMidY), 3.2f, IM_COL32(232, 154, 60, 245), 12);
         }
 
         // Subtle hairline divider below header when expanded
         if (g_quickKeysAnim > 0.12f) {
-            uint8_t divA = (uint8_t)(ClampQk((g_quickKeysAnim - 0.12f) / 0.88f, 0.0f, 1.0f) * 26.0f);
-            dl->AddLine(ImVec2(g_deckLeft + 6.0f, g_headerBottom),
-                        ImVec2(g_deckRight - 6.0f, g_headerBottom),
+            uint8_t divA = (uint8_t)(ClampQk((g_quickKeysAnim - 0.12f) / 0.88f, 0.0f, 1.0f) * 28.0f);
+            dl->AddLine(ImVec2(g_deckLeft + 10.0f, g_headerBottom),
+                        ImVec2(g_deckRight - 10.0f, g_headerBottom),
                         IM_COL32(255, 255, 255, divA), 1.0f);
         }
     }
 
-    // 3. 3x3 Precision Mechanical Keycaps (staggered row reveal)
+    // 3. 3x3 Deeply-Rounded Tactile Keycaps (staggered row reveal)
     if (g_quickKeysAnim <= 0.05f) return;
 
     for (int i = 0; i < kQuickKeyCount; ++i) {
@@ -611,11 +620,12 @@ static void DrawQuickKeysBar(float sw, float sh) {
         if (reveal <= 0.02f) continue;
 
         float slideY = (1.0f - reveal) * -6.0f;
-        float pressY = b.pressAnim * 1.6f;
-        float lipH = (1.0f - b.pressAnim) * 2.0f;
+        float pressY = b.pressAnim * 1.8f;
+        float pressInset = b.pressAnim * 1.2f;
+        float lipH = (1.0f - b.pressAnim) * 2.4f;
 
-        ImVec2 kMin(b.x0, b.y0 + slideY + pressY);
-        ImVec2 kMax(b.x1, b.y1 + slideY + pressY - lipH);
+        ImVec2 kMin(b.x0 + pressInset, b.y0 + slideY + pressY + pressInset * 0.5f);
+        ImVec2 kMax(b.x1 - pressInset, b.y1 + slideY + pressY - lipH - pressInset * 0.5f);
 
         // Guard against any overflow past the animating deck bottom (RwIm2D has no scissor)
         if (kMax.y > g_deckBottom - 2.0f) continue;
@@ -623,19 +633,19 @@ static void DrawQuickKeysBar(float sw, float sh) {
         bool isActive = b.pressed || (b.isScoreboard && g_scoreboardOpen);
         float alphaF = reveal;
 
-        // Expanding rounded-rect tap pulse
+        // Expanding rounded-squircle tap pulse
         if (b.rippleAnim > 0.0f && b.rippleAnim < 1.0f) {
-            float expand = 4.0f * b.rippleAnim;
-            uint8_t ripA = (uint8_t)((1.0f - b.rippleAnim) * 115.0f * alphaF);
+            float expand = 4.5f * b.rippleAnim;
+            uint8_t ripA = (uint8_t)((1.0f - b.rippleAnim) * 120.0f * alphaF);
             ImU32 ripCol = b.isEscape ? IM_COL32(217, 91, 91, ripA) : IM_COL32(232, 154, 60, ripA);
             dl->AddRect(ImVec2(kMin.x - expand, kMin.y - expand),
                         ImVec2(kMax.x + expand, kMax.y + expand),
-                        ripCol, keyRad + expand * 0.4f, ImDrawCornerFlags_All, 1.3f);
+                        ripCol, keyRad + expand * 0.45f, ImDrawCornerFlags_All, 1.4f);
         }
 
         // Keyswitch physical base/lip (compresses away when pressed)
         if (lipH > 0.25f) {
-            dl->AddRectFilled(ImVec2(b.x0, b.y0 + slideY + 2.0f),
+            dl->AddRectFilled(ImVec2(b.x0, b.y0 + slideY + 2.5f),
                               ImVec2(b.x1, b.y1 + slideY),
                               IM_COL32(5, 8, 14, (uint8_t)(165.0f * alphaF)), keyRad);
         }
@@ -643,73 +653,75 @@ static void DrawQuickKeysBar(float sw, float sh) {
         // Keycap face fill
         ImU32 fillCol;
         if (b.isEscape) {
-            fillCol = isActive ? IM_COL32(196, 66, 66, (uint8_t)(155.0f * alphaF))
-                               : IM_COL32(42, 24, 29, (uint8_t)(212.0f * alphaF));
+            fillCol = isActive ? IM_COL32(196, 66, 66, (uint8_t)(165.0f * alphaF))
+                               : IM_COL32(46, 25, 31, (uint8_t)(218.0f * alphaF));
         } else if (isActive) {
-            fillCol = IM_COL32(232, 154, 60, (uint8_t)(64.0f * alphaF));
+            fillCol = IM_COL32(232, 154, 60, (uint8_t)(70.0f * alphaF));
         } else if (b.group == QKG_INTERACT) {
-            fillCol = IM_COL32(27, 34, 48, (uint8_t)(220.0f * alphaF));
+            fillCol = IM_COL32(30, 38, 54, (uint8_t)(224.0f * alphaF));
         } else {
-            fillCol = IM_COL32(21, 27, 38, (uint8_t)(212.0f * alphaF));
+            fillCol = IM_COL32(23, 30, 42, (uint8_t)(216.0f * alphaF));
         }
         dl->AddRectFilled(kMin, kMax, fillCol, keyRad);
 
         // Top 1px inner edge highlight on keycap face
         ImU32 topSpec = isActive
-            ? (b.isEscape ? IM_COL32(255, 195, 195, (uint8_t)(80.0f * alphaF))
-                          : IM_COL32(255, 224, 178, (uint8_t)(82.0f * alphaF)))
-            : IM_COL32(255, 255, 255, (uint8_t)(30.0f * alphaF));
-        dl->AddLine(ImVec2(kMin.x + keyRad, kMin.y + 1.0f),
-                    ImVec2(kMax.x - keyRad, kMin.y + 1.0f),
-                    topSpec, 1.0f);
+            ? (b.isEscape ? IM_COL32(255, 195, 195, (uint8_t)(86.0f * alphaF))
+                          : IM_COL32(255, 224, 178, (uint8_t)(88.0f * alphaF)))
+            : IM_COL32(255, 255, 255, (uint8_t)(34.0f * alphaF));
+        if (kMax.x - kMin.x > keyRad * 2.0f) {
+            dl->AddLine(ImVec2(kMin.x + keyRad, kMin.y + 1.0f),
+                        ImVec2(kMax.x - keyRad, kMin.y + 1.0f),
+                        topSpec, 1.0f);
+        }
 
         // Hairline keycap border
         ImU32 borderCol;
-        float borderThick = isActive ? 1.45f : 1.0f;
+        float borderThick = isActive ? 1.6f : 1.1f;
         if (b.isEscape) {
-            borderCol = isActive ? IM_COL32(238, 112, 112, (uint8_t)(245.0f * alphaF))
-                                 : IM_COL32(217, 91, 91, (uint8_t)(110.0f * alphaF));
+            borderCol = isActive ? IM_COL32(238, 112, 112, (uint8_t)(248.0f * alphaF))
+                                 : IM_COL32(217, 91, 91, (uint8_t)(122.0f * alphaF));
         } else if (isActive) {
-            borderCol = IM_COL32(232, 154, 60, (uint8_t)(240.0f * alphaF));
+            borderCol = IM_COL32(232, 154, 60, (uint8_t)(245.0f * alphaF));
         } else {
-            borderCol = IM_COL32(255, 255, 255, (uint8_t)(28.0f * alphaF));
+            borderCol = IM_COL32(255, 255, 255, (uint8_t)(34.0f * alphaF));
         }
         dl->AddRect(kMin, kMax, borderCol, keyRad, ImDrawCornerFlags_All, borderThick);
 
-        // Crisp centered keycap legend
+        // Crisp, bold, easy-to-read centered keycap legend
         if (font) {
             float kh = kMax.y - kMin.y;
             size_t len = strlen(b.label);
-            float fontSz = ClampQk(kh * (len >= 3 ? 0.34f : 0.40f), 11.5f, 17.0f);
-            if (fontSz > baseFontSz * 1.25f) fontSz = baseFontSz * 1.25f;
+            float fontSz = ClampQk(kh * (len >= 3 ? 0.34f : 0.42f), 13.5f, 20.0f);
+            if (fontSz > baseFontSz * 1.45f) fontSz = baseFontSz * 1.45f;
             ImVec2 sz = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, b.label);
             ImVec2 pos((kMin.x + kMax.x - sz.x) * 0.5f, (kMin.y + kMax.y - sz.y) * 0.5f);
 
             ImU32 textCol;
             if (isActive) {
                 textCol = b.isEscape ? IM_COL32(255, 238, 238, (uint8_t)(255.0f * alphaF))
-                                     : IM_COL32(255, 226, 182, (uint8_t)(255.0f * alphaF));
+                                     : IM_COL32(255, 228, 186, (uint8_t)(255.0f * alphaF));
             } else if (b.isEscape) {
-                textCol = IM_COL32(242, 176, 176, (uint8_t)(235.0f * alphaF));
+                textCol = IM_COL32(246, 182, 182, (uint8_t)(240.0f * alphaF));
             } else if (b.group == QKG_INTERACT) {
-                textCol = IM_COL32(244, 247, 252, (uint8_t)(242.0f * alphaF));
+                textCol = IM_COL32(246, 249, 254, (uint8_t)(248.0f * alphaF));
             } else {
-                textCol = IM_COL32(208, 218, 232, (uint8_t)(232.0f * alphaF));
+                textCol = IM_COL32(214, 224, 238, (uint8_t)(238.0f * alphaF));
             }
 
-            dl->AddText(font, fontSz, ImVec2(pos.x, pos.y + 1.0f),
-                        IM_COL32(5, 8, 14, (uint8_t)(175.0f * alphaF)), b.label);
+            dl->AddText(font, fontSz, ImVec2(pos.x, pos.y + 1.1f),
+                        IM_COL32(5, 8, 14, (uint8_t)(180.0f * alphaF)), b.label);
             dl->AddText(font, fontSz, pos, textCol, b.label);
         }
 
-        // Subtle active status bar on TAB when scoreboard is open
+        // Subtle active status pill on TAB when scoreboard is open
         if (b.isScoreboard && g_scoreboardOpen) {
-            float barW = (kMax.x - kMin.x) * 0.32f;
+            float barW = (kMax.x - kMin.x) * 0.30f;
             float bx = (kMin.x + kMax.x) * 0.5f;
-            float by = kMax.y - 3.5f;
-            dl->AddRectFilled(ImVec2(bx - barW * 0.5f, by - 1.0f),
-                              ImVec2(bx + barW * 0.5f, by + 1.0f),
-                              IM_COL32(232, 154, 60, (uint8_t)(245.0f * alphaF)), 1.0f);
+            float by = kMax.y - 4.5f;
+            dl->AddRectFilled(ImVec2(bx - barW * 0.5f, by - 1.2f),
+                              ImVec2(bx + barW * 0.5f, by + 1.2f),
+                              IM_COL32(232, 154, 60, (uint8_t)(245.0f * alphaF)), 1.2f);
         }
     }
 }
@@ -756,10 +768,10 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
         return false;
     }
 
-    // Down: hit-test header bar first, then visible keycaps (+2px slop inside deck)
+    // Down: hit-test header bar first, then nearest keycap with generous +4px touch slop
     if (actionType == 2) {
-        if (fx >= g_deckLeft - 3.0f && fx <= g_deckRight + 3.0f &&
-            fy >= g_deckTop - 3.0f && fy <= g_headerBottom + 2.0f) {
+        if (fx >= g_deckLeft - 4.0f && fx <= g_deckRight + 4.0f &&
+            fy >= g_deckTop - 4.0f && fy <= g_headerBottom + 3.0f) {
             g_quickHeaderPointer = pointerId;
             g_quickHeaderPressed = true;
             g_quickKeysExpanded = !g_quickKeysExpanded;
@@ -767,23 +779,37 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
         }
 
         if (g_quickKeysExpanded && g_quickKeysAnim > 0.35f) {
+            int bestIdx = -1;
+            float bestDistSq = 1e30f;
             for (int i = 0; i < kQuickKeyCount; ++i) {
                 QuickKeyBtn &b = g_quickKeys[i];
-                if (fx >= b.x0 - 2.5f && fx <= b.x1 + 2.5f &&
-                    fy >= b.y0 - 2.5f && fy <= b.y1 + 2.5f) {
-                    b.activePointer = pointerId;
-                    b.pressed = true;
-                    b.rippleAnim = 0.01f;
-                    if (b.isScoreboard) {
-                        g_scoreboardOpen = !g_scoreboardOpen;
-                        samp::OnRawKey(b.vkCode, true);
-                    } else if (b.isEscape) {
-                        SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, true);
-                    } else if (b.vkCode != 0) {
-                        samp::OnRawKey(b.vkCode, true);
+                if (fx >= b.x0 - 4.0f && fx <= b.x1 + 4.0f &&
+                    fy >= b.y0 - 4.0f && fy <= b.y1 + 4.0f) {
+                    float cx = (b.x0 + b.x1) * 0.5f;
+                    float cy = (b.y0 + b.y1) * 0.5f;
+                    float dx = fx - cx;
+                    float dy = fy - cy;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestDistSq) {
+                        bestDistSq = d2;
+                        bestIdx = i;
                     }
-                    return true;
                 }
+            }
+            if (bestIdx >= 0) {
+                QuickKeyBtn &b = g_quickKeys[bestIdx];
+                b.activePointer = pointerId;
+                b.pressed = true;
+                b.rippleAnim = 0.01f;
+                if (b.isScoreboard) {
+                    g_scoreboardOpen = !g_scoreboardOpen;
+                    samp::OnRawKey(b.vkCode, true);
+                } else if (b.isEscape) {
+                    SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, true);
+                } else if (b.vkCode != 0) {
+                    samp::OnRawKey(b.vkCode, true);
+                }
+                return true;
             }
             // Swallow taps on the deck padding between keys so they don't trigger camera/fire
             if (fx >= g_deckLeft && fx <= g_deckRight &&
