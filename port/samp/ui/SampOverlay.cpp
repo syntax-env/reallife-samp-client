@@ -16,6 +16,7 @@
 #include "Code/Core/fileMgr.h"
 #include "Code/FrontEnd/AdjustableHUD.h"
 #include "Code/Renderer/Sprite2d.h"
+#include "OSWrapper/OS_BASE/OS/OSKeyboard.h"
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"
 #include "RWMBR/SDK/src/baraster.h"
@@ -99,6 +100,14 @@ bool g_showChatControls = false;
 bool g_chatInputOpen = false;
 bool g_chatInputFocusNext = false;
 char g_chatInputBuf[256] = {};
+bool g_softKeyboardRequested = false;
+
+static void SyncSoftKeyboard(bool wantOpen) {
+    if (wantOpen != g_softKeyboardRequested) {
+        g_softKeyboardRequested = wantOpen;
+        OS_KeyboardRequest(wantOpen ? 1 : 0);
+    }
+}
 
 // Thread-safe keyboard & UTF-8 text queues (SDL main thread -> RenderWare thread)
 constexpr int kMaxQueuedKeys = 64;
@@ -826,6 +835,7 @@ struct QuickKeyBtn {
     bool isToggle;       // toggle 2nd line ("..." / "^")
     bool isScoreboard;   // TAB scoreboard toggle
     bool isEscape;       // ESC overlay/dialog cancel
+    bool isChatCmd;      // "/" mobile chat/command input opener
     bool pressed;
     int activePointer;
     float cx, cy, radius;
@@ -837,20 +847,21 @@ static bool g_quickKeysExpanded = false; // false = clean 1 line, true = 2 lines
 static float g_quickKeysAnim = 0.0f;     // 0 = 1 line, 1 = 2 lines
 
 static QuickKeyBtn g_quickKeys[] = {
-    // Line 1 (always visible)
-    { "...", 0,    QKG_TOGGLE,   true,  false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "Y",   'Y',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "N",   'N',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "F",   'F',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "H",   'H',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    // Line 1: "..." (toggle) and "/" (cmd/chat) are always visible even when collapsed
+    { "...", 0,    QKG_TOGGLE,   true,  false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "/",   0,    QKG_SYSTEM,   false, false, false, true,  false, -1, 0, 0, 0, 0, 0 },
+    { "Y",   'Y',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "N",   'N',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "F",   'F',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "H",   'H',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     // Line 2 (drops down when tapping "...")
-    { "ALT", 0x12, QKG_MOVEMENT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "C",   'C',  QKG_MOVEMENT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "SPC", 0x20, QKG_MOVEMENT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "TAB", 0x09, QKG_SYSTEM,   false, true,  false, false, -1, 0, 0, 0, 0, 0 },
-    { "ESC", 0x1B, QKG_SYSTEM,   false, false, true,  false, -1, 0, 0, 0, 0, 0 },
+    { "ALT", 0x12, QKG_MOVEMENT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "C",   'C',  QKG_MOVEMENT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "SPC", 0x20, QKG_MOVEMENT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "TAB", 0x09, QKG_SYSTEM,   false, true,  false, false, false, -1, 0, 0, 0, 0, 0 },
+    { "ESC", 0x1B, QKG_SYSTEM,   false, false, true,  false, false, -1, 0, 0, 0, 0, 0 },
 };
-static constexpr int kQuickKeyCols = 5;
+static constexpr int kQuickKeyCols = 6;
 static constexpr int kQuickKeyCount = (int)(sizeof(g_quickKeys) / sizeof(g_quickKeys[0]));
 
 static inline float ClampQk(float v, float lo, float hi) {
@@ -948,7 +959,7 @@ static void DrawQuickKeysBar(float sw, float sh) {
         float px = b.cx;
         float py = b.cy;
         float easeScale = 1.0f;
-        if (!b.isToggle) {
+        if (!b.isToggle && !b.isChatCmd) {
             float delay = (float)(col + row) * 0.055f;
             reveal = ClampQk((g_quickKeysAnim - delay) / (1.0f - delay * 0.6f), 0.0f, 1.0f);
             if (reveal <= 0.02f) continue;
@@ -1094,8 +1105,8 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
     if (g_screenW <= 0 || g_screenH <= 0) return false;
     LayoutQuickKeys((float)g_screenW, (float)g_screenH);
 
-    // Collapsed shows only "..." (index 0); expanded shows all 10 keys across 2 lines
-    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 1;
+    // Collapsed shows "..." (0) and "/" cmd/chat (1); expanded shows all keys across 2 lines
+    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 2;
     float fx = (float)x;
     float fy = (float)y;
 
@@ -1149,6 +1160,12 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
             b.rippleAnim = 0.01f;
             if (b.isToggle) {
                 g_quickKeysExpanded = !g_quickKeysExpanded;
+            } else if (b.isChatCmd) {
+                g_chatInputOpen = true;
+                g_chatInputFocusNext = true;
+                g_chatInputBuf[0] = '/';
+                g_chatInputBuf[1] = '\0';
+                SyncSoftKeyboard(true);
             } else if (b.isScoreboard) {
                 g_scoreboardOpen = !g_scoreboardOpen;
                 samp::OnRawKey(b.vkCode, true);
@@ -2391,6 +2408,9 @@ void Render(int screenWidth, int screenHeight) {
 
     ImGui::Render();
     g_wantCaptureMouse = io.WantCaptureMouse || g_dialog.active || g_chatInputOpen;
+    bool needSoftKb = g_chatInputOpen ||
+                      (g_dialog.active && (g_dialog.style == 1 || g_dialog.style == 3));
+    SyncSoftKeyboard(needSoftKb);
 
     RenderDrawDataRW(ImGui::GetDrawData());
 }
@@ -2426,8 +2446,8 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
         return insidePanel || g_wantCaptureMouse;
     }
 
-    if (g_dialog.active || g_voiceMicHud.editMode) {
-        return true; // Modal dialog or Mic HUD editor captures touches
+    if (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode) {
+        return true; // Modal dialog, chat/cmd input, or Mic HUD editor captures touches
     }
 
     // Check if touch is inside the top-left chat control area
