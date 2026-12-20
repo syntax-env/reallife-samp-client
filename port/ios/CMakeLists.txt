@@ -116,6 +116,7 @@ target_include_directories(RealLifeSA PRIVATE
   "${ROOT}/port/linux/include"
   "${ROOT}/src"
   "${ROOT}/src/OSWrapper"
+  "${ROOT}/src/OSWrapper/OAL/Soft"
   "${ROOT}/src/OSWrapper/OS_AND/BUILD/jnilibs"
   "${ROOT}/thirdparty/nvidia-tegra"
   "${ROOT}/thirdparty"
