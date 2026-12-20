@@ -225,9 +225,10 @@ struct PerspectiveMap {
         float dy = (wy - playerY) / range;
 
         // Rotate into camera-aligned space:
+        // camFwd = (-camSin, camCos), camRight = (camCos, camSin)
         // lx = right on screen, ly = forward (up on screen)
-        float lx = dx * camCos - dy * camSin;
-        float ly = dx * camSin + dy * camCos;
+        float lx = dx * camCos + dy * camSin;
+        float ly = -dx * camSin + dy * camCos;
 
         // Tilt plane backward around X-axis:
         // Forward points (ly > 0) recede deeper (z increases -> perspective foreshortening!)
@@ -538,8 +539,8 @@ void Render(int screenWidth, int screenHeight) {
             // Clamp long-range blips cleanly to the minimap perimeter
             float dx = pos.x - playerPos.x;
             float dy = pos.y - playerPos.y;
-            float lx = dx * pm.camCos - dy * pm.camSin;
-            float ly = dx * pm.camSin + dy * pm.camCos;
+            float lx = dx * pm.camCos + dy * pm.camSin;
+            float ly = -dx * pm.camSin + dy * pm.camCos;
             float len = sqrtf(lx * lx + ly * ly);
             if (len < 1e-4f) continue;
             float nx = lx / len;
@@ -574,8 +575,9 @@ void Render(int screenWidth, int screenHeight) {
 
     // 7. North ("N") indicator clamped to minimap edge
     {
-        float nx = -pm.camSin; // North (+Y) rotated by camAngle -> (-sin, cos)
-        float ny = -pm.camCos; // screen Y is down
+        // North (dx=0, dy=+1) -> lx = camSin, ly = camCos -> screen (lx, -ly)
+        float nx = pm.camSin;
+        float ny = -pm.camCos;
         float halfW = (mapRight - mapLeft) * 0.5f - 2.0f;
         float halfH = (mapBottom - mapTop) * 0.5f - 2.0f;
         float tx = fabsf(nx) > 1e-4f ? halfW / fabsf(nx) : 1e9f;
