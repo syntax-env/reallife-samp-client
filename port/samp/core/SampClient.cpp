@@ -40,6 +40,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/FrontEnd/MobileMenu.h"
 #include "Code/Core/Pad.h"
 #include "Code/Core/Pools.h"
+#include "Code/Core/Stats.h"
 #include "Code/Core/Timer.h"
 #include "Code/Core/World.h"
 #include "Code/Core/fileMgr.h"
@@ -328,6 +329,16 @@ static void UnlockGameControls() {
         pad->bUsingDebugPlayerFreeze = false;
         pad->JustOutOfFrontEnd = true;
         pad->DisablePlayerControls = 0;
+    }
+}
+
+static void ResetDefaultWeaponSkills() {
+    // SA-MP 0.3.7 defaults all 11 weapon skills to 999 (Hitman / WEAPONSKILL_PRO),
+    // which enables WEAPONINFO_MOVEAIM | WEAPONINFO_MOVEFIRE across all platforms
+    // so players can strafe/move while aiming and shooting unless the server
+    // explicitly lowers a skill via RPC_ScrSetPlayerSkillLevel.
+    for (UInt16 i = 0; i <= 10; ++i) {
+        CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + i), 999.0f);
     }
 }
 
@@ -1154,6 +1165,7 @@ static void RPC_OnInitGame(RPCParameters *params) {
 
     CClock::SetGameClock(byteWorldTime, 0, 0);
     CWeather::ForceWeatherNow((Int16)byteWeather);
+    ResetDefaultWeaponSkills();
 
     SAMP_LOGI("RPC_InitGame: '%s' playerId=%u weather=%u time=%u grav=%.4f rates=(%u,%u,%u) spawns=%d",
               hostName, playerId, byteWeather, byteWorldTime, fGravity,
@@ -2638,6 +2650,7 @@ static void OnGameInitOnce() {
 
 static void OnGameInitialised() {
     SAMP_LOGI("SampClient::OnGameInitialised: world ready");
+    ResetDefaultWeaponSkills();
     if (!g_cfg.online) {
         SAMP_LOGI("SampClient: online=false in settings.ini, skipping RakNet connect");
         return;
@@ -2674,6 +2687,7 @@ static void OnGameProcess() {
         OmpCefHandshake::Stop();
         SampOverlay::ClearAllTextDraws();
         ResetWorldRpcs();
+        ResetDefaultWeaponSkills();
         SampWorldPools::ResetAll();
         RealLifeProtocols::ResetAll();
         g_rakClient->Disconnect(0);
@@ -3017,6 +3031,10 @@ void OnRawKey(int vkCode, bool pressed) {
         else if (vkCode == 'H') g_pendingExKey = 3; // KEY_CTRL_BACK
         else if (vkCode == 'G') g_pendingPassengerEnter = true; // G -> SA-MP Enter Vehicle as Passenger
     }
+}
+
+uint16_t GetLocalPlayerId() {
+    return g_localPlayerId;
 }
 
 }  // namespace samp

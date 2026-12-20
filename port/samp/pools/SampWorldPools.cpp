@@ -407,6 +407,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     if (SampHook_UseCJWalk()) {
         ped->m_motionAnimGroup = ANIM_PLAYER_PED;
     }
+    ped->m_nWeaponSkill = WEAPONSKILL_PRO;
 
     ped->SetCharCreatedBy(2); // MISSION_CHAR (prevent GTA traffic AI from despawning)
     ped->Teleport(CVector(x, y, z), false);

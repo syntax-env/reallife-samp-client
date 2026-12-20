@@ -1,6 +1,7 @@
 // Additional SA-MP 0.3.7 world/player RPCs for the hookless client.
 // Pure engine C++ calls (no binary hooks), shared by Windows / Android / iOS.
 #include "SampRpcWorld.h"
+#include "SampClient.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -136,8 +137,14 @@ void RPC_OnSetPlayerSkillLevel(RPCParameters *params) {
     bs.Read(skillId);
     bs.Read(level);
     // Apply to local player stats (SA-MP skillId 0..10 maps directly to WEAPONTYPE_PISTOL_SKILL..SNIPERRIFLE_SKILL)
-    if (!SampWorldPools::GetRemotePlayerPed(playerId) && skillId <= 10) {
-        CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + skillId), (float)level);
+    if (playerId == samp::GetLocalPlayerId()) {
+        if (skillId <= 10) {
+            CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + skillId), (float)level);
+        }
+    } else if (CPed *remotePed = SampWorldPools::GetRemotePlayerPed(playerId)) {
+        remotePed->m_nWeaponSkill = (level >= 999) ? WEAPONSKILL_PRO
+                                  : (level >= 200) ? WEAPONSKILL_STD
+                                                   : WEAPONSKILL_POOR;
     }
 }
 
