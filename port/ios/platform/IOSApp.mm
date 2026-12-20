@@ -8,12 +8,20 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#if defined(RL_HAS_FLUTTER_HEADERS)
+#import <Flutter/Flutter.h>
+#endif
 
+#include <arpa/inet.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <string>
 
@@ -563,13 +571,242 @@ extern "C" bool IOS_IsSoftKeyboardVisible()
     return g_rootVC ? (g_rootVC.softKeyboardVisible ? true : false) : false;
 }
 
+// --- Pre-boot Launcher Helpers & Flutter Bridge ---
+
+static NSString *const kRLPrefNickname = @"RealLifeRP.nickname";
+static NSString *const kRLPrefHost     = @"RealLifeRP.serverHost";
+static NSString *const kRLPrefPort     = @"RealLifeRP.serverPort";
+static NSString *const kRLPrefFpsLimit = @"RealLifeRP.fpsLimit";
+static NSString *const kRLPrefQuality  = @"RealLifeRP.graphicsQuality";
+static NSString *const kRLPrefVoice    = @"RealLifeRP.voiceEnabled";
+
+static BOOL RLDirHasGameData(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+    if (!entries || entries.count == 0) return NO;
+    BOOL hasSamp = NO, hasData = NO, hasTexdb = NO, hasModels = NO;
+    for (NSString *e in entries) {
+        NSString *low = e.lowercaseString;
+        if ([low isEqualToString:@"samp"]) hasSamp = YES;
+        else if ([low isEqualToString:@"data"]) hasData = YES;
+        else if ([low isEqualToString:@"texdb"]) hasTexdb = YES;
+        else if ([low isEqualToString:@"models"]) hasModels = YES;
+    }
+    return (hasSamp || hasData) && (hasTexdb || hasModels);
+}
+
+static NSString *RLFindGameDataDir(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docsDir && RLDirHasGameData(docsDir)) return docsDir;
+    if (docsDir) {
+        NSArray<NSString *> *subs = [fm contentsOfDirectoryAtPath:docsDir error:nil];
+        for (NSString *sub in subs) {
+            NSString *full = [docsDir stringByAppendingPathComponent:sub];
+            BOOL isDir = NO;
+            if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir && RLDirHasGameData(full)) {
+                return full;
+            }
+        }
+    }
+    NSString *bundleData = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"gamedata"];
+    if (bundleData && RLDirHasGameData(bundleData)) return bundleData;
+    return nil;
+}
+
+static NSString *RLFindSettingsIniPath(NSString *dataDir) {
+    if (!dataDir) return nil;
+    NSString *sampDir = [dataDir stringByAppendingPathComponent:@"SAMP"];
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:sampDir isDirectory:&isDir] || !isDir) {
+        sampDir = [dataDir stringByAppendingPathComponent:@"samp"];
+    }
+    return [sampDir stringByAppendingPathComponent:@"settings.ini"];
+}
+
+static void RLLoadSettingsFromIni(NSString *dataDir, NSString **outHost, NSInteger *outPort, NSString **outNick) {
+    NSString *iniPath = RLFindSettingsIniPath(dataDir);
+    if (!iniPath) return;
+    NSString *text = [NSString stringWithContentsOfFile:iniPath encoding:NSUTF8StringEncoding error:nil];
+    if (!text) return;
+    for (NSString *rawLine in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (line.length == 0 || [line hasPrefix:@"#"] || [line hasPrefix:@";"] || [line hasPrefix:@"["]) continue;
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]].lowercaseString;
+        NSString *v = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if ([k isEqualToString:@"host"] && v.length > 0 && outHost) *outHost = v;
+        else if ([k isEqualToString:@"port"] && v.integerValue > 0 && outPort) *outPort = v.integerValue;
+        else if ([k isEqualToString:@"name"] && v.length > 0 && outNick) *outNick = v;
+    }
+}
+
+static void RLWriteSettingsIni(NSString *dataDir, NSString *host, NSInteger port, NSString *nick) {
+    NSString *iniPath = RLFindSettingsIniPath(dataDir);
+    if (!iniPath) return;
+    NSString *parent = [iniPath stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *content = [NSString stringWithFormat:
+        @"[client]\n"
+        @"name = %@\n"
+        @"host = %@\n"
+        @"port = %ld\n"
+        @"online = 1\n",
+        nick.length > 0 ? nick : @"Player_RL",
+        host.length > 0 ? host : @"192.168.137.1",
+        (long)(port > 0 ? port : 7777)];
+    [content writeToFile:iniPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void RLQuerySampServerUdp(NSString *host, NSInteger port,
+                                 void (^completion)(BOOL online, NSInteger players, NSInteger maxPlayers,
+                                                    NSInteger pingMs, NSString *serverName, NSString *gamemode)) {
+    if (host.length == 0 || port <= 0 || port > 65535) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, 0, 500, 0, @"Real Life Roleplay", @"RL-RP"); });
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL online = NO;
+        NSInteger players = 0, maxPlayers = 500, pingMs = 0;
+        NSString *srvName = @"Real Life Roleplay";
+        NSString *gamemode = @"RL-RP";
+
+        struct addrinfo hints = {}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        char portStr[16];
+        snprintf(portStr, sizeof(portStr), "%ld", (long)port);
+        if (getaddrinfo(host.UTF8String, portStr, &hints, &res) == 0 && res) {
+            int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+            if (sock >= 0) {
+                struct timeval tv = {1, 200000}; // 1.2s timeout
+                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                struct sockaddr_in *sin = (struct sockaddr_in *)res->ai_addr;
+                uint32_t ip = sin->sin_addr.s_addr;
+                uint8_t pkt[11];
+                pkt[0] = 'S'; pkt[1] = 'A'; pkt[2] = 'M'; pkt[3] = 'P';
+                memcpy(&pkt[4], &ip, 4);
+                pkt[8] = (uint8_t)(port & 0xFF);
+                pkt[9] = (uint8_t)((port >> 8) & 0xFF);
+                pkt[10] = 'i';
+
+                struct timeval t0, t1;
+                gettimeofday(&t0, nullptr);
+                if (sendto(sock, pkt, sizeof(pkt), 0, res->ai_addr, res->ai_addrlen) == sizeof(pkt)) {
+                    uint8_t buf[1024];
+                    ssize_t n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
+                    gettimeofday(&t1, nullptr);
+                    if (n > 11 && memcmp(buf, "SAMP", 4) == 0 && buf[10] == 'i') {
+                        pingMs = (NSInteger)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000);
+                        if (pingMs < 1) pingMs = 1;
+                        size_t off = 11;
+                        if (off + 5 <= (size_t)n) {
+                            off += 1; // password byte
+                            players = (NSInteger)(buf[off] | (buf[off + 1] << 8)); off += 2;
+                            maxPlayers = (NSInteger)(buf[off] | (buf[off + 1] << 8)); off += 2;
+                            online = YES;
+                            if (off + 4 <= (size_t)n) {
+                                uint32_t hlen = (uint32_t)(buf[off] | (buf[off+1]<<8) | (buf[off+2]<<16) | (buf[off+3]<<24));
+                                off += 4;
+                                if (off + hlen <= (size_t)n && hlen > 0) {
+                                    NSString *s = [[NSString alloc] initWithBytes:&buf[off] length:hlen encoding:NSUTF8StringEncoding];
+                                    if (s) srvName = s;
+                                    off += hlen;
+                                }
+                            }
+                            if (off + 4 <= (size_t)n) {
+                                uint32_t mlen = (uint32_t)(buf[off] | (buf[off+1]<<8) | (buf[off+2]<<16) | (buf[off+3]<<24));
+                                off += 4;
+                                if (off + mlen <= (size_t)n && mlen > 0) {
+                                    NSString *s = [[NSString alloc] initWithBytes:&buf[off] length:mlen encoding:NSUTF8StringEncoding];
+                                    if (s) gamemode = s;
+                                }
+                            }
+                        }
+                    }
+                }
+                close(sock);
+            }
+            freeaddrinfo(res);
+        }
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(online, players, maxPlayers, pingMs, srvName, gamemode);
+            });
+        }
+    });
+}
+
 // --- UIApplicationDelegate ---
 
 @interface RealLifeAppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
+#if defined(RL_HAS_FLUTTER_HEADERS)
+@property (nonatomic, strong) FlutterEngine *flutterEngine;
+@property (nonatomic, strong) FlutterMethodChannel *launcherChannel;
+#endif
 @end
 
 @implementation RealLifeAppDelegate
+
+- (NSDictionary *)currentLauncherStateDict {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *dataDir = RLFindGameDataDir();
+    NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.137.1";
+    NSInteger port = [ud integerForKey:kRLPrefPort];
+    if (port <= 0 || port > 65535) port = 7777;
+    NSString *nick = [ud stringForKey:kRLPrefNickname] ?: @"Player_RL";
+    if (dataDir) {
+        RLLoadSettingsFromIni(dataDir, &host, &port, &nick);
+    }
+    NSInteger fpsLimit = [ud integerForKey:kRLPrefFpsLimit];
+    if (fpsLimit <= 0) fpsLimit = 60;
+    NSString *quality = [ud stringForKey:kRLPrefQuality] ?: @"High";
+    BOOL voice = ([ud objectForKey:kRLPrefVoice] != nil) ? [ud boolForKey:kRLPrefVoice] : YES;
+    BOOL micGranted = ([AVAudioSession sharedInstance].recordPermission == AVAudioSessionRecordPermissionGranted);
+
+    NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *logPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
+    NSString *logText = logPath ? ([NSString stringWithContentsOfFile:logPath encoding:NSUTF8StringEncoding error:nil] ?: @"") : @"";
+    if (logText.length > 8192) {
+        logText = [logText substringFromIndex:logText.length - 8192];
+    }
+
+    return @{
+        @"platform": @"ios",
+        @"nickname": nick,
+        @"serverHost": host,
+        @"serverPort": @(port),
+        @"serverName": @"Real Life Roleplay",
+        @"gamemode": @"RL-RP",
+        @"onlinePlayers": @0,
+        @"maxPlayers": @500,
+        @"pingMs": @0,
+        @"serverOnline": @NO,
+        @"dataReady": @(dataDir != nil),
+        @"isSyncing": @NO,
+        @"syncProgress": @(dataDir != nil ? 1.0 : 0.0),
+        @"syncStatus": dataDir ? @"Game data ready" : @"Copy game data to Files → On My iPhone → RealLifeSA",
+        @"appVersion": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0",
+        @"fpsLimit": @(fpsLimit),
+        @"graphicsQuality": quality,
+        @"voiceEnabled": @(voice),
+        @"micPermissionGranted": @(micGranted),
+        @"hasCrashLog": @(logText.length > 0),
+        @"crashLog": logText,
+    };
+}
+
+- (void)launchGameViewController {
+    g_rootVC = [[RealLifeViewController alloc] init];
+    [UIView transitionWithView:self.window
+                      duration:0.25
+                       options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{
+        self.window.rootViewController = g_rootVC;
+    } completion:nil];
+}
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     InitIosFileLogging();
@@ -585,6 +822,143 @@ extern "C" bool IOS_IsSoftKeyboardVisible()
     [session setActive:YES error:&err];
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+
+#if defined(RL_HAS_FLUTTER_HEADERS)
+    self.flutterEngine = [[FlutterEngine alloc] initWithName:@"reallife_launcher"];
+    if ([self.flutterEngine run]) {
+        FlutterViewController *flutterVC = [[FlutterViewController alloc] initWithEngine:self.flutterEngine nibName:nil bundle:nil];
+        self.launcherChannel = [FlutterMethodChannel methodChannelWithName:@"reallife.launcher/bridge"
+                                                           binaryMessenger:flutterVC.binaryMessenger];
+        __weak typeof(self) weakSelf = self;
+        [self.launcherChannel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) { result(nil); return; }
+            NSDictionary *args = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+            if ([call.method isEqualToString:@"getInitialState"]) {
+                NSDictionary *state = [strongSelf currentLauncherStateDict];
+                result(state);
+                RLQuerySampServerUdp(state[@"serverHost"], [state[@"serverPort"] integerValue],
+                                     ^(BOOL online, NSInteger players, NSInteger maxP, NSInteger ping, NSString *sName, NSString *gm) {
+                    [strongSelf.launcherChannel invokeMethod:@"onServerQuery" arguments:@{
+                        @"serverOnline": @(online),
+                        @"onlinePlayers": @(players),
+                        @"maxPlayers": @(maxP),
+                        @"pingMs": @(ping),
+                        @"serverName": sName ?: @"Real Life Roleplay",
+                        @"gamemode": gm ?: @"RL-RP",
+                    }];
+                });
+            } else if ([call.method isEqualToString:@"saveNickname"]) {
+                NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : @"";
+                if (nick.length > 0) {
+                    [ud setObject:nick forKey:kRLPrefNickname];
+                    NSString *dataDir = RLFindGameDataDir();
+                    if (dataDir) {
+                        NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.137.1";
+                        NSInteger port = [ud integerForKey:kRLPrefPort] ?: 7777;
+                        RLWriteSettingsIni(dataDir, host, port, nick);
+                    }
+                }
+                result(nil);
+            } else if ([call.method isEqualToString:@"saveSettings"]) {
+                NSString *host = [args[@"serverHost"] isKindOfClass:[NSString class]] ? args[@"serverHost"] : nil;
+                NSInteger port = [args[@"serverPort"] respondsToSelector:@selector(integerValue)] ? [args[@"serverPort"] integerValue] : 0;
+                if (host.length > 0) [ud setObject:host forKey:kRLPrefHost];
+                if (port > 0 && port <= 65535) [ud setInteger:port forKey:kRLPrefPort];
+                if ([args[@"fpsLimit"] respondsToSelector:@selector(integerValue)]) [ud setInteger:[args[@"fpsLimit"] integerValue] forKey:kRLPrefFpsLimit];
+                if ([args[@"graphicsQuality"] isKindOfClass:[NSString class]]) [ud setObject:args[@"graphicsQuality"] forKey:kRLPrefQuality];
+                if ([args[@"voiceEnabled"] respondsToSelector:@selector(boolValue)]) [ud setBool:[args[@"voiceEnabled"] boolValue] forKey:kRLPrefVoice];
+                NSString *dataDir = RLFindGameDataDir();
+                if (dataDir) {
+                    RLWriteSettingsIni(dataDir, host ?: ([ud stringForKey:kRLPrefHost] ?: @"192.168.137.1"),
+                                       port > 0 ? port : ([ud integerForKey:kRLPrefPort] ?: 7777),
+                                       [ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
+                }
+                result(nil);
+            } else if ([call.method isEqualToString:@"queryServerStatus"]) {
+                NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.137.1";
+                NSInteger port = [ud integerForKey:kRLPrefPort] ?: 7777;
+                RLQuerySampServerUdp(host, port, ^(BOOL online, NSInteger players, NSInteger maxP, NSInteger ping, NSString *sName, NSString *gm) {
+                    result(@{
+                        @"serverOnline": @(online),
+                        @"onlinePlayers": @(players),
+                        @"maxPlayers": @(maxP),
+                        @"pingMs": @(ping),
+                        @"serverName": sName ?: @"Real Life Roleplay",
+                        @"gamemode": gm ?: @"RL-RP",
+                    });
+                });
+            } else if ([call.method isEqualToString:@"syncGameData"]) {
+                NSString *dataDir = RLFindGameDataDir();
+                [strongSelf.launcherChannel invokeMethod:@"onSyncProgress" arguments:@{
+                    @"isSyncing": @NO,
+                    @"dataReady": @(dataDir != nil),
+                    @"syncProgress": @(dataDir != nil ? 1.0 : 0.0),
+                    @"syncStatus": dataDir ? @"Game data verified!" : @"Missing game data in Files → On My iPhone → RealLifeSA",
+                }];
+                result(nil);
+            } else if ([call.method isEqualToString:@"requestMicPermission"]) {
+                [[AVAudioSession sharedInstance] requestRecordPermission:^(BOOL granted) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ result(@(granted)); });
+                }];
+            } else if ([call.method isEqualToString:@"clearCache"]) {
+                NSString *cacheDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+                if (cacheDir) {
+                    NSFileManager *fm = [NSFileManager defaultManager];
+                    for (NSString *item in [fm contentsOfDirectoryAtPath:cacheDir error:nil]) {
+                        [fm removeItemAtPath:[cacheDir stringByAppendingPathComponent:item] error:nil];
+                    }
+                }
+                [strongSelf.launcherChannel invokeMethod:@"onSyncProgress" arguments:@{@"syncStatus": @"Cache cleared"}];
+                result(nil);
+            } else if ([call.method isEqualToString:@"openUrl"]) {
+                NSString *urlStr = [args[@"url"] isKindOfClass:[NSString class]] ? args[@"url"] : @"";
+                NSURL *u = urlStr.length ? [NSURL URLWithString:urlStr] : nil;
+                if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+                result(nil);
+            } else if ([call.method isEqualToString:@"getCrashLog"]) {
+                NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                NSString *logPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
+                NSString *txt = logPath ? ([NSString stringWithContentsOfFile:logPath encoding:NSUTF8StringEncoding error:nil] ?: @"") : @"";
+                result(txt);
+            } else if ([call.method isEqualToString:@"clearCrashLog"]) {
+                NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                NSString *logPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
+                if (logPath) [@"" writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                result(nil);
+            } else if ([call.method isEqualToString:@"startPlay"]) {
+                NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : ([ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
+                NSString *host = [args[@"serverHost"] isKindOfClass:[NSString class]] ? args[@"serverHost"] : ([ud stringForKey:kRLPrefHost] ?: @"192.168.137.1");
+                NSInteger port = [args[@"serverPort"] respondsToSelector:@selector(integerValue)] ? [args[@"serverPort"] integerValue] : ([ud integerForKey:kRLPrefPort] ?: 7777);
+                if (nick.length > 0) [ud setObject:nick forKey:kRLPrefNickname];
+                if (host.length > 0) [ud setObject:host forKey:kRLPrefHost];
+                if (port > 0 && port <= 65535) [ud setInteger:port forKey:kRLPrefPort];
+
+                NSString *dataDir = RLFindGameDataDir();
+                if (dataDir) {
+                    RLWriteSettingsIni(dataDir, host, port, nick);
+                    [strongSelf launchGameViewController];
+                } else {
+                    UIAlertController *alert = [UIAlertController
+                        alertControllerWithTitle:@"Game Data Required"
+                                         message:@"Copy your GTA:SA + SA-MP game data (SAMP/, models/, data/, texdb/, anim/, audio/, text/) into:\n\nOn My iPhone → RealLifeSA\n\nvia the Files app, then tap Play again."
+                                  preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                    [strongSelf.window.rootViewController presentViewController:alert animated:YES completion:nil];
+                }
+                result(nil);
+            } else {
+                result(FlutterMethodNotImplemented);
+            }
+        }];
+        self.window.rootViewController = flutterVC;
+        [self.window makeKeyAndVisible];
+        return YES;
+    }
+#endif
+
     g_rootVC = [[RealLifeViewController alloc] init];
     self.window.rootViewController = g_rootVC;
     [self.window makeKeyAndVisible];

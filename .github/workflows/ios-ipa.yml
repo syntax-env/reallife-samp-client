@@ -40,6 +40,19 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
+      - name: Setup Flutter SDK (pre-boot launcher UI)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter iOS frameworks (Release arm64)
+        run: |
+          cd port/launcher_flutter
+          flutter pub get
+          flutter build ios-framework --no-debug --no-profile --no-codesign --output="${{ runner.temp }}/flutter-ios"
+          ls -lh "${{ runner.temp }}/flutter-ios/Release"
+
       - name: Configure iOS (arm64) with CMake + Ninja
         run: |
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -49,7 +62,8 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DFLUTTER_FRAMEWORKS_DIR="${{ runner.temp }}/flutter-ios/Release"
 
       - name: Build RealLifeSA.app (arm64)
         run: |
@@ -61,6 +75,20 @@ jobs:
           test -d "${APP_PATH}"
           test -f "${APP_PATH}/RealLifeSA"
           file "${APP_PATH}/RealLifeSA"
+
+          # Embed Flutter.framework + App.framework into RealLifeSA.app/Frameworks
+          FLUTTER_REL="${{ runner.temp }}/flutter-ios/Release"
+          mkdir -p "${APP_PATH}/Frameworks"
+          for fw in Flutter App; do
+            if [ -d "${FLUTTER_REL}/${fw}.xcframework/ios-arm64/${fw}.framework" ]; then
+              cp -R "${FLUTTER_REL}/${fw}.xcframework/ios-arm64/${fw}.framework" "${APP_PATH}/Frameworks/"
+            elif [ -d "${FLUTTER_REL}/${fw}.framework" ]; then
+              cp -R "${FLUTTER_REL}/${fw}.framework" "${APP_PATH}/Frameworks/"
+            else
+              echo "ERROR: ${fw}.framework not found in ${FLUTTER_REL}" >&2
+              exit 1
+            fi
+          done
 
           # Ad-hoc sign (no Apple cert required; works with TrollStore and is re-signed by AltStore/Sideloadly/ESign)
           codesign --force --deep --sign - --timestamp=none "${APP_PATH}" || true

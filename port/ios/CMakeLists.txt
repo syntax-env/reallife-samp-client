@@ -177,3 +177,39 @@ target_link_libraries(RealLifeSA PRIVATE
   m
   dl
 )
+
+# Optional shared Flutter pre-boot launcher UI (Flutter.framework + App.framework)
+set(FLUTTER_FRAMEWORKS_DIR "" CACHE PATH "Path to Flutter Release frameworks directory")
+if(FLUTTER_FRAMEWORKS_DIR AND EXISTS "${FLUTTER_FRAMEWORKS_DIR}")
+  if(EXISTS "${FLUTTER_FRAMEWORKS_DIR}/Flutter.xcframework/ios-arm64/Flutter.framework")
+    set(_FLUTTER_FW_DIR "${FLUTTER_FRAMEWORKS_DIR}/Flutter.xcframework/ios-arm64")
+  elseif(EXISTS "${FLUTTER_FRAMEWORKS_DIR}/Flutter.framework")
+    set(_FLUTTER_FW_DIR "${FLUTTER_FRAMEWORKS_DIR}")
+  endif()
+
+  if(EXISTS "${FLUTTER_FRAMEWORKS_DIR}/App.xcframework/ios-arm64/App.framework")
+    set(_APP_FW_DIR "${FLUTTER_FRAMEWORKS_DIR}/App.xcframework/ios-arm64")
+  elseif(EXISTS "${FLUTTER_FRAMEWORKS_DIR}/App.framework")
+    set(_APP_FW_DIR "${FLUTTER_FRAMEWORKS_DIR}")
+  endif()
+
+  if(_FLUTTER_FW_DIR AND _APP_FW_DIR)
+    message(STATUS "Enabling Flutter pre-boot launcher: Flutter=${_FLUTTER_FW_DIR}, App=${_APP_FW_DIR}")
+    target_compile_definitions(RealLifeSA PRIVATE RL_HAS_FLUTTER_HEADERS=1)
+    target_compile_options(RealLifeSA PRIVATE
+      $<$<COMPILE_LANGUAGE:OBJCXX>:-F${_FLUTTER_FW_DIR}>
+      $<$<COMPILE_LANGUAGE:OBJCXX>:-F${_APP_FW_DIR}>
+    )
+    target_link_options(RealLifeSA PRIVATE
+      "-F${_FLUTTER_FW_DIR}"
+      "-F${_APP_FW_DIR}"
+      "-Wl,-rpath,@executable_path/Frameworks"
+    )
+    target_link_libraries(RealLifeSA PRIVATE
+      "-framework Flutter"
+      "-framework App"
+    )
+  else()
+    message(WARNING "FLUTTER_FRAMEWORKS_DIR set (${FLUTTER_FRAMEWORKS_DIR}) but Flutter/App frameworks not found")
+  endif()
+endif()
