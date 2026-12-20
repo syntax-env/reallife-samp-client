@@ -3758,7 +3758,14 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     fDiffMult = CMaths::Pow(CARCAM_SET[nType].fDiffBetaRate, CTimer::GetTimeStep());
     fDiffCap = CARCAM_SET[nType].fDiffBetaCap;
 
+#ifdef GTASA_WINDOWS
+    if (!bUsingMouse)
+        fCamControlBetaSpeed += StickBetaOffset;
+    else if (StickBetaOffset != 0.0f)
+        fCamControlBetaSpeed = 0.0f;
+#else
     fCamControlBetaSpeed += StickBetaOffset;
+#endif
 
     if (fCamControlBetaSpeed > fDiffCap)
         fCamControlBetaSpeed = fDiffCap;
@@ -3772,6 +3779,17 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
 
     if (bUsingMouse)
     {
+#ifdef GTASA_WINDOWS
+        // True SA-MP PC in-car mouse look: 1:1 immediate rotation with zero smoothing/drift
+        if (!TheCamera.GetCamDirectlyBehind())
+        {
+            StickBetaOffset = StickBetaOffset + BetaSpeed * CTimer::GetTimeStep();
+        }
+        else
+        {
+            StickBetaOffset = 0.0f;
+        }
+#else
         static float fVehicleTargetBeta = Beta;
 
         if (ResetKeyboardStatics)
@@ -3795,6 +3813,7 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
 
             StickBetaOffset = fDiff * MIN(CTimer::GetTimeElapsedInSeconds() * 12.5f, 1.0f);
         }
+#endif
     }
     else
     {
@@ -3838,6 +3857,14 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
 
     if (bUsingMouse)
     {
+#ifdef GTASA_WINDOWS
+        // True SA-MP PC in-car pitch: 1:1 immediate vertical look with zero smoothing lag
+        if (!TheCamera.GetCamDirectlyBehind())
+        {
+            Alpha += StickAlphaOffset + fTargetDiff;
+        }
+        ResetKeyboardStatics = false;
+#else
         static float fVehicleTargetAlpha = Alpha;
 
         if (ResetKeyboardStatics)
@@ -3864,6 +3891,7 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
 
             Alpha += fDiff * MIN(CTimer::GetTimeElapsedInSeconds() * 12.5f, 1.0f);
         }
+#endif
     }
     else
     {
