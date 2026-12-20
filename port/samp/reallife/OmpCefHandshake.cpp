@@ -794,13 +794,13 @@ static void DrainKcpLocked() {
                 af.chunks.resize((size_t)totalChunks);
                 af.present.assign((size_t)totalChunks, false);
             }
+            uint64_t now = NowMs();
+            g_sess.lastFileDataMs = now;
             if (!af.present[(size_t)chunkIdx]) {
                 size_t chunkSz = data.size();
                 af.chunks[(size_t)chunkIdx] = std::move(data);
                 af.present[(size_t)chunkIdx] = true;
                 af.receivedBytes += chunkSz;
-                uint64_t now = NowMs();
-                g_sess.lastFileDataMs = now;
                 g_sess.speedWindowBytes += chunkSz;
                 if (now >= g_sess.speedWindowStartMs + 500) {
                     double dt = (double)(now - g_sess.speedWindowStartMs) / 1000.0;
@@ -828,12 +828,13 @@ static void DrainKcpLocked() {
             complete.reserve((size_t)af.meta.size);
             for (const auto &c : af.chunks) complete.insert(complete.end(), c.begin(), c.end());
             uint64_t metaSize = af.meta.size;
+            std::string metaHash = af.meta.hash;
             g_sess.assembling.erase(key);
 
             if (complete.size() == metaSize &&
-                EqualsIgnoreCase(sha256Hex(complete.data(), complete.size()), af.meta.hash)) {
+                EqualsIgnoreCase(sha256Hex(complete.data(), complete.size()), metaHash)) {
                 if (LoadPakIntoVfsLocked(resName, complete.data(), complete.size())) {
-                    WriteCachedPak(af.meta.hash, complete.data(), complete.size());
+                    WriteCachedPak(metaHash, complete.data(), complete.size());
                 }
                 g_sess.completed.insert(key);
                 g_sess.completedBytes += metaSize;
@@ -1063,7 +1064,7 @@ static void WorkerLoop() {
                 DrainKcpLocked();
                 if (g_sess.downloadStarted && !g_sess.resourcesReady && g_sess.lastFileDataMs != 0) {
                     uint64_t idleMs = now - g_sess.lastFileDataMs;
-                    if (idleMs > 1500 && (now - g_sess.lastRetryMs) > 1500 && g_sess.downloadRetries < 4) {
+                    if (idleMs > 4000 && (now - g_sess.lastRetryMs) > 4000 && g_sess.downloadRetries < 4) {
                         std::vector<std::pair<std::string, std::string>> missing;
                         for (const auto &kv : g_sess.manifest) {
                             if (g_sess.completed.find(kv.first) == g_sess.completed.end()) {
@@ -1084,10 +1085,12 @@ static void WorkerLoop() {
                             CEF_LOGI("Re-requesting %zu missing CEF UI pack(s) (retry %d/4)...",
                                      missing.size(), g_sess.downloadRetries);
                         }
-                    } else if (idleMs > 12000) {
+                    } else if (idleMs > 30000) {
                         CEF_LOGW("CEF download stall timeout (%zu/%zu loaded) -> proceeding",
                                  g_sess.completed.size(), g_sess.manifest.size());
-                        SetLastVfsErr("stall_" + std::to_string(g_sess.completed.size()) + "/" + std::to_string(g_sess.manifest.size()));
+                        if (GetLastVfsError().empty()) {
+                            SetLastVfsErr("stall_" + std::to_string(g_sess.completed.size()) + "/" + std::to_string(g_sess.manifest.size()));
+                        }
                         FinishResourcesLocked();
                     }
                 }
