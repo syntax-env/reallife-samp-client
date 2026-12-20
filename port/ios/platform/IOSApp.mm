@@ -724,7 +724,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
         if (getaddrinfo(host.UTF8String, portStr, &hints, &res) == 0 && res) {
             int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
             if (sock >= 0) {
-                struct timeval tv = {1, 200000}; // 1.2s timeout
+                struct timeval tv = {0, 650000}; // 650ms per attempt (3 attempts = ~2s max)
                 setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 struct sockaddr_in *sin = (struct sockaddr_in *)res->ai_addr;
                 uint32_t ip = sin->sin_addr.s_addr;
@@ -735,36 +735,38 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 pkt[9] = (uint8_t)((port >> 8) & 0xFF);
                 pkt[10] = 'i';
 
-                struct timeval t0, t1;
-                gettimeofday(&t0, nullptr);
-                if (sendto(sock, pkt, sizeof(pkt), 0, res->ai_addr, res->ai_addrlen) == sizeof(pkt)) {
-                    uint8_t buf[1024];
-                    ssize_t n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
-                    gettimeofday(&t1, nullptr);
-                    if (n > 11 && memcmp(buf, "SAMP", 4) == 0 && buf[10] == 'i') {
-                        pingMs = (NSInteger)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000);
-                        if (pingMs < 1) pingMs = 1;
-                        size_t off = 11;
-                        if (off + 5 <= (size_t)n) {
-                            off += 1; // password byte
-                            players = (NSInteger)(buf[off] | (buf[off + 1] << 8)); off += 2;
-                            maxPlayers = (NSInteger)(buf[off] | (buf[off + 1] << 8)); off += 2;
-                            online = YES;
-                            if (off + 4 <= (size_t)n) {
-                                uint32_t hlen = (uint32_t)(buf[off] | (buf[off+1]<<8) | (buf[off+2]<<16) | (buf[off+3]<<24));
-                                off += 4;
-                                if (off + hlen <= (size_t)n && hlen > 0) {
-                                    NSString *s = [[NSString alloc] initWithBytes:&buf[off] length:hlen encoding:NSUTF8StringEncoding];
-                                    if (s) srvName = s;
-                                    off += hlen;
+                for (int attempt = 0; attempt < 3 && !online; ++attempt) {
+                    struct timeval t0, t1;
+                    gettimeofday(&t0, nullptr);
+                    if (sendto(sock, pkt, sizeof(pkt), 0, res->ai_addr, res->ai_addrlen) == sizeof(pkt)) {
+                        uint8_t buf[1024];
+                        ssize_t n = recvfrom(sock, buf, sizeof(buf), 0, nullptr, nullptr);
+                        gettimeofday(&t1, nullptr);
+                        if (n > 11 && memcmp(buf, "SAMP", 4) == 0 && buf[10] == 'i') {
+                            pingMs = (NSInteger)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000);
+                            if (pingMs < 1) pingMs = 1;
+                            size_t off = 11;
+                            if (off + 5 <= (size_t)n) {
+                                off += 1; // password byte
+                                players = (NSInteger)(buf[off] | (buf[off + 1] << 8)); off += 2;
+                                maxPlayers = (NSInteger)(buf[off] | (buf[off + 1] << 8)); off += 2;
+                                online = YES;
+                                if (off + 4 <= (size_t)n) {
+                                    uint32_t hlen = (uint32_t)(buf[off] | (buf[off+1]<<8) | (buf[off+2]<<16) | (buf[off+3]<<24));
+                                    off += 4;
+                                    if (off + hlen <= (size_t)n && hlen > 0) {
+                                        NSString *s = [[NSString alloc] initWithBytes:&buf[off] length:hlen encoding:NSUTF8StringEncoding];
+                                        if (s) srvName = s;
+                                        off += hlen;
+                                    }
                                 }
-                            }
-                            if (off + 4 <= (size_t)n) {
-                                uint32_t mlen = (uint32_t)(buf[off] | (buf[off+1]<<8) | (buf[off+2]<<16) | (buf[off+3]<<24));
-                                off += 4;
-                                if (off + mlen <= (size_t)n && mlen > 0) {
-                                    NSString *s = [[NSString alloc] initWithBytes:&buf[off] length:mlen encoding:NSUTF8StringEncoding];
-                                    if (s) gamemode = s;
+                                if (off + 4 <= (size_t)n) {
+                                    uint32_t mlen = (uint32_t)(buf[off] | (buf[off+1]<<8) | (buf[off+2]<<16) | (buf[off+3]<<24));
+                                    off += 4;
+                                    if (off + mlen <= (size_t)n && mlen > 0) {
+                                        NSString *s = [[NSString alloc] initWithBytes:&buf[off] length:mlen encoding:NSUTF8StringEncoding];
+                                        if (s) gamemode = s;
+                                    }
                                 }
                             }
                         }
@@ -931,6 +933,20 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                                        [ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
                 }
                 result(nil);
+                if (host.length > 0 || port > 0) {
+                    NSString *qHost = host.length > 0 ? host : ([ud stringForKey:kRLPrefHost] ?: @"192.168.100.210");
+                    NSInteger qPort = (port > 0 && port <= 65535) ? port : ([ud integerForKey:kRLPrefPort] ?: 7777);
+                    RLQuerySampServerUdp(qHost, qPort, ^(BOOL online, NSInteger players, NSInteger maxP, NSInteger ping, NSString *sName, NSString *gm) {
+                        [strongSelf.launcherChannel invokeMethod:@"onServerQuery" arguments:@{
+                            @"serverOnline": @(online),
+                            @"onlinePlayers": @(players),
+                            @"maxPlayers": @(maxP),
+                            @"pingMs": @(ping),
+                            @"serverName": sName ?: @"Real Life Roleplay",
+                            @"gamemode": gm ?: @"RL-RP",
+                        }];
+                    });
+                }
             } else if ([call.method isEqualToString:@"queryServerStatus"]) {
                 NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.100.210";
                 NSInteger port = [ud integerForKey:kRLPrefPort] ?: 7777;

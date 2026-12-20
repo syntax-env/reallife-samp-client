@@ -229,6 +229,9 @@ class LauncherBridge {
         'graphicsQuality': state.value.graphicsQuality,
         'voiceEnabled': state.value.voiceEnabled,
       });
+      if (serverHost != null || serverPort != null) {
+        unawaited(queryServerStatus());
+      }
     } catch (_) {}
   }
 
