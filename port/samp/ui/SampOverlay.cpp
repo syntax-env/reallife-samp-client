@@ -1,4 +1,5 @@
 #include "SampOverlay.h"
+#include "MicIconsData.h"
 #include "Minimap3D.h"
 #include "../core/SampClient.h"
 #include "reallife/OmpCefHandshake.h"
@@ -45,6 +46,9 @@ struct ChatLine {
 struct RwState {
     bool initialized = false;
     RwRaster *fontRaster = nullptr;
+    RwRaster *micDefaultRaster = nullptr;
+    RwRaster *micActiveRaster = nullptr;
+    RwRaster *micMutedRaster = nullptr;
     RwIm2DVertex *vtxBuf = nullptr;
     int vtxBufSize = 0;
 };
@@ -256,6 +260,29 @@ static void ParseDialogRows() {
     }
 }
 
+static RwRaster *CreateRwRasterFromRgba(const uint8_t *rgba, int width, int height) {
+    if (!rgba || width <= 0 || height <= 0) return nullptr;
+    RwImage *img = RwImageCreate(width, height, 32);
+    if (!img) return nullptr;
+    RwImageAllocatePixels(img);
+
+    RwUInt8 *dst = img->cpPixels;
+    const int rowBytes = width * 4;
+    for (int y = 0; y < img->height; ++y) {
+        memcpy(dst, rgba + rowBytes * y, rowBytes);
+        dst += img->stride;
+    }
+
+    RwInt32 w = 0, h = 0, d = 0, flags = 0;
+    RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &w, &h, &d, &flags);
+    RwRaster *raster = RwRasterCreate(w, h, d, flags);
+    if (raster) {
+        raster = RwRasterSetFromImage(raster, img);
+    }
+    RwImageDestroy(img);
+    return raster;
+}
+
 static bool InitRwObjects() {
     if (g_rw.initialized) return true;
 
@@ -289,6 +316,10 @@ static bool InitRwObjects() {
 
     g_rw.fontRaster = RwRasterSetFromImage(g_rw.fontRaster, fontImg);
     RwImageDestroy(fontImg);
+
+    g_rw.micDefaultRaster = CreateRwRasterFromRgba(SampMicIcons::kDefaultRgba, SampMicIcons::kSize, SampMicIcons::kSize);
+    g_rw.micActiveRaster  = CreateRwRasterFromRgba(SampMicIcons::kActiveRgba,  SampMicIcons::kSize, SampMicIcons::kSize);
+    g_rw.micMutedRaster   = CreateRwRasterFromRgba(SampMicIcons::kMutedRgba,   SampMicIcons::kSize, SampMicIcons::kSize);
 
     io.Fonts->TexID = (ImTextureID)g_rw.fontRaster;
     g_rw.initialized = true;
@@ -386,6 +417,106 @@ static void SendDialogResp(uint8_t response) {
 static int g_chatVisMode = 0; // 0 = full, 1 = no background, 2 = hidden (SA-MP F7)
 static bool g_killFeedVisible = true; // SA-MP F9 toggle
 static bool g_hideHudHeld = false; // SA-MP F10 hold to hide HUD
+
+static inline float ClampHudVal(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// Floating Voice Mic HUD button (icon-only, no circle, default/active/muted states)
+struct VoiceMicHudState {
+    float cx = 0.0f;
+    float cy = 0.0f;
+    float iconSize = 52.0f;
+    bool pressed = false;
+    int activePointer = -1;
+    float pressAnim = 0.0f;
+};
+static VoiceMicHudState g_voiceMicHud;
+
+static void LayoutVoiceMicHud(float sw, float sh) {
+    float size = ClampHudVal(sh * 0.072f, 44.0f, 68.0f);
+    float marginX = ClampHudVal(sw * 0.026f, 22.0f, 56.0f);
+    g_voiceMicHud.iconSize = size;
+    g_voiceMicHud.cx = sw - marginX - size * 0.5f;
+    g_voiceMicHud.cy = sh * 0.56f;
+}
+
+static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
+    if (!SampVoiceClient::IsConnected() || g_hideHudHeld || g_dialog.active || g_chatInputOpen) {
+        g_voiceMicHud.pressed = false;
+        g_voiceMicHud.activePointer = -1;
+        return false;
+    }
+
+    LayoutVoiceMicHud((float)g_screenW, (float)g_screenH);
+    const float hitR = g_voiceMicHud.iconSize * 0.68f;
+    const float dx = (float)x - g_voiceMicHud.cx;
+    const float dy = (float)y - g_voiceMicHud.cy;
+    const bool inside = (dx * dx + dy * dy) <= (hitR * hitR);
+
+    if (actionType == 2) { // down
+        if (inside && g_voiceMicHud.activePointer < 0) {
+            g_voiceMicHud.pressed = true;
+            g_voiceMicHud.activePointer = pointerId;
+            return true;
+        }
+    } else if (actionType == 3) { // move
+        if (g_voiceMicHud.activePointer == pointerId) {
+            g_voiceMicHud.pressed = inside;
+            return true;
+        }
+    } else if (actionType == 1 || actionType == 4) { // up / cancel
+        if (g_voiceMicHud.activePointer == pointerId) {
+            const bool fire = (actionType == 1 && inside);
+            g_voiceMicHud.pressed = false;
+            g_voiceMicHud.activePointer = -1;
+            if (fire && !SampVoiceClient::IsServerMuted()) {
+                SampVoiceClient::SetTalking(!SampVoiceClient::IsTalking());
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static void DrawVoiceMicHud(float sw, float sh) {
+    if (!SampVoiceClient::IsConnected() || g_dialog.active || g_chatInputOpen) return;
+
+    LayoutVoiceMicHud(sw, sh);
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
+    float targetPress = g_voiceMicHud.pressed ? 1.0f : 0.0f;
+    float pLerp = 1.0f - expf((g_voiceMicHud.pressed ? -34.0f : -20.0f) * dt);
+    g_voiceMicHud.pressAnim += (targetPress - g_voiceMicHud.pressAnim) * pLerp;
+
+    const bool muted = SampVoiceClient::IsServerMuted();
+    const bool talking = SampVoiceClient::IsTalking();
+    RwRaster *raster = muted   ? g_rw.micMutedRaster :
+                       talking ? g_rw.micActiveRaster :
+                                 g_rw.micDefaultRaster;
+    if (!raster) return;
+
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+
+    const float drawSz = g_voiceMicHud.iconSize * (1.0f - 0.12f * g_voiceMicHud.pressAnim);
+    const float half = drawSz * 0.5f;
+    const float cy = g_voiceMicHud.cy + g_voiceMicHud.pressAnim * 1.5f;
+    const ImVec2 pMin(g_voiceMicHud.cx - half, cy - half);
+    const ImVec2 pMax(g_voiceMicHud.cx + half, cy + half);
+
+    // Soft drop shadow for readability over bright sky/surfaces (no circle badge)
+    dl->AddImage((ImTextureID)raster,
+                 ImVec2(pMin.x + 1.5f, pMin.y + 2.0f),
+                 ImVec2(pMax.x + 1.5f, pMax.y + 2.0f),
+                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                 IM_COL32(0, 0, 0, 140));
+    dl->AddImage((ImTextureID)raster,
+                 pMin, pMax,
+                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                 IM_COL32(255, 255, 255, 255));
+}
 
 #if defined(__ANDROID__) || defined(__APPLE__)
 // Modern Floating Circular Glass Quick-Keys (Android & iOS only, pure RenderWare RwIm2D).
@@ -1480,6 +1611,18 @@ void Shutdown() {
             RwRasterDestroy(g_rw.fontRaster);
             g_rw.fontRaster = nullptr;
         }
+        if (g_rw.micDefaultRaster) {
+            RwRasterDestroy(g_rw.micDefaultRaster);
+            g_rw.micDefaultRaster = nullptr;
+        }
+        if (g_rw.micActiveRaster) {
+            RwRasterDestroy(g_rw.micActiveRaster);
+            g_rw.micActiveRaster = nullptr;
+        }
+        if (g_rw.micMutedRaster) {
+            RwRasterDestroy(g_rw.micMutedRaster);
+            g_rw.micMutedRaster = nullptr;
+        }
         delete[] g_rw.vtxBuf;
         g_rw = RwState{};
     }
@@ -1866,6 +2009,7 @@ void Render(int screenWidth, int screenHeight) {
 
     if (!g_hideHudHeld) {
         Minimap3D::Render(screenWidth, screenHeight);
+        DrawVoiceMicHud((float)screenWidth, (float)screenHeight);
 #if defined(__ANDROID__) || defined(__APPLE__)
         DrawQuickKeysBar((float)screenWidth, (float)screenHeight);
 #endif
@@ -1878,6 +2022,9 @@ void Render(int screenWidth, int screenHeight) {
 }
 
 bool OnTouch(int actionType, int pointerId, int x, int y) {
+    if (HandleVoiceMicTouch(actionType, pointerId, x, y)) {
+        return true;
+    }
 #if defined(__ANDROID__) || defined(__APPLE__)
     if (HandleQuickKeysTouch(actionType, pointerId, x, y)) {
         return true;
