@@ -221,43 +221,105 @@ static const char *FindAsset(const char *path)
     return path;
 }
 
-// Resolve a relative path component-by-component case-insensitively under baseDir.
-static FILE *OpenCaseInsensitive(const char *baseDir, const char *relPath)
+// Resolve a path component-by-component case-insensitively on APFS.
+// Also normalizes Windows backslashes '\' -> '/'.
+extern "C" FILE *gtasa_ios_fopen(const char *path, const char *mode)
 {
-    char direct[1024];
-    snprintf(direct, sizeof(direct), "%s%s", baseDir, relPath);
-    FILE *fp = fopen(direct, "rb");
+    if (!path || !path[0] || !mode) return NULL;
+
+    // Normalize backslashes
+    char norm[1024];
+    size_t n = 0;
+    for (; path[n] && n + 1 < sizeof(norm); ++n) {
+        norm[n] = (path[n] == '\\') ? '/' : path[n];
+    }
+    norm[n] = '\0';
+
+    // Fast path: exact match
+#undef fopen
+    FILE *fp = fopen(norm, mode);
     if (fp) return fp;
 
+    // Split into starting root ('/' or '.') and relative components
     char current[1024];
-    snprintf(current, sizeof(current), "%s", baseDir);
-    size_t clen = strlen(current);
-    while (clen > 1 && current[clen - 1] == '/') {
-        current[--clen] = '\0';
+    const char *p = norm;
+    if (p[0] == '/') {
+        current[0] = '/';
+        current[1] = '\0';
+        while (*p == '/') ++p;
+    } else {
+        current[0] = '.';
+        current[1] = '\0';
     }
 
-    char copy[512];
-    snprintf(copy, sizeof(copy), "%s", relPath);
+    char copy[1024];
+    snprintf(copy, sizeof(copy), "%s", p);
+    bool isWrite = (strchr(mode, 'w') != NULL || strchr(mode, 'a') != NULL || strchr(mode, '+') != NULL);
+
     char *saveptr = NULL;
     char *tok = strtok_r(copy, "/", &saveptr);
     while (tok) {
-        DIR *dir = opendir(current);
-        if (!dir) return NULL;
-        struct dirent *ent;
-        char matched[256] = "";
-        while ((ent = readdir(dir)) != NULL) {
-            if (strcasecmp(ent->d_name, tok) == 0) {
-                snprintf(matched, sizeof(matched), "%s", ent->d_name);
-                break;
-            }
+        char *nextTok = strtok_r(NULL, "/", &saveptr);
+        if (strcmp(tok, ".") == 0) {
+            tok = nextTok;
+            continue;
         }
-        closedir(dir);
-        if (!matched[0]) return NULL;
-        size_t len = strlen(current);
-        snprintf(current + len, sizeof(current) - len, "/%s", matched);
-        tok = strtok_r(NULL, "/", &saveptr);
+        if (strcmp(tok, "..") == 0) {
+            size_t len = strlen(current);
+            snprintf(current + len, sizeof(current) - len, "%s..",
+                     (len > 0 && current[len - 1] == '/') ? "" : "/");
+            tok = nextTok;
+            continue;
+        }
+
+        // Try exact component first before scanning directory
+        char exact[1024];
+        size_t clen = strlen(current);
+        snprintf(exact, sizeof(exact), "%s%s%s", current,
+                 (clen > 0 && current[clen - 1] == '/') ? "" : "/", tok);
+        struct stat st;
+        if (stat(exact, &st) == 0) {
+            snprintf(current, sizeof(current), "%s", exact);
+            tok = nextTok;
+            continue;
+        }
+
+        // Case-insensitive directory scan
+        DIR *dir = opendir(current);
+        char matched[256] = "";
+        if (dir) {
+            struct dirent *ent;
+            while ((ent = readdir(dir)) != NULL) {
+                if (strcasecmp(ent->d_name, tok) == 0) {
+                    snprintf(matched, sizeof(matched), "%s", ent->d_name);
+                    break;
+                }
+            }
+            closedir(dir);
+        }
+
+        if (matched[0]) {
+            snprintf(current + clen, sizeof(current) - clen, "%s%s",
+                     (clen > 0 && current[clen - 1] == '/') ? "" : "/", matched);
+        } else if (isWrite && !nextTok) {
+            // Creating a new file in an existing resolved directory
+            snprintf(current + clen, sizeof(current) - clen, "%s%s",
+                     (clen > 0 && current[clen - 1] == '/') ? "" : "/", tok);
+        } else {
+            return NULL;
+        }
+        tok = nextTok;
     }
-    return fopen(current, "rb");
+
+    return fopen(current, mode);
+#define fopen gtasa_ios_fopen
+}
+
+static FILE *OpenCaseInsensitive(const char *baseDir, const char *relPath)
+{
+    char full[1024];
+    snprintf(full, sizeof(full), "%s%s", baseDir, relPath);
+    return gtasa_ios_fopen(full, "rb");
 }
 
 NvAPKFile *NvAPKOpen(const char *path)

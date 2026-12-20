@@ -9,9 +9,50 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 
+#include <execinfo.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string>
+
+static int g_logFd = -1;
+
+static void IosCrashSignalHandler(int sig)
+{
+    if (g_logFd >= 0) {
+        const char *hdr = "\n[GTASA-iOS] FATAL SIGNAL CAUGHT — BACKTRACE:\n";
+        write(g_logFd, hdr, strlen(hdr));
+        void *frames[32];
+        int n = backtrace(frames, 32);
+        backtrace_symbols_fd(frames, n, g_logFd);
+        fsync(g_logFd);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void InitIosFileLogging()
+{
+    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docsDir = docs.firstObject;
+    if (!docsDir) return;
+    NSString *logPath = [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"];
+    int fd = open(logPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        g_logFd = fd;
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+        setvbuf(stdout, NULL, _IONBF, 0);
+        setvbuf(stderr, NULL, _IONBF, 0);
+        printf("[GTASA-iOS] Log initialized: %s\n", logPath.UTF8String);
+    }
+    signal(SIGSEGV, IosCrashSignalHandler);
+    signal(SIGBUS, IosCrashSignalHandler);
+    signal(SIGABRT, IosCrashSignalHandler);
+    signal(SIGILL, IosCrashSignalHandler);
+}
 
 #ifdef SAMP_BUILD
 #include "reallife/OmpCefHandshake.h"
@@ -268,6 +309,22 @@ static void *GameThreadMain(void *arg)
     return NO;
 }
 
+- (BOOL)directoryHasGameData:(NSString *)dir {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+    if (!entries || entries.count == 0) return NO;
+
+    BOOL hasSamp = NO, hasData = NO, hasTexdb = NO, hasModels = NO;
+    for (NSString *e in entries) {
+        NSString *low = e.lowercaseString;
+        if ([low isEqualToString:@"samp"]) hasSamp = YES;
+        else if ([low isEqualToString:@"data"]) hasData = YES;
+        else if ([low isEqualToString:@"texdb"]) hasTexdb = YES;
+        else if ([low isEqualToString:@"models"]) hasModels = YES;
+    }
+    return (hasSamp || hasData) && (hasTexdb || hasModels);
+}
+
 - (NSString *)findGameDataDirectory {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -282,22 +339,35 @@ static void *GameThreadMain(void *arg)
         }
     }
 
-    NSArray<NSString *> *candidates = @[
-        docsDir ?: @"",
-        [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"gamedata"] ?: @""
-    ];
-    NSArray<NSString *> *markers = @[
-        @"SAMP/gta.dat", @"samp/gta.dat", @"data/gta.dat", @"models/gta3.img", @"texdb/gta3/gta3.txt"
-    ];
+    // 1. Check Documents/ directly
+    if (docsDir && [self directoryHasGameData:docsDir]) {
+        printf("[GTASA-iOS] Found game data in Documents/: %s\n", docsDir.UTF8String);
+        return docsDir;
+    }
 
-    for (NSString *dir in candidates) {
-        if (dir.length == 0) continue;
-        for (NSString *m in markers) {
-            if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:m]]) {
-                return dir;
+    // 2. Check 1-level subdirectories of Documents/ (e.g. Documents/data-Iphone/ or Documents/gamedata/)
+    if (docsDir) {
+        NSArray<NSString *> *subs = [fm contentsOfDirectoryAtPath:docsDir error:nil];
+        for (NSString *sub in subs) {
+            NSString *full = [docsDir stringByAppendingPathComponent:sub];
+            BOOL isDir = NO;
+            if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir) {
+                if ([self directoryHasGameData:full]) {
+                    printf("[GTASA-iOS] Found game data in subfolder: %s\n", full.UTF8String);
+                    return full;
+                }
             }
         }
     }
+
+    // 3. Check bundled gamedata/
+    NSString *bundleData = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"gamedata"];
+    if (bundleData && [self directoryHasGameData:bundleData]) {
+        printf("[GTASA-iOS] Found game data in app bundle: %s\n", bundleData.UTF8String);
+        return bundleData;
+    }
+
+    printf("[GTASA-iOS] No game data found in Documents/ (%s)\n", docsDir ? docsDir.UTF8String : "null");
     return nil;
 }
 
@@ -345,54 +415,68 @@ static void *GameThreadMain(void *arg)
 
 extern "C" bool IOS_EGLInit(int *outW, int *outH)
 {
-    if (!g_eaglContext) {
-        g_eaglContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+    __block bool ok = false;
+    void (^setupBlock)(void) = ^{
         if (!g_eaglContext) {
-            printf("[GTASA-iOS] Failed to create EAGLContext (ES2)\n");
-            return false;
+            g_eaglContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+            if (!g_eaglContext) {
+                printf("[GTASA-iOS] Failed to create EAGLContext (ES2)\n");
+                return;
+            }
         }
-    }
-    [EAGLContext setCurrentContext:g_eaglContext];
+        if (![EAGLContext setCurrentContext:g_eaglContext]) {
+            printf("[GTASA-iOS] setCurrentContext failed during IOS_EGLInit\n");
+            return;
+        }
 
-    if (g_iosDefaultFBO == 0) {
-        glGenFramebuffers(1, &g_iosDefaultFBO);
-        glBindFramebuffer(GL_FRAMEBUFFER, g_iosDefaultFBO);
+        if (g_iosDefaultFBO == 0) {
+            glGenFramebuffers(1, &g_iosDefaultFBO);
+            glBindFramebuffer(GL_FRAMEBUFFER, g_iosDefaultFBO);
 
-        glGenRenderbuffers(1, &g_colorRB);
-        glBindRenderbuffer(GL_RENDERBUFFER, g_colorRB);
+            glGenRenderbuffers(1, &g_colorRB);
+            glBindRenderbuffer(GL_RENDERBUFFER, g_colorRB);
 
-        __block BOOL storageOk = NO;
-        dispatch_sync(dispatch_get_main_queue(), ^{
             CAEAGLLayer *layer = (CAEAGLLayer *)g_rootVC.glView.layer;
-            storageOk = [g_eaglContext renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
-        });
-        if (!storageOk) {
-            printf("[GTASA-iOS] renderbufferStorage:fromDrawable failed\n");
-            return false;
+            if (![g_eaglContext renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer]) {
+                printf("[GTASA-iOS] renderbufferStorage:fromDrawable failed\n");
+                [EAGLContext setCurrentContext:nil];
+                return;
+            }
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_colorRB);
+
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &g_fbWidth);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &g_fbHeight);
+
+            glGenRenderbuffers(1, &g_depthStencilRB);
+            glBindRenderbuffer(GL_RENDERBUFFER, g_depthStencilRB);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, g_fbWidth, g_fbHeight);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_depthStencilRB);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_depthStencilRB);
+
+            GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            if (status != GL_FRAMEBUFFER_COMPLETE) {
+                printf("[GTASA-iOS] Incomplete default FBO: 0x%X (size=%dx%d)\n", status, g_fbWidth, g_fbHeight);
+                [EAGLContext setCurrentContext:nil];
+                return;
+            }
+            printf("[GTASA-iOS] EAGL initialized: FBO=%u size=%dx%d\n", g_iosDefaultFBO, g_fbWidth, g_fbHeight);
         }
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_colorRB);
 
-        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &g_fbWidth);
-        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &g_fbHeight);
+        [EAGLContext setCurrentContext:nil];
+        ok = true;
+    };
 
-        glGenRenderbuffers(1, &g_depthStencilRB);
-        glBindRenderbuffer(GL_RENDERBUFFER, g_depthStencilRB);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, g_fbWidth, g_fbHeight);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_depthStencilRB);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_depthStencilRB);
-
-        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        if (status != GL_FRAMEBUFFER_COMPLETE) {
-            printf("[GTASA-iOS] Incomplete default FBO: 0x%X\n", status);
-            return false;
-        }
-        printf("[GTASA-iOS] EAGL initialized: FBO=%u size=%dx%d\n", g_iosDefaultFBO, g_fbWidth, g_fbHeight);
+    if ([NSThread isMainThread]) {
+        setupBlock();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), setupBlock);
     }
 
-    if (outW) *outW = g_fbWidth;
-    if (outH) *outH = g_fbHeight;
-    [EAGLContext setCurrentContext:nil];
-    return true;
+    if (ok) {
+        if (outW) *outW = g_fbWidth;
+        if (outH) *outH = g_fbHeight;
+    }
+    return ok;
 }
 
 extern "C" void IOS_EGLMakeCurrent()
@@ -453,6 +537,8 @@ extern "C" bool IOS_IsSoftKeyboardVisible()
 @implementation RealLifeAppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    InitIosFileLogging();
+
     // Configure AVAudioSession for OpenAL playback + SampVoice microphone capture
     AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *err = nil;
