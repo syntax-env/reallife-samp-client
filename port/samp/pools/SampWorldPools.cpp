@@ -410,6 +410,16 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     ped->m_nWeaponSkill = WEAPONSKILL_PRO;
 
     ped->SetCharCreatedBy(2); // MISSION_CHAR (prevent GTA traffic AI from despawning)
+    // Remote players are 100% server-authoritative: never let local GTA:SA physics,
+    // collisions, fire, explosions, melee, or drowning kill a remote player ped.
+    ped->m_nHealth = 100.0f;
+    ped->m_nPhysicalFlags.bNotDamagedByBullets = 1;
+    ped->m_nPhysicalFlags.bNotDamagedByFlames = 1;
+    ped->m_nPhysicalFlags.bNotDamagedByCollisions = 1;
+    ped->m_nPhysicalFlags.bNotDamagedByMelee = 1;
+    ped->m_nPhysicalFlags.bIgnoresExplosions = 1;
+    ped->m_nPedFlags.bDrownsInWater = 0;
+    ped->m_nPedFlags.bNoCriticalHits = 1;
     ped->Teleport(CVector(x, y, z), false);
     float rad = rotZ * kDegToRad;
     ped->SetHeading(rad);
@@ -580,7 +590,9 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
     slot.surfOffsets[1] = sync.surfOffsets[1];
     slot.surfOffsets[2] = sync.surfOffsets[2];
 
-    slot.ped->m_nHealth = (float)sync.health;
+    // Only RPC_WorldPlayerDeath (OnRemotePlayerDeath) should kill a remote ped;
+    // avoid killing them locally if compressed health nibble rounds down to 0.
+    slot.ped->m_nHealth = (sync.health > 0) ? (float)sync.health : 1.0f;
     slot.ped->m_nArmour = (float)sync.armour;
 
     if (sync.currentWeapon != slot.currentWeapon) {
@@ -696,7 +708,7 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
         pSlot.targetPos[0] = sync.pos[0];
         pSlot.targetPos[1] = sync.pos[1];
         pSlot.targetPos[2] = sync.pos[2];
-        pSlot.ped->m_nHealth = (float)sync.playerHealth;
+        pSlot.ped->m_nHealth = (sync.playerHealth > 0) ? (float)sync.playerHealth : 1.0f;
         pSlot.ped->m_nArmour = (float)sync.playerArmour;
         if (sync.currentWeapon != pSlot.currentWeapon) {
             pSlot.currentWeapon = sync.currentWeapon;
@@ -725,7 +737,7 @@ void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sy
     pSlot.targetPos[0] = sync.pos[0];
     pSlot.targetPos[1] = sync.pos[1];
     pSlot.targetPos[2] = sync.pos[2];
-    pSlot.ped->m_nHealth = (float)sync.playerHealth;
+    pSlot.ped->m_nHealth = (sync.playerHealth > 0) ? (float)sync.playerHealth : 1.0f;
     pSlot.ped->m_nArmour = (float)sync.playerArmour;
     if (weapon != pSlot.currentWeapon) {
         pSlot.currentWeapon = weapon;

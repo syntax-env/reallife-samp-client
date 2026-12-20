@@ -949,7 +949,13 @@ static void CheckAndSendBulletSync() {
 
     uint8_t wid = (uint8_t)wpn->m_eWeaponType;
     uint32_t ammo = (wpn->m_nAmmoTotal > 0) ? (uint32_t)wpn->m_nAmmoTotal : 0;
-    bool fired = (wid == g_lastWeaponId && wid >= 22 && wid <= 34 && g_lastWeaponAmmo > 0 && ammo < g_lastWeaponAmmo);
+    uint32_t ammoDrop = (g_lastWeaponAmmo > ammo) ? (g_lastWeaponAmmo - ammo) : 0;
+    bool firingNow = (wpn->m_eState == WEAPONSTATE_FIRING) || (ped->GetPedState() == PED_ATTACK);
+    if (CPad *pad = CPad::GetPad(0)) {
+        if (pad->GetWeapon(ped, true) > 0) firingNow = true;
+    }
+    bool fired = (wid == g_lastWeaponId && wid >= 22 && wid <= 34 &&
+                  ammoDrop >= 1 && ammoDrop <= 2 && firingNow);
     g_lastWeaponId = wid;
     g_lastWeaponAmmo = ammo;
     if (!fired) return;
