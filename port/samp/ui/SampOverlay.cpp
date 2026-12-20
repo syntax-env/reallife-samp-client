@@ -53,8 +53,10 @@ struct RwState {
     RwRaster *micActiveRaster = nullptr;
     RwRaster *micMutedRaster = nullptr;
     RwRaster *killFxRaster = nullptr;
-    int killFxW = 0;
-    int killFxH = 0;
+    int killFxW = 0;       // content width
+    int killFxH = 0;       // content height
+    int killFxTexW = 0;    // power-of-two raster width
+    int killFxTexH = 0;    // power-of-two raster height
     uint8_t killFxTier = 0;
     int killFxFrame = 0;
     uint32_t killFxGen = 0;
@@ -2285,16 +2287,27 @@ void Render(int screenWidth, int screenHeight) {
                 static std::vector<uint8_t> s_killFxRgba;
                 int fw = 0, fh = 0;
                 if (RealLifeProtocols::DecodeKillFxFrameRgba(kb.tier, kb.frameIndex, fw, fh, s_killFxRgba)) {
-                    RwImage *img = RwImageCreate(fw, fh, 32);
+                    auto nextPow2 = [](int v) -> int {
+                        int p = 1;
+                        while (p < v && p < 2048) p <<= 1;
+                        return p;
+                    };
+                    const int texW = nextPow2(fw);
+                    const int texH = nextPow2(fh);
+                    RwImage *img = RwImageCreate(texW, texH, 32);
                     if (img) {
                         RwImageAllocatePixels(img);
+                        memset(img->cpPixels, 0, (size_t)img->stride * (size_t)img->height);
                         RwUInt8 *dst = img->cpPixels;
-                        const int rowBytes = fw * 4;
-                        for (int y = 0; y < img->height; ++y) {
-                            memcpy(dst, s_killFxRgba.data() + rowBytes * y, rowBytes);
+                        const int copyW = (fw < texW) ? fw : texW;
+                        const int copyH = (fh < texH) ? fh : texH;
+                        const int srcRowBytes = fw * 4;
+                        const int copyRowBytes = copyW * 4;
+                        for (int y = 0; y < copyH; ++y) {
+                            memcpy(dst, s_killFxRgba.data() + srcRowBytes * y, copyRowBytes);
                             dst += img->stride;
                         }
-                        if (!g_rw.killFxRaster || g_rw.killFxW != fw || g_rw.killFxH != fh) {
+                        if (!g_rw.killFxRaster || g_rw.killFxTexW != texW || g_rw.killFxTexH != texH) {
                             if (g_rw.killFxRaster) {
                                 RwRasterDestroy(g_rw.killFxRaster);
                                 g_rw.killFxRaster = nullptr;
@@ -2302,14 +2315,16 @@ void Render(int screenWidth, int screenHeight) {
                             RwInt32 rw = 0, rh = 0, rd = 0, rflags = 0;
                             RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rw, &rh, &rd, &rflags);
                             g_rw.killFxRaster = RwRasterCreate(rw, rh, rd, rflags);
-                            g_rw.killFxW = fw;
-                            g_rw.killFxH = fh;
+                            g_rw.killFxTexW = texW;
+                            g_rw.killFxTexH = texH;
                         }
                         if (g_rw.killFxRaster) {
                             g_rw.killFxRaster = RwRasterSetFromImage(g_rw.killFxRaster, img);
                         }
                         RwImageDestroy(img);
                     }
+                    g_rw.killFxW = fw;
+                    g_rw.killFxH = fh;
                     g_rw.killFxTier = kb.tier;
                     g_rw.killFxFrame = kb.frameIndex;
                 } else if (kb.frameIndex <= 1) {
@@ -2327,8 +2342,11 @@ void Render(int screenWidth, int screenHeight) {
                     const float cy = (float)screenHeight * 0.84f;
                     const ImVec2 topLeft(cx - drawW * 0.5f, cy - drawH * 0.5f);
                     const ImVec2 botRight(cx + drawW * 0.5f, cy + drawH * 0.5f);
+                    const ImVec2 uv1(
+                        g_rw.killFxTexW > 0 ? (float)g_rw.killFxW / (float)g_rw.killFxTexW : 1.0f,
+                        g_rw.killFxTexH > 0 ? (float)g_rw.killFxH / (float)g_rw.killFxTexH : 1.0f);
                     dl->AddImage((ImTextureID)g_rw.killFxRaster, topLeft, botRight,
-                                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                                 ImVec2(0.0f, 0.0f), uv1,
                                  IM_COL32(255, 255, 255, 255));
                 } else if (kb.alpha > 0.01f) {
                     ImVec2 sz = ImGui::CalcTextSize(kb.title);
