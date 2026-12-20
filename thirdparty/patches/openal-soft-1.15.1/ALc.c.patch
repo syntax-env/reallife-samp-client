@@ -1,0 +1,307 @@
+--- a/Alc/ALc.c
++++ b/Alc/ALc.c
+@@ -39,6 +39,21 @@
+ #include "alu.h"
+ 
+ 
++/* War Drum: the game's entry points (OSWrapper) */
++static ALCboolean alc_opensl_pause_player(ALCdevice *Device, ALCboolean state);
++
++void AudioSetHRTF(ALCdevice *device, int value)
++{
++    TRACE("AudioSetHRTF %d", value);
++    alcDeviceEnableHrtfMOB(device, value);
++}
++
++void PauseOpenSLES(ALCdevice *Device, int value)
++{
++    alc_opensl_pause_player(Device, value);
++}
++
++
+ /************************************************
+  * Backends
+  ************************************************/
+@@ -77,6 +92,9 @@
+ #ifdef HAVE_OPENSL
+     { "opensl", alc_opensl_init, alc_opensl_deinit, alc_opensl_probe, EmptyFuncs },
+ #endif
++#ifdef HAVE_AUDIOTRACK
++    { "audiotrack", alc_audiotrack_init, alc_audiotrack_deinit, alc_audiotrack_probe, EmptyFuncs },
++#endif
+ 
+     { "null", alc_null_init, alc_null_deinit, alc_null_probe, EmptyFuncs },
+ #ifdef HAVE_WAVE
+@@ -267,6 +285,9 @@
+     DECL(alGetSource3i64SOFT),
+     DECL(alGetSourcei64vSOFT),
+ 
++    DECL(alSetConfigMOB),
++    DECL(alcDeviceEnableHrtfMOB),
++
+     { NULL, NULL }
+ };
+ #undef DECL
+@@ -809,7 +830,7 @@
+             len += snprintf(buf+len, sizeof(buf)-len, ", %s", BackendList[i].name);
+         TRACE("Supported backends: %s\n", buf);
+     }
+-    ReadALConfig();
++    MOB_ReadALConfig();
+ 
+     capfilter = 0;
+ #ifdef HAVE_SSE
+@@ -818,7 +839,7 @@
+ #ifdef HAVE_NEON
+     capfilter |= CPU_CAP_NEON;
+ #endif
+-    if(ConfigValueStr(NULL, "disable-cpu-exts", &str))
++    if(MOB_Local_ConfigValueStr(MOB_ConfigKey_root_disable_cpu_exts, &str))
+     {
+         if(strcasecmp(str, "all") == 0)
+             capfilter = 0;
+@@ -854,9 +875,9 @@
+ #else
+     RTPrioLevel = 0;
+ #endif
+-    ConfigValueInt(NULL, "rt-prio", &RTPrioLevel);
++    MOB_Local_ConfigValueInt(MOB_ConfigKey_root_rt_prio, &RTPrioLevel);
+ 
+-    if(ConfigValueStr(NULL, "resampler", &str))
++    if(MOB_Local_ConfigValueStr(MOB_ConfigKey_root_resampler, &str))
+     {
+         if(strcasecmp(str, "point") == 0 || strcasecmp(str, "none") == 0)
+             DefaultResampler = PointResampler;
+@@ -887,21 +908,21 @@
+         str = getenv("ALSOFT_TRAP_AL_ERROR");
+         if(str && (strcasecmp(str, "true") == 0 || strtol(str, NULL, 0) == 1))
+             TrapALError = AL_TRUE;
+-        TrapALError = GetConfigValueBool(NULL, "trap-al-error", TrapALError);
++        TrapALError = MOB_Local_GetConfigValueBool(MOB_ConfigKey_root_trap_al_error, TrapALError);
+ 
+         str = getenv("ALSOFT_TRAP_ALC_ERROR");
+         if(str && (strcasecmp(str, "true") == 0 || strtol(str, NULL, 0) == 1))
+             TrapALCError = ALC_TRUE;
+-        TrapALCError = GetConfigValueBool(NULL, "trap-alc-error", TrapALCError);
++        TrapALCError = MOB_Local_GetConfigValueBool(MOB_ConfigKey_root_trap_alc_error, TrapALCError);
+     }
+ 
+-    if(ConfigValueFloat("reverb", "boost", &valf))
++    if(MOB_Local_ConfigValueFloat(MOB_ConfigKey_reverb_boost, &valf))
+         ReverbBoost *= powf(10.0f, valf / 20.0f);
+ 
+-    EmulateEAXReverb = GetConfigValueBool("reverb", "emulate-eax", AL_FALSE);
++    EmulateEAXReverb = MOB_Local_GetConfigValueBool(MOB_ConfigKey_reverb_emulate_eax, AL_FALSE);
+ 
+     if(((devs=getenv("ALSOFT_DRIVERS")) && devs[0]) ||
+-       ConfigValueStr(NULL, "drivers", &devs))
++       MOB_Local_ConfigValueStr(MOB_ConfigKey_root_drivers, &devs))
+     {
+         int n;
+         size_t len;
+@@ -1008,7 +1029,7 @@
+ 
+     InitEffect(&DefaultEffect);
+     str = getenv("ALSOFT_DEFAULT_REVERB");
+-    if((str && str[0]) || ConfigValueStr(NULL, "default-reverb", &str))
++    if((str && str[0]) || MOB_Local_ConfigValueStr(MOB_ConfigKey_root_default_reverb, &str))
+         LoadReverbPreset(str, &DefaultEffect);
+ }
+ #define DO_INITCONFIG() pthread_once(&alc_config_once, alc_initconfig)
+@@ -1046,7 +1067,7 @@
+     alc_cleanup();
+ 
+     FreeHrtfs();
+-    FreeALConfig();
++    MOB_FreeALConfig();
+ 
+     ThunkExit();
+     DeleteCriticalSection(&ListLock);
+@@ -1502,7 +1523,7 @@
+             return ALC_INVALID_VALUE;
+         }
+ 
+-        ConfigValueUInt(NULL, "sends", &numSends);
++        MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_sends, &numSends);
+         numSends = minu(MAX_SENDS, numSends);
+ 
+         if((device->Flags&DEVICE_RUNNING))
+@@ -1555,10 +1576,10 @@
+             attrIdx += 2;
+         }
+ 
+-        ConfigValueUInt(NULL, "frequency", &freq);
++        MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_frequency, &freq);
+         freq = maxu(freq, MIN_OUTPUT_RATE);
+ 
+-        ConfigValueUInt(NULL, "sends", &numSends);
++        MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_sends, &numSends);
+         numSends = minu(MAX_SENDS, numSends);
+ 
+         device->UpdateSize = (ALuint64)device->UpdateSize * freq /
+@@ -1623,9 +1644,17 @@
+         device->PendingClicks[i] = 0.0f;
+     }
+ 
++    device->ex.HrtfEnabled = AL_FALSE;
+     device->Hrtf = NULL;
+-    if(device->Type != Loopback && GetConfigValueBool(NULL, "hrtf", AL_FALSE))
++    if(device->Type != Loopback && MOB_Local_GetConfigValueBool(MOB_ConfigKey_root_hrtf, AL_FALSE))
++    {
+         device->Hrtf = GetHrtf(device);
++        if(device->Hrtf)
++        {
++            device->ex.HrtfEnabled = AL_TRUE;
++        }
++    }
++
+     TRACE("HRTF %s\n", device->Hrtf?"enabled":"disabled");
+ 
+     if(!device->Hrtf && device->Bs2bLevel > 0 && device->Bs2bLevel <= 6)
+@@ -1647,7 +1676,7 @@
+     }
+ 
+     device->Flags &= ~DEVICE_WIDE_STEREO;
+-    if(device->Type != Loopback && !device->Hrtf && GetConfigValueBool(NULL, "wide-stereo", AL_FALSE))
++    if(device->Type != Loopback && !device->Hrtf && MOB_Local_GetConfigValueBool(MOB_ConfigKey_root_wide_stereo, AL_FALSE))
+         device->Flags |= DEVICE_WIDE_STEREO;
+ 
+     if(!device->Hrtf && (device->UpdateSize&3))
+@@ -2709,7 +2738,7 @@
+     device->NumUpdates = 4;
+     device->UpdateSize = 1024;
+ 
+-    if(ConfigValueStr(NULL, "channels", &fmt))
++    if(MOB_Local_ConfigValueStr(MOB_ConfigKey_root_channels, &fmt))
+     {
+         static const struct {
+             const char name[16];
+@@ -2736,7 +2765,7 @@
+         if(i == COUNTOF(chanlist))
+             ERR("Unsupported channels: %s\n", fmt);
+     }
+-    if(ConfigValueStr(NULL, "sample-type", &fmt))
++    if(MOB_Local_ConfigValueStr(MOB_ConfigKey_root_sample_type, &fmt))
+     {
+         static const struct {
+             const char name[16];
+@@ -2814,7 +2843,7 @@
+     }
+ #undef DEVICE_FORMAT_REQUEST
+ 
+-    if(ConfigValueUInt(NULL, "frequency", &device->Frequency))
++    if(MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_frequency, &device->Frequency))
+     {
+         device->Flags |= DEVICE_FREQUENCY_REQUEST;
+         if(device->Frequency < MIN_OUTPUT_RATE)
+@@ -2822,24 +2851,24 @@
+         device->Frequency = maxu(device->Frequency, MIN_OUTPUT_RATE);
+     }
+ 
+-    ConfigValueUInt(NULL, "periods", &device->NumUpdates);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_periods, &device->NumUpdates);
+     device->NumUpdates = clampu(device->NumUpdates, 2, 16);
+ 
+-    ConfigValueUInt(NULL, "period_size", &device->UpdateSize);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_period_size, &device->UpdateSize);
+     device->UpdateSize = clampu(device->UpdateSize, 64, 8192);
+     if((CPUCapFlags&CPU_CAP_SSE))
+         device->UpdateSize = (device->UpdateSize+3)&~3;
+ 
+-    ConfigValueUInt(NULL, "sources", &device->MaxNoOfSources);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_sources, &device->MaxNoOfSources);
+     if(device->MaxNoOfSources == 0) device->MaxNoOfSources = 256;
+ 
+-    ConfigValueUInt(NULL, "slots", &device->AuxiliaryEffectSlotMax);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_slots, &device->AuxiliaryEffectSlotMax);
+     if(device->AuxiliaryEffectSlotMax == 0) device->AuxiliaryEffectSlotMax = 4;
+ 
+-    ConfigValueUInt(NULL, "sends", &device->NumAuxSends);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_sends, &device->NumAuxSends);
+     if(device->NumAuxSends > MAX_SENDS) device->NumAuxSends = MAX_SENDS;
+ 
+-    ConfigValueInt(NULL, "cf_level", &device->Bs2bLevel);
++    MOB_Local_ConfigValueInt(MOB_ConfigKey_root_cf_level, &device->Bs2bLevel);
+ 
+     device->NumStereoSources = 1;
+     device->NumMonoSources = device->MaxNoOfSources - device->NumStereoSources;
+@@ -2916,6 +2945,34 @@
+ }
+ 
+ 
++/* alcGetDeviceReferenceCount (War Drum)
++ *
++ * The given device's reference count, or -1 for an invalid device.
++ */
++ALC_API ALCint ALC_APIENTRY alcGetDeviceReferenceCount(ALCdevice *device)
++{
++    ALCdevice *volatile*list;
++    ALCint ret;
++
++    LockLists();
++    list = &DeviceList;
++    while(*list && *list != device)
++        list = &(*list)->next;
++
++    if(!*list || (*list)->Type == Capture)
++    {
++        alcSetError(*list, ALC_INVALID_DEVICE);
++        UnlockLists();
++        return -1;
++    }
++
++    ret = device->ref;
++    UnlockLists();
++
++    return ret;
++}
++
++
+ /************************************************
+  * ALC capture functions
+  ************************************************/
+@@ -3130,13 +3187,13 @@
+     device->FmtChans = DevFmtChannelsDefault;
+     device->FmtType = DevFmtTypeDefault;
+ 
+-    ConfigValueUInt(NULL, "sources", &device->MaxNoOfSources);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_sources, &device->MaxNoOfSources);
+     if(device->MaxNoOfSources == 0) device->MaxNoOfSources = 256;
+ 
+-    ConfigValueUInt(NULL, "slots", &device->AuxiliaryEffectSlotMax);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_slots, &device->AuxiliaryEffectSlotMax);
+     if(device->AuxiliaryEffectSlotMax == 0) device->AuxiliaryEffectSlotMax = 4;
+ 
+-    ConfigValueUInt(NULL, "sends", &device->NumAuxSends);
++    MOB_Local_ConfigValueUInt(MOB_ConfigKey_root_sends, &device->NumAuxSends);
+     if(device->NumAuxSends > MAX_SENDS) device->NumAuxSends = MAX_SENDS;
+ 
+     device->NumStereoSources = 1;
+@@ -3191,3 +3248,27 @@
+         aluMixData(device, buffer, samples);
+     if(device) ALCdevice_DecRef(device);
+ }
++
++/* alcDeviceEnableHrtfMOB (War Drum)
++ *
++ * Turns HRTF mixing on or off for the device, loading the HRTF if it hasn't
++ * been yet.
++ */
++ALC_API ALboolean ALC_APIENTRY alcDeviceEnableHrtfMOB(ALCdevice *device, ALboolean enable)
++{
++    if(enable)
++    {
++        if(!device->Hrtf)
++        {
++            LockLists();
++            device->Hrtf = GetHrtf(device);
++            UnlockLists();
++            if(!device->Hrtf)
++                return ALC_FALSE;
++        }
++        device->ex.HrtfEnabled = AL_TRUE;
++    }
++    else
++        device->ex.HrtfEnabled = AL_FALSE;
++    return ALC_TRUE;
++}

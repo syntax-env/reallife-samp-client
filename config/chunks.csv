@@ -1,0 +1,201 @@
+id,title,directory,units,code_bytes,issue,naming_issue,intent_issue,arm64_issue
+H1,Headers: maths,Code/Maths,,0,1,,,
+H2,Headers: RenderWare types,RWMBR/SDK,,0,2,,,
+H3,Headers: entity hierarchy,"Code/Core, Code/Peds, Code/Vehicles",,0,3,,,
+H4,Headers: core systems,"Code/Core, Code/Renderer, Code/ModelInfo",,0,4,,,
+H5,Headers: tasks and events,"Code/Task, Code/Event",,0,5,,,
+H6,Headers: audio,Code/Audio,,0,6,,,
+1,Decompile OSWrapper/OALWin8/Soft/xaudio2.cpp,OSWrapper/OALWin8,1,0,7,291,1475,
+2,Decompile RWMBR/SDK/driver (1/3),RWMBR/SDK/driver,2 3 4 5 6 7 8,15608,8,,1476,1736
+3,Decompile RWMBR/SDK/driver (2/3),RWMBR/SDK/driver,9 10 11 12 13 14 15 16 17,16128,9,,1477,1737
+4,Decompile RWMBR/SDK/driver (3/3),RWMBR/SDK/driver,18 19 20,12956,10,,1478,1738
+5,Decompile RWMBR/SDK/gl2toes2 (1/4),RWMBR/SDK/gl2toes2,21 22 23,816,11,292,1479,1739
+6,Decompile RWMBR/SDK/gl2toes2/EmuImmRendering.cpp,RWMBR/SDK/gl2toes2,24,19144,12,,1480,1740
+7,Decompile RWMBR/SDK/gl2toes2 (3/4),RWMBR/SDK/gl2toes2,25 26 27 28 29 30 31,17480,13,,1481,1741
+8,Decompile RWMBR/SDK/gl2toes2 (4/4),RWMBR/SDK/gl2toes2,32 33 34 35 36 37 38,18920,14,,1482,1742
+9,Decompile RWMBR/SDK/os/mbr/osintf.cpp,RWMBR/SDK/os,39,136,15,293,1483,
+10,Decompile RWMBR/SDK/plugin (1/3),RWMBR/SDK/plugin,40 41 42 43 44,16196,16,,1484,1743
+11,Decompile RWMBR/SDK/plugin (2/3),RWMBR/SDK/plugin,45 46 47 48 49 50 51 52 53,17132,17,,1485,1744
+12,Decompile RWMBR/SDK/plugin (3/3),RWMBR/SDK/plugin,54 55,3704,18,294,1486,1745
+13,Decompile RWMBR/SDK/rq (1/2),RWMBR/SDK/rq,56 57 58 59 60 61 62,19696,19,,1487,1746
+14,Decompile RWMBR/SDK/rq (2/2),RWMBR/SDK/rq,63 64 65 66 67 68,18492,20,,1488,1747
+15,Decompile RWMBR/SDK/src (1/5),RWMBR/SDK/src,69 70 71 72 73 74 75 76 77,17408,21,,1489,1748
+16,Decompile RWMBR/SDK/src (2/5),RWMBR/SDK/src,78 79 80 81 82 83 84,18128,22,,1490,1749
+17,Decompile RWMBR/SDK/src (3/5),RWMBR/SDK/src,85 86 87 88 89 90 91 92 93 94 95,19072,23,,1491,1750
+18,Decompile RWMBR/SDK/src (4/5),RWMBR/SDK/src,96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112,18408,24,,1492,1751
+19,Decompile RWMBR/SDK/src (5/5),RWMBR/SDK/src,113 114 115 116 117 118 119,19444,25,,1493,1752
+20,Decompile RWMBR/SDK/tool,RWMBR/SDK/tool,120 121 122 123 124 140 155 156 157,18324,26,,1494,1753
+21,Decompile RWMBR/SDK/world (1/5),RWMBR/SDK/world,158 159 160 161,19184,27,,1495,1754
+22,Decompile RWMBR/SDK/world (2/5),RWMBR/SDK/world,162 163 164,5552,28,295,1496,1755
+23,Decompile RWMBR/SDK/world (3/5),RWMBR/SDK/world,165 166,16880,29,,1497,1756
+24,Decompile RWMBR/SDK/world (4/5),RWMBR/SDK/world,167 168 169 170,18120,30,,1498,1757
+25,Decompile RWMBR/SDK/world (5/5),RWMBR/SDK/world,171 172 173 174 175,8860,31,296,1499,1758
+26,Decompile Code/Android/OSWrapperInt.cpp,Code/Android,178,94668,32,,1500,1759
+27,Decompile Code/Audio (1/10),Code/Audio,179 180 181 182 183 377 378 379 380,16540,33,297,1501,1760
+28,Decompile Code/Audio (2/10),Code/Audio,381 382 383 384 385 386 387 388,16160,34,,1502,1761
+29,Decompile Code/Audio (3/10),Code/Audio,389 390 391 392 393,17032,35,,1503,1762
+30,Decompile Code/Audio (4/10),Code/Audio,394 395,15760,36,,1504,1763
+31,Decompile Code/Audio/AERadioTrackManager.cpp,Code/Audio,397,20440,37,,1505,1764
+32,Decompile Code/Audio (6/10),Code/Audio,396 398 399,18408,38,,1506,1765
+33,Decompile Code/Audio/AEVehicleAudioEntity.cpp,Code/Audio,408,59168,39,,1507,1766
+34,Decompile Code/Audio (8/10),Code/Audio,400 401 402 403 404 405 406 407 409 410,15256,40,298,1508,1767
+35,Decompile Code/Audio (9/10),Code/Audio,411 412 413 414 415,18060,41,,1509,1768
+36,Decompile Code/Audio/AudioEngineInit_overlay.cpp,Code/Audio,517,3596,42,299,1510,1769
+37,Decompile Code/Buildings,Code/Buildings,184 185,8236,43,300,1511,1770
+38,Decompile Code/FrontEnd/AdjustableHUD.cpp,Code/FrontEnd,186,20132,44,,1512,1771
+39,Decompile Code/FrontEnd/HID.cpp,Code/FrontEnd,188,22196,45,,1513,1772
+40,Decompile Code/FrontEnd/HIDKeyboard.cpp,Code/FrontEnd,199,22072,46,,1514,1773
+41,Decompile Code/FrontEnd/MobileMenu.cpp,Code/FrontEnd,202,75096,47,,1515,1774
+42,Decompile Code/FrontEnd (5/17),Code/FrontEnd,187 189 190 191 192 193 194 195 196 197 198 200 201,19200,48,,1516,1775
+43,Decompile Code/FrontEnd/TouchInterface.cpp,Code/FrontEnd,208,22724,49,,1517,1776
+44,Decompile Code/FrontEnd (7/17),Code/FrontEnd,203 204 205 206 207,18788,50,,1518,1777
+45,Decompile Code/FrontEnd (8/17),Code/FrontEnd,209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232,17660,51,301,1519,1778
+46,Decompile Code/FrontEnd (9/17),Code/FrontEnd,233 234 235 236,15872,52,302,1520,1779
+47,Decompile Code/FrontEnd (10/17),Code/FrontEnd,237 238 239 240 241 242 243 244,19504,53,303,1521,1780
+48,Decompile Code/FrontEnd (11/17),Code/FrontEnd,245 246 247 248 249 250 251 252 253 254 255 256 257 258 259 260 261,17744,54,304,1522,1781
+49,Decompile Code/FrontEnd (12/17),Code/FrontEnd,262 263 264 265 266 267 268 269 270,18528,55,305,1523,1782
+50,Decompile Code/FrontEnd/Frontend.cpp,Code/FrontEnd,469,21448,56,,1524,1783
+51,Decompile Code/FrontEnd (14/17),Code/FrontEnd,271 272 470,18904,57,306,1525,1784
+52,Decompile Code/FrontEnd (15/17),Code/FrontEnd,471 472,17064,58,383,1526,1785
+53,Decompile Code/FrontEnd/Radar.cpp,Code/FrontEnd,476,27208,59,,1527,1786
+54,Decompile Code/FrontEnd (17/17),Code/FrontEnd,473 474 475,12644,60,384,1528,1787
+55,Decompile Code/IOP/cdstream/eecdstream_osw.cpp,Code/IOP,273,1556,61,307,1529,1788
+56,Decompile Code/MSVC PC files/XboxHelper.cpp,Code/MSVC PC files,274,0,62,308,1530,
+57,Decompile Code/Pipes (1/2),Code/Pipes,275 276 277 278 279 280 281,14908,63,385,1531,1789
+58,Decompile Code/Pipes (2/2),Code/Pipes,282 283,7380,64,309,1532,1790
+59,Decompile Code/Renderer/streaming.cpp,Code/Renderer,285,41492,65,,1533,1791
+60,Decompile Code/Renderer/credits_overlay.cpp,Code/Renderer,510,23952,66,,1534,1792
+61,Decompile Code/Renderer (3/16),Code/Renderer,284 286 656 657 658,8972,67,310,1535,1793
+62,Decompile Code/Renderer (4/16),Code/Renderer,659 660 661,14892,68,311,1536,1794
+63,Decompile Code/Renderer (5/16),Code/Renderer,662 663 664 665 666 667,16960,69,386,1537,1795
+64,Decompile Code/Renderer/fluff.cpp,Code/Renderer,668,6444,70,312,1538,1796
+65,Decompile Code/Renderer/font.cpp,Code/Renderer,669,15084,71,,1539,1797
+66,Decompile Code/Renderer (8/16),Code/Renderer,670 671 672 673,11936,72,313,1540,1798
+67,Decompile Code/Renderer/PostEffects.cpp,Code/Renderer,679,20088,73,,1541,1799
+68,Decompile Code/Renderer (10/16),Code/Renderer,674 675 676 677 678,17280,74,387,1542,1800
+69,Decompile Code/Renderer/Shadows.cpp,Code/Renderer,682,24568,75,,1543,1801
+70,Decompile Code/Renderer/specialfx.cpp,Code/Renderer,684,27080,76,,1544,1802
+71,Decompile Code/Renderer (13/16),Code/Renderer,680 681 683,8800,77,314,1545,1803
+72,Decompile Code/Renderer/Sprite.cpp,Code/Renderer,685,12496,78,388,1546,1804
+73,Decompile Code/Renderer (15/16),Code/Renderer,686 687 688,15000,79,389,1547,1805
+74,Decompile Code/Renderer (16/16),Code/Renderer,689 690 691 692,17384,80,315,1548,1806
+75,Decompile Code/Collision/Collision.cpp,Code/Collision,289,30988,81,,1549,1807
+76,Decompile Code/Collision (2/2),Code/Collision,287 288 290 291 292 293 294 295 296 514,13028,82,316,1550,1808
+77,Decompile Code/Control/carctrl.cpp,Code/Control,300,88992,83,,1551,1809
+78,Decompile Code/Control (2/27),Code/Control,297 298 299,15884,84,317,1552,1810
+79,Decompile Code/Control/cheat.cpp,Code/Control,301,14068,85,390,1553,1811
+80,Decompile Code/Control (4/27),Code/Control,302 303 304,17532,86,,1554,1812
+81,Decompile Code/Control/entryexits.cpp,Code/Control,305,11740,87,,1555,1813
+82,Decompile Code/Control/gamelogic.cpp,Code/Control,306,12252,88,,1556,1814
+83,Decompile Code/Control/garages.cpp,Code/Control,308,26672,89,,1557,1815
+84,Decompile Code/Control/pathfind.cpp,Code/Control,310,25612,90,,1558,1816
+85,Decompile Code/Control (9/27),Code/Control,307 309,17848,91,,1559,1817
+86,Decompile Code/Control (10/27),Code/Control,311 312,6648,92,318,1560,1818
+87,Decompile Code/Control/pickups.cpp,Code/Control,313,19476,93,,1561,1819
+88,Decompile Code/Control (12/27),Code/Control,314 315 316 317,13292,94,391,1562,1820
+89,Decompile Code/Control/script.cpp,Code/Control,320,31408,95,,1563,1821
+90,Decompile Code/Control/script10.cpp,Code/Control,321,24844,96,,1564,1822
+91,Decompile Code/Control (15/27),Code/Control,318 319,9248,97,319,1565,1823
+92,Decompile Code/Control/script12.cpp,Code/Control,323,21720,98,,1566,1824
+93,Decompile Code/Control/script11.cpp,Code/Control,322,17416,99,,1567,1825
+94,Decompile Code/Control/script13.cpp,Code/Control,324,13976,100,,1568,1826
+95,Decompile Code/Control (19/27),Code/Control,325 326,18588,101,,1569,1827
+96,Decompile Code/Control/script4.cpp,Code/Control,327,17504,102,,1570,1828
+97,Decompile Code/Control/script5.cpp,Code/Control,328,14500,103,,1571,1829
+98,Decompile Code/Control/script6.cpp,Code/Control,329,9840,104,,1572,1830
+99,Decompile Code/Control/script7.cpp,Code/Control,330,10376,105,,1573,1831
+100,Decompile Code/Control/script9.cpp,Code/Control,332,26896,106,,1574,1832
+101,Decompile Code/Control (25/27),Code/Control,331 333,19312,107,,1575,1833
+102,Decompile Code/Control (26/27),Code/Control,334 335 336 337 338,16456,108,,1576,1834
+103,Decompile Code/Control/trafficlights.cpp,Code/Control,339,5788,109,320,1577,1835
+104,Decompile Code/Effects/fx.cpp,Code/Effects,340,11840,110,392,1578,1836
+105,Decompile Code/Effects/fxEmitter.cpp,Code/Effects,341,12076,111,393,1579,1837
+106,Decompile Code/Effects (3/4),Code/Effects,342 343 344 345 346 347,18068,112,394,1580,1838
+107,Decompile Code/Effects (4/4),Code/Effects,348 349 350 518,12852,113,395,1581,1839
+108,Decompile Code/Event/Events.cpp,Code/Event,353,47152,114,,1582,1840
+109,Decompile Code/Event (2/2),Code/Event,351 352 354,1972,115,321,1583,
+110,Decompile Code/EventHandler/EventHandler.cpp,Code/EventHandler,355,38652,116,,1584,1841
+111,Decompile Code/ModelInfo,Code/ModelInfo,356 357 358 359 360 361 362 363 364,19316,117,396,1585,1842
+112,Decompile Code/Animation (1/3),Code/Animation,365 366 367 368 369 370 371,19188,118,322,1586,1843
+113,Decompile Code/Animation (2/3),Code/Animation,372 373 374 375 376,12748,119,,1587,1844
+114,Decompile Code/Animation (3/3),Code/Animation,512 516 696,11568,120,,1588,1845
+115,Decompile Code/Bugstar,Code/Bugstar,416 417 418,4064,121,323,1589,1846
+116,Decompile Code/Core/Camera.cpp,Code/Core,421,147856,122,,1590,1847
+117,Decompile Code/Core/ControllerConfig.cpp,Code/Core,423,29240,123,,1591,1848
+118,Decompile Code/Core (3/18),Code/Core,419 420 422 424 425 426 427 428,4472,124,324,1592,1849
+119,Decompile Code/Core (4/18),Code/Core,429 430,16516,125,,1593,1850
+120,Decompile Code/Core (5/18),Code/Core,431 432 433,18420,126,,1594,1851
+121,Decompile Code/Core/Pad.cpp,Code/Core,445,20032,127,,1595,1852
+122,Decompile Code/Core/Physical.cpp,Code/Core,446,45880,128,,1596,1853
+123,Decompile Code/Core (8/18),Code/Core,434 435 436 437 438 439 440 441 442 443 444,19092,129,325,1597,1854
+124,Decompile Code/Core (9/18),Code/Core,447 448,18996,130,,1598,1855
+125,Decompile Code/Core (10/18),Code/Core,449 450 451 452 453 454 455 456,9440,131,326,1599,1856
+126,Decompile Code/Core/Renderer.cpp,Code/Core,457,14716,132,,1600,1857
+127,Decompile Code/Core/Stats.cpp,Code/Core,459,29176,133,,1601,1858
+128,Decompile Code/Core (13/18),Code/Core,458 460 461,18680,134,,1602,1859
+129,Decompile Code/Core (14/18),Code/Core,462 463 464 465,17640,135,327,1603,1860
+130,Decompile Code/Core/World.cpp,Code/Core,467,41284,136,,1604,1861
+131,Decompile Code/Core/FileLoader_overlay.cpp,Code/Core,515,25040,137,,1605,1862
+132,Decompile Code/Core/Init_overlay.cpp,Code/Core,519,23976,138,,1606,1863
+133,Decompile Code/Core (18/18),Code/Core,466 468 511,13924,139,,1607,1864
+134,Decompile Code/Interiors (1/3),Code/Interiors,477 478 479 480,17580,140,,1608,1865
+135,Decompile Code/Interiors (2/3),Code/Interiors,481 482 483 484 485,18252,141,,1609,1866
+136,Decompile Code/Interiors (3/3),Code/Interiors,486 487 520,8640,142,328,1610,1867
+137,Decompile Code/Maths,Code/Maths,488 489 490 491 492 493,9700,143,329,1611,1868
+138,Decompile Code/Network,Code/Network,494 495 496 497 498 499,576,144,330,1612,
+139,Decompile Code/Objects (1/2),Code/Objects,500 501 502,7936,145,331,1613,1869
+140,Decompile Code/Objects (2/2),Code/Objects,503 504 505 506 513,19864,146,,1614,1870
+141,Decompile Code/Clothes (1/2),Code/Clothes,507 508,19512,147,,1615,1871
+142,Decompile Code/Clothes/OctTree.cpp,Code/Clothes,509,4080,148,332,1616,1872
+143,Decompile Code/jpeg/jpeg.cpp,Code/jpeg,564,1568,149,333,1617,1873
+144,Decompile Code/RwStuff (1/2),Code/RwStuff,568 569 693 694 695 697 698 699 700 701,13812,150,334,1618,1874
+145,Decompile Code/RwStuff/VisibilityPlugins.cpp,Code/RwStuff,702,11412,151,,1619,1875
+146,Decompile Code/SaveLoad/savegame_overlay.cpp,Code/SaveLoad,571,109420,152,,1620,1876
+147,Decompile Code/SaveLoad (2/2),Code/SaveLoad,570 598 599 600,7864,153,335,1621,1877
+148,Decompile Code/Peds/Ped.cpp,Code/Peds,577,38928,154,,1622,1878
+149,Decompile Code/Peds (2/9),Code/Peds,572 573 574 575 576,2976,155,336,1623,1879
+150,Decompile Code/Peds (3/9),Code/Peds,578 579 580 581,18944,156,,1624,1880
+151,Decompile Code/Peds/PedGroup.cpp,Code/Peds,585,30108,157,,1625,1881
+152,Decompile Code/Peds (5/9),Code/Peds,582 583 584,19648,158,,1626,1882
+153,Decompile Code/Peds/PedIntelligence.cpp,Code/Peds,587,35284,159,,1627,1883
+154,Decompile Code/Peds/PlayerPed.cpp,Code/Peds,592,29112,160,,1628,1884
+155,Decompile Code/Peds/Population.cpp,Code/Peds,594,23268,161,,1629,1885
+156,Decompile Code/Peds (9/9),Code/Peds,586 588 589 590 591 593,14624,162,,1630,1886
+157,Decompile Code/Ragdoll,Code/Ragdoll,595 596 597,7820,163,337,1631,1887
+158,Decompile Code/skeleton/skeleton.cpp,Code/skeleton,601,3240,164,338,1632,1888
+159,Decompile Code/Task/TaskAttack.cpp,Code/Task,606,74152,165,,1633,1889
+160,Decompile Code/Task/TaskBasic.cpp,Code/Task,607,41044,166,,1634,1890
+161,Decompile Code/Task/TaskCar.cpp,Code/Task,608,46052,167,,1635,1891
+162,Decompile Code/Task/TaskCarAccessories.cpp,Code/Task,609,31488,168,,1636,1892
+163,Decompile Code/Task (5/18),Code/Task,602 603 604 605,14460,169,,1637,1893
+164,Decompile Code/Task/TaskCollisionResponse.cpp,Code/Task,611,22100,170,,1638,1894
+165,Decompile Code/Task (7/18),Code/Task,610 612,14060,171,,1639,1895
+166,Decompile Code/Task/TaskEmergencyServices.cpp,Code/Task,613,9816,172,,1640,1896
+167,Decompile Code/Task/TaskGangs.cpp,Code/Task,615,29984,173,,1641,1897
+168,Decompile Code/Task/TaskGoTo.cpp,Code/Task,616,50456,174,,1642,1898
+169,Decompile Code/Task/TaskJumpFall.cpp,Code/Task,618,35052,175,,1643,1899
+170,Decompile Code/Task (12/18),Code/Task,614 617,19896,176,,1644,1900
+171,Decompile Code/Task/TaskPlayer.cpp,Code/Task,621,21528,177,,1645,1901
+172,Decompile Code/Task (14/18),Code/Task,619 620,15520,178,,1646,1902
+173,Decompile Code/Task/TaskPolice.cpp,Code/Task,622,16920,179,,1647,1903
+174,Decompile Code/Task/TaskSecondary.cpp,Code/Task,623,14640,180,,1648,1905
+175,Decompile Code/Task (17/18),Code/Task,624 625 626,16148,181,,1649,1906
+176,Decompile Code/Task (18/18),Code/Task,627 628,13076,182,,1650,1907
+177,Decompile Code/Text,Code/Text,629 630 631,12052,183,397,1651,1908
+178,Decompile Code/Vehicles/Automobile.cpp,Code/Vehicles,632,74392,184,,1652,1909
+179,Decompile Code/Vehicles/Bike.cpp,Code/Vehicles,633,34460,185,,1653,1910
+180,Decompile Code/Vehicles (3/11),Code/Vehicles,634 635 636,18964,186,,1654,1911
+181,Decompile Code/Vehicles (4/11),Code/Vehicles,637 638 639 640 641 642 643,15712,187,339,1655,1912
+182,Decompile Code/Vehicles (5/11),Code/Vehicles,644 645,18532,188,,1656,1913
+183,Decompile Code/Vehicles/Planes.cpp,Code/Vehicles,646,18804,189,,1657,1914
+184,Decompile Code/Vehicles (7/11),Code/Vehicles,647 648,8836,190,340,1658,1915
+185,Decompile Code/Vehicles/train.cpp,Code/Vehicles,649,19684,191,,1659,1916
+186,Decompile Code/Vehicles/Vehicle.cpp,Code/Vehicles,651,68100,192,,1660,1917
+187,Decompile Code/Vehicles/WaterLevel.cpp,Code/Vehicles,654,37500,193,,1661,1918
+188,Decompile Code/Vehicles (11/11),Code/Vehicles,650 652 653,8984,194,341,1662,1919
+189,Decompile Code/VU/CustomGrassPipe/PlantSurfPropMgr.cpp,Code/VU,655,56,195,342,1663,
+190,Decompile Code/Weapons/Weapon.cpp,Code/Weapons,707,31180,196,,1664,1920
+191,Decompile Code/Weapons (2/3),Code/Weapons,703 704 705 706,18732,197,,1665,1921
+192,Decompile Code/Weapons (3/3),Code/Weapons,708 709,4868,198,343,1666,1922
+193,Decompile Code/win,Code/win,710 711 712 713 714,9232,199,344,1667,1923
+194,Decompile Code/HASP4/CHasp.cpp,Code/HASP4,715,0,200,345,1668,

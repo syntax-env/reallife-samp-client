@@ -1,0 +1,52 @@
+#pragma once
+
+#include <stdint.h>
+
+// Clean, hookless engine callback interface compiled directly into the decompiled
+// GTA:SA engine (no inline hooks, no GlossHook/ShadowHook, no hardcoded RVAs).
+// Platform-independent: shared across Android (arm64/armv7), Windows, Linux, and iOS.
+
+struct SampEngineHooks {
+    // Data & script path overrides (return nullptr to keep stock GTA:SA path)
+    const char *(*get_gta_dat_path)() = nullptr;
+    const char *(*get_main_scm_dir)() = nullptr;
+    const char *(*get_main_scm_file)() = nullptr;
+    const char *(*get_script_img_path)() = nullptr;
+
+    // Boot & frame-rate control
+    bool (*want_skip_frontend)() = nullptr;
+    int (*get_max_fps)() = nullptr;
+
+    // Lifecycle & per-frame hooks
+    void (*on_game_init_once)() = nullptr;
+    void (*on_game_initialised)() = nullptr;
+    void (*on_game_process)() = nullptr;
+    void (*on_game_shutdown)() = nullptr;
+
+    // Render hooks
+    void (*on_render_world)() = nullptr;
+    void (*on_render_2d)() = nullptr;
+    bool (*on_render_ped)(void *ped) = nullptr;
+
+    // Input hook (return true to consume event so GTA:SA ignores it)
+    bool (*on_touch_event)(int type, int pointer_id, int x, int y) = nullptr;
+};
+
+// Returns mutable global hook table (SA-MP client registers its callbacks here).
+SampEngineHooks &SampGetEngineHooks();
+
+// Engine-side dispatch helpers (fast null-checked wrappers called from src/Code/).
+const char *SampHook_GetGtaDatPath();
+const char *SampHook_GetMainScmDir();
+const char *SampHook_GetMainScmFile();
+const char *SampHook_GetScriptImgPath();
+bool SampHook_WantSkipFrontend();
+int SampHook_GetMaxFps(int fallbackFps);
+void SampHook_OnGameInitOnce();
+void SampHook_OnGameInitialised();
+void SampHook_OnGameProcess();
+void SampHook_OnGameShutdown();
+void SampHook_OnRenderWorld();
+void SampHook_OnRender2D();
+bool SampHook_OnRenderPed(void *ped);
+bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);

@@ -1,0 +1,13 @@
+--- a/src/libmpg123/index.c
++++ b/src/libmpg123/index.c
+@@ -8,6 +8,10 @@
+ 
+ #include "index.h"
+ #include "debug.h"
++/* The game's copy has 4 more lines before fi_next() than 1.13.3's (the line table); what they were is
++   unknown (no code). These keep the later line numbers, which the error messages' __LINE__ use. */
++
++
+ 
+ /* The next expected frame offset, one step ahead. */
+ static off_t fi_next(struct frame_index *fi)

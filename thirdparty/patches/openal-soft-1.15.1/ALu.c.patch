@@ -1,0 +1,61 @@
+--- a/Alc/ALu.c
++++ b/Alc/ALu.c
+@@ -256,6 +256,7 @@
+     ALfloat Pitch;
+     ALfloat cw;
+     ALint i, c;
++    ALboolean useHRTF = Device->ex.HrtfEnabled;
+ 
+     /* Get device properties */
+     NumSends  = Device->NumAuxSends;
+@@ -301,7 +302,7 @@
+         }
+         BufferListItem = BufferListItem->next;
+     }
+-    if(!DirectChannels && Device->Hrtf)
++    if(!DirectChannels && useHRTF)
+         ALSource->Params.DryMix = SelectHrtfMixer();
+     else
+         ALSource->Params.DryMix = SelectDirectMixer();
+@@ -337,7 +338,7 @@
+             /* HACK: Place the stereo channels at +/-90 degrees when using non-
+              * HRTF stereo output. This helps reduce the "monoization" caused
+              * by them panning towards the center. */
+-            if(Device->FmtChans == DevFmtStereo && !Device->Hrtf)
++            if(Device->FmtChans == DevFmtStereo && !useHRTF)
+                 chans = StereoWideMap;
+             else
+                 chans = StereoMap;
+@@ -391,7 +392,7 @@
+             }
+         }
+     }
+-    else if(Device->Hrtf)
++    else if(useHRTF)
+     {
+         for(c = 0;c < num_channels;c++)
+         {
+@@ -497,6 +498,7 @@
+     ALint NumSends;
+     ALfloat cw;
+     ALint i, j;
++    ALboolean useHRTF = Device->ex.HrtfEnabled;
+ 
+     DryGainHF = 1.0f;
+     for(i = 0;i < MAX_SENDS;i++)
+@@ -797,13 +799,13 @@
+         }
+         BufferListItem = BufferListItem->next;
+     }
+-    if(Device->Hrtf)
++    if(useHRTF)
+         ALSource->Params.DryMix = SelectHrtfMixer();
+     else
+         ALSource->Params.DryMix = SelectDirectMixer();
+     ALSource->Params.WetMix = SelectSendMixer();
+ 
+-    if(Device->Hrtf)
++    if(useHRTF)
+     {
+         /* Use a binaural HRTF algorithm for stereo headphone playback */
+         ALfloat delta, ev = 0.0f, az = 0.0f;

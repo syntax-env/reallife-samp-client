@@ -1,0 +1,6 @@
+source,path,flags,arm64_issue
+RWMBR/SDK/tool/png/zlib113/,zlib-1.1.3/,,1925
+Code/jpeg/,jpeg-6b/,,1926
+RWMBR/SDK/tool/png/lpng1012/,libpng-1.6.34/,-Ithirdparty/zlib-1.1.3 -ffinite-math-only -DPNG_ARM_NEON_OPT=0,1927
+Code/Android/MPG123.c,mpg123-1.13.3/MPG123.c,-Ithirdparty/mpg123-1.13.3/Mobile -ffinite-math-only,1928
+Code/Android/OpenALSoftInt.c,openal-soft-1.15.1/OpenALSoftInt.c,-DANDROID -ffinite-math-only -Ithirdparty/openal-soft-1.15.1 -Ithirdparty/openal-soft-1.15.1/OpenAL32/Include -Ithirdparty/openal-soft-1.15.1/include -Isrc/OSWrapper -Isrc/OSWrapper/OAL/Soft/Include,1929

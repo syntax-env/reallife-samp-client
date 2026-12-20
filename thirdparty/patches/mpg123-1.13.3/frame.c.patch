@@ -1,0 +1,12 @@
+--- a/src/libmpg123/frame.c
++++ b/src/libmpg123/frame.c
+@@ -8,8 +8,7 @@
+ 
+ #include "mpg123lib_intern.h"
+ #include "getcpuflags.h"
+-#include "debug.h"
+-
++#include "debug.h" /* the game's copy has one line less before align_the_pointer() than 1.13.3's: this blank one */
+ static void frame_fixed_reset(mpg123_handle *fr);
+ 
+ /* that's doubled in decode_ntom.c */

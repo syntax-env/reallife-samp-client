@@ -1,0 +1,48 @@
+--- a/OpenAL32/Include/alMain.h
++++ b/OpenAL32/Include/alMain.h
+@@ -14,6 +14,10 @@
+ #include "AL/al.h"
+ #include "AL/alc.h"
+ #include "AL/alext.h"
++#ifdef ANDROID
++#include <android/log.h>
++#endif
++#include "alConfigMob.h"
+ 
+ #ifndef AL_SOFT_deferred_updates
+ #define AL_SOFT_deferred_updates 1
+@@ -455,6 +459,12 @@
+ ALCboolean alc_loopback_init(BackendFuncs *func_list);
+ void alc_loopback_deinit(void);
+ void alc_loopback_probe(enum DevProbe type);
++ALC_API ALboolean ALC_APIENTRY alcDeviceEnableHrtfMOB(ALCdevice *device, ALboolean enable);
++ALC_API ALCint ALC_APIENTRY alcGetDeviceReferenceCount(ALCdevice *device);
++
++ALCboolean alc_audiotrack_init(BackendFuncs *func_list);
++void alc_audiotrack_deinit(void);
++void alc_audiotrack_probe(enum DevProbe type);
+ 
+ 
+ enum DistanceModel {
+@@ -557,6 +567,12 @@
+ #endif
+ 
+ 
++/* War Drum: the game turns HRTF on and off at run time (alcDeviceEnableHrtfMOB) */
++typedef struct
++{
++    volatile ALboolean HrtfEnabled;
++} ALCdevice_EX;
++
+ struct ALCdevice_struct
+ {
+     volatile RefCount ref;
+@@ -629,6 +645,8 @@
+     BackendFuncs *Funcs;
+     void         *ExtraData; // For the backend's use
+ 
++    ALCdevice_EX ex;
++
+     ALCdevice *volatile next;
+ };
+ 

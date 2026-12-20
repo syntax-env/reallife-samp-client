@@ -1,0 +1,7 @@
+# A dead struct copy keeps the field's address
+
+Family: 4.9
+
+**Symptom:** on arm64 a member's address (`add x22, x20, #0x48`) sits in a callee-saved register with the line of a local the DWARF lists `[no location]`, and later stores and an inlined call's reads share it. A plain copy of the member into that local loses it: SROA rewrites the memcpy and deletes it before EarlyCSE runs, so each later access computes its own address. `CTaskComplexGoToCarDoorAndStandStill::ControlSubTask` (#2023), armv7 matching either way.
+
+**Try:** give the copy a use that hides its address from SROA: pass the local by reference to an inline function, even in a test that compiles to nothing (`if (vNewTarget != vPreviousTarget) { }`). The call isn't inlined until after EarlyCSE, so the memcpy, and its address as the available value for every later access, gets that far. Look for the test in the empty source lines before the next statements. Two columns that settled the spelling: a neighbouring declaration's name column (`int iNewTargetDoor = 0;` at 485:21 starts at column 17, and `const CVector vPreviousTarget = m_vTarget;` from column 17 puts `m_vTarget` at the 49 of 483:49, where the `(...)` form gives 47). `llvm-dwarfdump -c` block ranges found the two nested blocks the rows can't: `p`'s block leaves out one instruction of line 512, so that statement is outside it. The test itself can't be read from either binary: all the forms tried match in bytes, rows and DWARF, so it stays FAKEMATCH.

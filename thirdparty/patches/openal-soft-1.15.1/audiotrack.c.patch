@@ -1,0 +1,224 @@
+--- a/Alc/backends/audiotrack.c
++++ b/Alc/backends/audiotrack.c
+@@ -29,6 +29,12 @@
+ 
+ #include "apportable_openal_funcs.h"
+ 
++/* War Drum: the game's pause flag (OS_AND/ANDMain.cpp) stops the mixing thread, which plays nothing while the
++ * game is in the background */
++extern int IsAndroidPaused;
++
++
++
+ static const ALCchar android_device[] = "Android Default";
+ 
+ JavaVM* alcGetJavaVM(void);
+@@ -46,7 +52,6 @@
+ 
+ static int suspended = 0;
+ static int audioTrackPlaying = 0;
+-static int audioTrackWasPlaying = 0;
+ 
+ typedef struct
+ {
+@@ -106,7 +111,7 @@
+ 
+     while (data->running)
+     {
+-        if (suspended) {
++        if (suspended || IsAndroidPaused) {
+             if (audioTrackPlaying) {
+                 (*env)->CallNonvirtualVoidMethod(env, track, cAudioTrack, mPause);
+                 audioTrackPlaying = 0;
+@@ -129,7 +134,7 @@
+         }
+         else
+         {
+-            AL_PRINT("Failed to get pointer to array bytes");
++            ERR("Failed to get pointer to array bytes");
+         }
+     }
+ 
+@@ -143,7 +148,7 @@
+     return NULL;
+ }
+ 
+-static ALCboolean android_open_playback(ALCdevice *device, const ALCchar *deviceName)
++static ALCenum android_open_playback(ALCdevice *device, const ALCchar *deviceName)
+ {
+     JavaVM *javaVM = alcGetJavaVM();
+     (*javaVM)->AttachCurrentThread(javaVM, &env, NULL);
+@@ -160,8 +165,8 @@
+         cAudioTrack = (*env)->FindClass(env, "android/media/AudioTrack");
+         if (!cAudioTrack)
+         {
+-            AL_PRINT("android.media.AudioTrack class is not found. Are you running at least 1.5 version?");
+-            return ALC_FALSE;
++            ERR("android.media.AudioTrack class is not found. Are you running at least 1.5 version?");
++            return ALC_INVALID_VALUE;
+         }
+ 
+         cAudioTrack = (*env)->NewGlobalRef(env, cAudioTrack);
+@@ -181,13 +186,15 @@
+     }
+     else if (strcmp(deviceName, android_device) != 0)
+     {
+-        return ALC_FALSE;
++        return ALC_INVALID_VALUE;
+     }
+ 
+     data = (AndroidData*)calloc(1, sizeof(*data));
+-    device->szDeviceName = strdup(deviceName);
++    device->DeviceName = strdup(deviceName);
+     device->ExtraData = data;
+-    return ALC_TRUE;
++    device->FmtChans = DevFmtStereo;
++    device->FmtType = DevFmtShort;
++    return ALC_NO_ERROR;
+ }
+ 
+ static void android_close_playback(ALCdevice *device)
+@@ -204,17 +211,20 @@
+ {
+     AndroidData* data = (AndroidData*)device->ExtraData;
+ 
+-    // if (ChannelsFromDevFmt(device->FmtChans) >= 2)
+-    // {
+-    //     device->Format = BytesFromDevFmt(device->FmtType) >= 2 ? AL_FORMAT_STEREO16 : AL_FORMAT_STEREO8;
+-    // }
+-    // else
+-    // {
+-    //     device->Format = BytesFromDevFmt(device->FmtType) >= 2 ? AL_FORMAT_MONO16 : AL_FORMAT_MONO8;
+-    // }
++    if (ChannelsFromDevFmt(device->FmtChans) >= 2)
++        device->FmtChans = DevFmtStereo;
++    else
++        device->FmtChans = DevFmtMono;
+ 
+     SetDefaultChannelOrder(device);
+ 
++    return ALC_TRUE;
++}
++
++static ALCboolean android_start_playback(ALCdevice *device)
++{
++    AndroidData* data = (AndroidData*)device->ExtraData;
++
+     data->running = 1;
+     pthread_create(&data->thread, NULL, thread_function, device);
+ 
+@@ -230,86 +240,29 @@
+         data->running = 0;
+         pthread_join(data->thread, NULL);
+     }
+-    suspended = 0;
+-}
+-
+-static ALCboolean android_open_capture(ALCdevice *pDevice, const ALCchar *deviceName)
+-{
+-    (void)pDevice;
+-    (void)deviceName;
+-    return ALC_FALSE;
+-}
+-
+-static void android_close_capture(ALCdevice *pDevice)
+-{
+-    (void)pDevice;
+-}
+-
+-static void android_start_capture(ALCdevice *pDevice)
+-{
+-    (void)pDevice;
+-}
+-
+-static void android_stop_capture(ALCdevice *pDevice)
+-{
+-    (void)pDevice;
+-}
+-
+-static void android_capture_samples(ALCdevice *pDevice, ALCvoid *pBuffer, ALCuint lSamples)
+-{
+-    (void)pDevice;
+-    (void)pBuffer;
+-    (void)lSamples;
+-}
+-
+-static ALCuint android_available_samples(ALCdevice *pDevice)
+-{
+-    (void)pDevice;
+-    return 0;
+ }
+ 
+ static const BackendFuncs android_funcs = {
+     android_open_playback,
+     android_close_playback,
+     android_reset_playback,
++    android_start_playback,
+     android_stop_playback,
+-    android_open_capture,
+-    android_close_capture,
+-    android_start_capture,
+-    android_stop_capture,
+-    android_capture_samples,
+-    android_available_samples
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++    NULL,
++    ALCdevice_LockDefault,
++    ALCdevice_UnlockDefault,
++    ALCdevice_GetLatencyDefault
+ };
+ 
+-static void alc_audiotrack_suspend()
+-{
+-    suspended = 1;
+-    audioTrackWasPlaying = audioTrackPlaying;
+-}
+-
+-static void alc_audiotrack_resume()
+-{
+-    suspended = 0;
+-    if (audioTrackWasPlaying)
+-    {
+-        while (!audioTrackPlaying)
+-        {
+-            sched_yield();
+-        }
+-        audioTrackWasPlaying = 0;
+-    }
+-}
+-
+-
+-void alc_audiotrack_init(BackendFuncs *func_list)
++ALCboolean alc_audiotrack_init(BackendFuncs *func_list)
+ {
+     *func_list = android_funcs;
+-
+-    if (apportableOpenALFuncs.alc_android_suspend == NULL
+-		&& apportableOpenALFuncs.alc_android_set_java_vm == NULL) {
+-        apportableOpenALFuncs.alc_android_suspend = alc_audiotrack_suspend;
+-        apportableOpenALFuncs.alc_android_resume = alc_audiotrack_resume;
+-    }
++    return ALC_TRUE;
+ }
+ 
+ void alc_audiotrack_deinit(void)
+@@ -321,14 +274,6 @@
+     cAudioTrack = NULL;
+ }
+ 
+-void alc_audiotrack_probe(int type)
++void alc_audiotrack_probe(enum DevProbe type)
+ {
+-    if (type == DEVICE_PROBE)
+-    {
+-        AppendDeviceList(android_device);
+-    }
+-    else if (type == ALL_DEVICE_PROBE)
+-    {
+-        AppendAllDeviceList(android_device);
+-    }
+ }

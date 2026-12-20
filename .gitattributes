@@ -1,0 +1,9 @@
+# Vendored third-party files are kept byte for byte as checked against their upstream sha256s
+# (docs/third-party.md#vendored-copies): no line-ending conversion, and the binaries aren't diffed or merged
+thirdparty/** -text
+thirdparty/**/*.exe binary
+thirdparty/**/*.dll binary
+thirdparty/**/*.a binary
+# The original's debug info and symbols (tools/orig.py): compressed, never diffed or merged; the stub texts as they are
+orig/** -text
+orig/**/*.zst binary

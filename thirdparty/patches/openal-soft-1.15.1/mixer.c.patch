@@ -1,0 +1,47 @@
+--- a/Alc/mixer.c
++++ b/Alc/mixer.c
+@@ -60,7 +60,7 @@
+ 
+ #undef DECL_TEMPLATE
+ 
+-static void LoadData(ALfloat *dst, const ALvoid *src, ALuint srcstep, enum FmtType srctype, ALuint samples)
++static void LoadData_Mix(ALfloat *dst, const ALvoid *src, ALuint srcstep, enum FmtType srctype, ALuint samples)
+ {
+     switch(srctype)
+     {
+@@ -190,7 +190,7 @@
+                      * rest of the temp buffer */
+                     DataSize = minu(SrcBufferSize - SrcDataSize, ALBuffer->SampleLen - pos);
+ 
+-                    LoadData(&SrcData[SrcDataSize], &Data[(pos*NumChannels + chan)*SampleSize],
++                    LoadData_Mix(&SrcData[SrcDataSize], &Data[(pos*NumChannels + chan)*SampleSize],
+                              NumChannels, ALBuffer->FmtType, DataSize);
+                     SrcDataSize += DataSize;
+ 
+@@ -228,7 +228,7 @@
+                     DataSize = LoopEnd - pos;
+                     DataSize = minu(SrcBufferSize - SrcDataSize, DataSize);
+ 
+-                    LoadData(&SrcData[SrcDataSize], &Data[(pos*NumChannels + chan)*SampleSize],
++                    LoadData_Mix(&SrcData[SrcDataSize], &Data[(pos*NumChannels + chan)*SampleSize],
+                              NumChannels, ALBuffer->FmtType, DataSize);
+                     SrcDataSize += DataSize;
+ 
+@@ -237,7 +237,7 @@
+                     {
+                         DataSize = minu(SrcBufferSize - SrcDataSize, DataSize);
+ 
+-                        LoadData(&SrcData[SrcDataSize], &Data[(LoopStart*NumChannels + chan)*SampleSize],
++                        LoadData_Mix(&SrcData[SrcDataSize], &Data[(LoopStart*NumChannels + chan)*SampleSize],
+                                  NumChannels, ALBuffer->FmtType, DataSize);
+                         SrcDataSize += DataSize;
+                     }
+@@ -305,7 +305,7 @@
+                             pos -= pos;
+ 
+                             DataSize = minu(SrcBufferSize - SrcDataSize, DataSize);
+-                            LoadData(&SrcData[SrcDataSize], Data, NumChannels,
++                            LoadData_Mix(&SrcData[SrcDataSize], Data, NumChannels,
+                                      ALBuffer->FmtType, DataSize);
+                             SrcDataSize += DataSize;
+                         }

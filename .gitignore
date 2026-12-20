@@ -1,0 +1,16 @@
+.devenv*
+.direnv
+devenv.local.nix
+
+# original game files, never commit
+*.apk
+*.obb
+data/
+lib/
+
+# build outputs
+build/
+__pycache__/
+
+# the Linux port's data directory (port/linux/setup-data.sh)
+gamedata/

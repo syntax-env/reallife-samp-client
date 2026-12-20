@@ -1,0 +1,13 @@
+# Who has to approve a pull request (with "Require review from Code Owners" on main's branch protection).
+# Contributions go to src/, docs/ and config/nonmatching.csv; everything else (CI, the Makefile, the tools, the
+# original's data under orig/, the unit list, the Nix shells, the agents' instructions) only changes with the
+# maintainer's review. CI runs a pull request's own workflow and tools (plain pull_request, no secrets), so a change
+# to them is reviewed before it's merged, not trusted by CI (docs/workflow.md#ci).
+#
+# The last matching line wins; a pattern with no owner leaves those paths unowned.
+
+*                         @Almamu
+
+/src/
+/docs/
+/config/nonmatching.csv

@@ -1,0 +1,13 @@
+--- a/src/libmpg123/readers.c
++++ b/src/libmpg123/readers.c
+@@ -25,6 +25,10 @@
+ 
+ #include "compat.h"
+ #include "debug.h"
++/* The game's copy has 4 more lines before posix_read() than 1.13.3's (the line table); what they were is
++   unknown (no code). These keep the later line numbers, which the error messages' __LINE__ use. */
++
++
+ 
+ static int default_init(mpg123_handle *fr);
+ static off_t get_fileinfo(mpg123_handle *);

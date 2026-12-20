@@ -1,0 +1,56 @@
+--- a/OpenAL32/alEffect.c
++++ b/OpenAL32/alEffect.c
+@@ -1159,22 +1159,22 @@
+ }
+ 
+ 
+-static void null_SetParami(ALeffect *effect, ALCcontext *context, ALenum param, ALint val)
++static void alEffect_null_SetParami(ALeffect *effect, ALCcontext *context, ALenum param, ALint val)
+ { (void)effect;(void)param;(void)val; alSetError(context, AL_INVALID_ENUM); }
+-static void null_SetParamiv(ALeffect *effect, ALCcontext *context, ALenum param, const ALint *vals)
++static void alEffect_null_SetParamiv(ALeffect *effect, ALCcontext *context, ALenum param, const ALint *vals)
+ { (void)effect;(void)param;(void)vals; alSetError(context, AL_INVALID_ENUM); }
+-static void null_SetParamf(ALeffect *effect, ALCcontext *context, ALenum param, ALfloat val)
++static void alEffect_null_SetParamf(ALeffect *effect, ALCcontext *context, ALenum param, ALfloat val)
+ { (void)effect;(void)param;(void)val; alSetError(context, AL_INVALID_ENUM); }
+-static void null_SetParamfv(ALeffect *effect, ALCcontext *context, ALenum param, const ALfloat *vals)
++static void alEffect_null_SetParamfv(ALeffect *effect, ALCcontext *context, ALenum param, const ALfloat *vals)
+ { (void)effect;(void)param;(void)vals; alSetError(context, AL_INVALID_ENUM); }
+ 
+-static void null_GetParami(ALeffect *effect, ALCcontext *context, ALenum param, ALint *val)
++static void alEffect_null_GetParami(ALeffect *effect, ALCcontext *context, ALenum param, ALint *val)
+ { (void)effect;(void)param;(void)val; alSetError(context, AL_INVALID_ENUM); }
+-static void null_GetParamiv(ALeffect *effect, ALCcontext *context, ALenum param, ALint *vals)
++static void alEffect_null_GetParamiv(ALeffect *effect, ALCcontext *context, ALenum param, ALint *vals)
+ { (void)effect;(void)param;(void)vals; alSetError(context, AL_INVALID_ENUM); }
+-static void null_GetParamf(ALeffect *effect, ALCcontext *context, ALenum param, ALfloat *val)
++static void alEffect_null_GetParamf(ALeffect *effect, ALCcontext *context, ALenum param, ALfloat *val)
+ { (void)effect;(void)param;(void)val; alSetError(context, AL_INVALID_ENUM); }
+-static void null_GetParamfv(ALeffect *effect, ALCcontext *context, ALenum param, ALfloat *vals)
++static void alEffect_null_GetParamfv(ALeffect *effect, ALCcontext *context, ALenum param, ALfloat *vals)
+ { (void)effect;(void)param;(void)vals; alSetError(context, AL_INVALID_ENUM); }
+ 
+ 
+@@ -1305,14 +1305,14 @@
+         effect->GetParamfv = ded_GetParamfv;
+         break;
+     default:
+-        effect->SetParami  = null_SetParami;
+-        effect->SetParamiv = null_SetParamiv;
+-        effect->SetParamf  = null_SetParamf;
+-        effect->SetParamfv = null_SetParamfv;
+-        effect->GetParami  = null_GetParami;
+-        effect->GetParamiv = null_GetParamiv;
+-        effect->GetParamf  = null_GetParamf;
+-        effect->GetParamfv = null_GetParamfv;
++        effect->SetParami  = alEffect_null_SetParami;
++        effect->SetParamiv = alEffect_null_SetParamiv;
++        effect->SetParamf  = alEffect_null_SetParamf;
++        effect->SetParamfv = alEffect_null_SetParamfv;
++        effect->GetParami  = alEffect_null_GetParami;
++        effect->GetParamiv = alEffect_null_GetParamiv;
++        effect->GetParamf  = alEffect_null_GetParamf;
++        effect->GetParamfv = alEffect_null_GetParamfv;
+         break;
+     }
+     effect->type = type;

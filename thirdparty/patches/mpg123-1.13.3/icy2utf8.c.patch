@@ -1,0 +1,13 @@
+--- a/src/libmpg123/icy2utf8.c
++++ b/src/libmpg123/icy2utf8.c
+@@ -28,6 +28,10 @@
+ 
+ /* Includes string and stdlib headers... */
+ #include "compat.h"
++/* The game's copy has 4 more lines before is_utf8() than 1.13.3's (the line table); what they were is
++   unknown (no code). These keep the later line numbers. */
++
++
+ 
+ /* ThOr: too lazy for this type check; also we use char/short all around anyway.
+    Of cource, it would be the proper way to use _these_ kind of types all around. */

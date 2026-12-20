@@ -1,0 +1,37 @@
+--- a/Alc/backends/android.c
++++ b/Alc/backends/android.c
+@@ -4,11 +4,9 @@
+ #include "apportable_openal_funcs.h"
+ 
+ static JavaVM *javaVM = NULL;
+-JavaVM *alcGetJavaVM(void) {
+-	return javaVM;
+-}
++JavaVM *GetJavaVM();
+ 
+-jint JNI_OnLoad(JavaVM *vm, void *reserved) {
++jint android_JNI_OnLoad(JavaVM *vm, void *reserved) {
+ 	BackendFuncs func_list;
+ 	if (apportableOpenALFuncs.alc_android_set_java_vm) {
+ 		apportableOpenALFuncs.alc_android_set_java_vm(vm);
+@@ -17,6 +15,20 @@
+ 	return JNI_VERSION_1_4;
+ }
+ 
++void OpenAL_Android_Init()
++{
++	javaVM = GetJavaVM();
++	android_JNI_OnLoad(javaVM, NULL);
++}
++
++JavaVM *alcGetJavaVM(void) {
++	if (!javaVM)
++		OpenAL_Android_Init();
++	return javaVM;
++}
++
++
++
+ void JNICALL JNI_OnUnload (JavaVM *vm, void *reserved)
+ {
+ 	if (apportableOpenALFuncs.alc_android_set_java_vm) {

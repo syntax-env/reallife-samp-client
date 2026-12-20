@@ -1,0 +1,10 @@
+--- a/Alc/helpers.c
++++ b/Alc/helpers.c
+@@ -464,6 +464,7 @@
+ 
+     fprintf(LogFile, "%s", str);
+     fflush(LogFile);
++    __android_log_print(ANDROID_LOG_INFO, "OpenAL_alSource.c", str);
+ }
+ 
+ 

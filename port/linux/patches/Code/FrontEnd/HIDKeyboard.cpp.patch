@@ -1,0 +1,49 @@
+--- a/HIDKeyboard.cpp
++++ b/HIDKeyboard.cpp
+@@ -225,45 +225,7 @@
+     if (CCheat::m_bShowMappings)
+         return false;
+ 
+-    switch (Mapping)
+-    {
+-    case HID_MAPPING_MISSION_START_AND_CANCEL:
+-    case HID_MAPPING_MAGNET:
+-    case HID_MAPPING_SKIP_CUTSCENE:
+-    case HID_MAPPING_GANG_RECRUIT:
+-    case HID_MAPPING_GANG_IGNORE:
+-    case HID_MAPPING_GANG_FOLLOW:
+-    case HID_MAPPING_GANG_HOLD_POSITION:
+-    case HID_MAPPING_RHYTHM_UP:
+-    case HID_MAPPING_RHYTHM_DOWN:
+-    case HID_MAPPING_RHYTHM_LEFT:
+-    case HID_MAPPING_RHYTHM_RIGHT:
+-    case HID_MAPPING_DROP_CRANE:
+-    case HID_MAPPING_ACCEPT:
+-    case HID_MAPPING_CANCEL:
+-    case HID_MAPPING_GRAB:
+-    case HID_MAPPING_STINGER:
+-    case HID_MAPPING_MENU_DOWN:
+-    case HID_MAPPING_MENU_UP:
+-    case HID_MAPPING_MENU_LEFT:
+-    case HID_MAPPING_MENU_RIGHT:
+-    case HID_MAPPING_MENU_ACCEPT:
+-    case HID_MAPPING_MENU_BACK:
+-    case HID_MAPPING_GYM_ACTION:
+-    case HID_MAPPING_GYM_EASIER_LEVEL:
+-    case HID_MAPPING_GYM_HARDER_LEVEL:
+-    case HID_MAPPING_BLACK_JACK_SPLIT:
+-    case HID_MAPPING_BLACK_JACK_DOUBLE:
+-    case HID_MAPPING_BLACK_JACK_HIT:
+-    case HID_MAPPING_BLACK_JACK_STAND:
+-    case HID_MAPPING_PLACE_BET:
+-    case HID_MAPPING_REMOVE_BET:
+-    case HID_MAPPING_HELICOPTER_MAGNET_UP:
+-    case HID_MAPPING_HELICOPTER_MAGNET_DOWN:
+-        return false;
+-    default:
+-        return InternalImplements(Mapping);
+-    }
++    return InternalImplements(Mapping);
+ }
+ 
+ bool CHIDKeyboard::InternalIsDoubleTapped(HIDMapping Mapping)

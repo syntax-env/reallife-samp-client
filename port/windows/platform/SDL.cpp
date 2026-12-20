@@ -1,0 +1,787 @@
+// Native Windows SDL2 + ANGLE (GLES2) platform layer for GTA:SA + Hookless SA-MP.
+// Included by OSWrapperWindows.cpp.
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
+#include <SDL_syswm.h>
+#include <sys/stat.h>
+#include "CefWebView2Win.h"
+
+#include "OSWrapper/OS_AND/BUILD/jnilibs/nv_apk_file/nv_apk_file.h"
+#include "OSWrapper/OS_AND/BUILD/jnilibs/nv_thread/nv_thread.h"
+
+#ifdef SAMP_BUILD
+#include "../../../port/samp/samp_engine_hooks.h"
+#include "../../../port/samp/core/SampClient.h"
+#include "../../../port/samp/reallife/OmpCefHandshake.h"
+#include "../../../port/samp/ui/SampOverlay.h"
+#endif
+#include "../../../src/Code/Core/fileMgr.h"
+
+bool DoInitGraphics = true;
+char StorageRootBuffer[512];
+char StorageBaseRootBuffer[512];
+
+static char g_dataDir[512] = "./";
+static SDL_Window *Window = NULL;
+static SDL_GLContext Context = NULL;
+static SDL_GameController *Controllers[4];
+
+static bool g_isBorderlessFullscreen = true;
+
+// Window & GLES2 (via ANGLE Direct3D 11)
+
+bool NVEventEGLInit()
+{
+    if (Window)
+        return true;
+
+    SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+
+    SDL_Rect displayBounds{0, 0, windowSize[0], windowSize[1]};
+    SDL_GetDisplayBounds(0, &displayBounds);
+    windowSize[0] = displayBounds.w;
+    windowSize[1] = displayBounds.h;
+
+    Window = SDL_CreateWindow("Real Life Roleplay - Hookless SA-MP (PC)",
+                              displayBounds.x, displayBounds.y,
+                              windowSize[0], windowSize[1],
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS);
+    g_isBorderlessFullscreen = true;
+    if (!Window || !(Context = SDL_GL_CreateContext(Window)))
+    {
+        fprintf(stderr, "couldn't create SDL/ANGLE window: %s\n", SDL_GetError());
+        exit(1);
+    }
+    SDL_GetWindowSize(Window, &windowSize[0], &windowSize[1]);
+    SDL_GL_SetSwapInterval(0);
+    SDL_GL_MakeCurrent(Window, NULL);
+    printf("[GTASA-Win] SDL/ANGLE borderless fullscreen window + GLES2 context created (%dx%d)\n", windowSize[0], windowSize[1]);
+#if defined(_WIN32) && defined(SAMP_BUILD)
+    {
+        SDL_SysWMinfo wmInfo;
+        SDL_VERSION(&wmInfo.version);
+        if (SDL_GetWindowWMInfo(Window, &wmInfo))
+        {
+            CefWebView2Win::Init(wmInfo.info.win.window);
+        }
+    }
+#endif
+    return true;
+}
+
+void NVEventEGLMakeCurrent()
+{
+    SDL_GL_MakeCurrent(Window, Context);
+}
+
+void NVEventEGLUnmakeCurrent()
+{
+    SDL_GL_MakeCurrent(Window, NULL);
+}
+
+void NVEventEGLSwapBuffers()
+{
+    SDL_GL_SwapWindow(Window);
+}
+
+// eglGetProcAddress is provided directly by ANGLE's libEGL.dll.
+
+// Keyboard
+
+static OSKeyboardKey KeyFromScancode(SDL_Scancode code)
+{
+    if (code >= SDL_SCANCODE_F1 && code <= SDL_SCANCODE_F12)
+        return (OSKeyboardKey)(KK_F1 + (code - SDL_SCANCODE_F1));
+    if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_9)
+        return (OSKeyboardKey)(KK_1 + (code - SDL_SCANCODE_1));
+    switch (code)
+    {
+#define KEY(sdl, kk) case SDL_SCANCODE_##sdl: return KK_##kk
+    KEY(ESCAPE, ESCAPE); KEY(GRAVE, TILDE); KEY(0, 0); KEY(MINUS, MINUS); KEY(EQUALS, EQUALS);
+    KEY(BACKSPACE, BACKSPACE); KEY(TAB, TAB); KEY(Q, Q); KEY(W, W); KEY(E, E); KEY(R, R); KEY(T, T); KEY(Y, Y);
+    KEY(U, U); KEY(I, I); KEY(O, O); KEY(P, P); KEY(LEFTBRACKET, LEFTBRACKET); KEY(RIGHTBRACKET, RIGHTBRACKET);
+    KEY(BACKSLASH, BACKSLASH); KEY(CAPSLOCK, CAPSLOCK); KEY(A, A); KEY(S, S); KEY(D, D); KEY(F, F); KEY(G, G);
+    KEY(H, H); KEY(J, J); KEY(K, K); KEY(L, L); KEY(SEMICOLON, SEMICOLON); KEY(APOSTROPHE, APOSTROPHE);
+    KEY(RETURN, ENTER); KEY(LSHIFT, LEFTSHIFT); KEY(Z, Z); KEY(X, X); KEY(C, C); KEY(V, V); KEY(B, B); KEY(N, N);
+    KEY(M, M); KEY(COMMA, COMMA); KEY(PERIOD, PERIOD); KEY(SLASH, FORWARDSLASH); KEY(RSHIFT, RIGHTSHIFT);
+    KEY(LCTRL, LEFTCONTROL); KEY(LALT, LEFTALT); KEY(SPACE, SPACE); KEY(RALT, RIGHTALT); KEY(RCTRL, RIGHTCONTROL);
+    KEY(PRINTSCREEN, PRINTSCREEN); KEY(PAUSE, PAUSE); KEY(INSERT, INSERT); KEY(DELETE, DELETE); KEY(HOME, HOME);
+    KEY(END, END); KEY(PAGEUP, PAGEUP); KEY(PAGEDOWN, PAGEDOWN); KEY(UP, ARROWUP); KEY(DOWN, ARROWDOWN);
+    KEY(LEFT, ARROWLEFT); KEY(RIGHT, ARROWRIGHT); KEY(KP_DIVIDE, NPDIVIDE); KEY(KP_MULTIPLY, NPMULTIPLY);
+    KEY(KP_MINUS, NPMINUS); KEY(KP_7, NP7); KEY(KP_8, NP8); KEY(KP_9, NP9); KEY(KP_PLUS, PLUS); KEY(KP_4, NP4);
+    KEY(KP_5, NP5); KEY(KP_6, NP6); KEY(KP_1, NP1); KEY(KP_2, NP2); KEY(KP_3, NP3); KEY(KP_0, NP0);
+    KEY(KP_PERIOD, NPPERIOD); KEY(KP_ENTER, ENTER);
+#undef KEY
+    default:
+        return KK_MAX;
+    }
+}
+
+static int32_t SdlScancodeToWinVk(SDL_Scancode sc)
+{
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) return 'A' + (sc - SDL_SCANCODE_A);
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) return '1' + (sc - SDL_SCANCODE_1);
+    if (sc == SDL_SCANCODE_0) return '0';
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) return 0x70 + (sc - SDL_SCANCODE_F1);
+    switch (sc)
+    {
+    case SDL_SCANCODE_TAB: return 0x09;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER: return 0x0D;
+    case SDL_SCANCODE_ESCAPE: return 0x1B;
+    case SDL_SCANCODE_SPACE: return 0x20;
+    case SDL_SCANCODE_BACKSPACE: return 0x08;
+    case SDL_SCANCODE_LEFT: return 0x25;
+    case SDL_SCANCODE_UP: return 0x26;
+    case SDL_SCANCODE_RIGHT: return 0x27;
+    case SDL_SCANCODE_DOWN: return 0x28;
+    case SDL_SCANCODE_GRAVE: return 0xC0;
+    case SDL_SCANCODE_SLASH: return 0xBF;
+    case SDL_SCANCODE_LALT:
+    case SDL_SCANCODE_RALT: return 0x12;
+    default: return 0;
+    }
+}
+
+static void SendKey(const SDL_KeyboardEvent &key)
+{
+    if (key.repeat)
+        return;
+    OS_KeyboardEventInfo info;
+    info.key = KeyFromScancode(key.keysym.scancode);
+    if (info.key == KK_MAX)
+        return;
+    info.keyChar = key.keysym.sym < 128 ? key.keysym.sym : 0;
+    LIB_InputEvent(key.state == SDL_PRESSED ? OSET_KeyboardDown : OSET_KeyboardUp, &info);
+}
+
+void OS_KeyboardRequest(int show) {}
+bool OS_KeyboardIsSoftVisible() { return false; }
+
+// Pointer / Mouse
+
+static int MouseX, MouseY;
+static volatile bool PointerLocked;
+static volatile int LockedMoveX, LockedMoveY;
+
+static void SendMouseMove(int x, int y)
+{
+#ifdef SAMP_BUILD
+    SampHook_OnTouchEvent(3, 0, x, y);
+#endif
+    OS_PointerMoveEventInfo info;
+    info.deviceId = 0;
+    info.lastX = MouseX;
+    info.lastY = MouseY;
+    info.x = MouseX = x;
+    info.y = MouseY = y;
+    info.time = OS_TimeAccurate();
+    info.force = 0.0f;
+    LIB_InputEvent(OSET_PointerMove, &info);
+}
+
+static void SendMouseButton(const SDL_MouseButtonEvent &button)
+{
+#ifdef SAMP_BUILD
+    if (button.button == SDL_BUTTON_LEFT)
+    {
+        int action = (button.state == SDL_PRESSED) ? 2 : 1;
+        if (SampHook_OnTouchEvent(action, 0, button.x, button.y))
+            return;
+    }
+#endif
+    OS_PointerButtonEventInfo info;
+    info.deviceId = 0;
+    switch (button.button)
+    {
+    case SDL_BUTTON_LEFT: info.buttonId = 0; break;
+    case SDL_BUTTON_RIGHT: info.buttonId = 1; break;
+    case SDL_BUTTON_MIDDLE: info.buttonId = 2; break;
+    default: return;
+    }
+    info.x = MouseX;
+    info.y = MouseY;
+    info.time = OS_TimeAccurate();
+    info.force = 0.0f;
+    info.state = button.state == SDL_PRESSED ? OSPS_ButtonPressed : OSPS_ButtonReleased;
+    LIB_InputEvent(OSET_PointerButton, &info);
+}
+
+static void SendMouseWheel(int amount)
+{
+    OS_PointerWheelInfo info;
+    info.deviceId = 0;
+    info.time = OS_TimeAccurate();
+    info.fWheelDelta = amount;
+    LIB_InputEvent(OSET_PointerWheel, &info);
+}
+
+void AND_TouchInitialize() {}
+int OS_PointerGetNumber() { return 1; }
+
+void OS_PointerLock(bool bLock)
+{
+#ifdef SAMP_BUILD
+    if (SampOverlay::IsInputCaptured())
+        bLock = false;
+#endif
+    PointerLocked = bLock;
+    if (bLock)
+    {
+        int x = __sync_lock_test_and_set(&LockedMoveX, 0);
+        int y = __sync_lock_test_and_set(&LockedMoveY, 0);
+        SendMouseMove(OS_ScreenGetWidth() / 2 + x, OS_ScreenGetHeight() / 2 + y);
+    }
+}
+
+OSPointingDevice OS_PointerGetType(int deviceIndex)
+{
+    return deviceIndex == 0 ? OSPD_Mouse : OSPD_Invalid;
+}
+
+void AND_KeyboardInitialize() {}
+void AND_KeyboardEvent(bool pressed, int keyCode, int metaState, bool forceHandle) {}
+void AND_TouchEvent(int actionType, int trackNum, int x, int y) {}
+
+// Gamepads
+
+static void OpenControllers()
+{
+    for (int i = 0; i < 4; i++)
+    {
+        if (Controllers[i] && !SDL_GameControllerGetAttached(Controllers[i]))
+        {
+            SDL_GameControllerClose(Controllers[i]);
+            Controllers[i] = NULL;
+        }
+    }
+    for (int joystick = 0; joystick < SDL_NumJoysticks(); joystick++)
+    {
+        if (!SDL_IsGameController(joystick))
+            continue;
+        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(joystick);
+        int slot = -1;
+        for (int i = 3; i >= 0; i--)
+        {
+            if (Controllers[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(Controllers[i])) == id)
+            {
+                slot = -2;
+                break;
+            }
+            if (!Controllers[i])
+                slot = i;
+        }
+        if (slot >= 0)
+            Controllers[slot] = SDL_GameControllerOpen(joystick);
+    }
+}
+
+int WarGamepad_GetGamepadType(int padId)
+{
+    return Controllers[padId] ? OSGT_Xbox360 : -1;
+}
+
+int WarGamepad_GetGamepadButtons(int padId)
+{
+    static const SDL_GameControllerButton buttons[] = {
+        SDL_CONTROLLER_BUTTON_A,          SDL_CONTROLLER_BUTTON_B,           SDL_CONTROLLER_BUTTON_X,
+        SDL_CONTROLLER_BUTTON_Y,          SDL_CONTROLLER_BUTTON_START,       SDL_CONTROLLER_BUTTON_BACK,
+        SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_DPAD_UP,
+        SDL_CONTROLLER_BUTTON_DPAD_DOWN,  SDL_CONTROLLER_BUTTON_DPAD_LEFT,   SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+        SDL_CONTROLLER_BUTTON_LEFTSTICK,  SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+    };
+    int mask = 0;
+    if (Controllers[padId])
+    {
+        for (int i = 0; i < 14; i++)
+        {
+            if (SDL_GameControllerGetButton(Controllers[padId], buttons[i]))
+                mask |= 1 << i;
+        }
+    }
+    return mask;
+}
+
+float WarGamepad_GetGamepadAxis(int padId, int axisID)
+{
+    static const SDL_GameControllerAxis axes[] = {
+        SDL_CONTROLLER_AXIS_LEFTX,       SDL_CONTROLLER_AXIS_LEFTY,        SDL_CONTROLLER_AXIS_RIGHTX,
+        SDL_CONTROLLER_AXIS_RIGHTY,      SDL_CONTROLLER_AXIS_TRIGGERLEFT,  SDL_CONTROLLER_AXIS_TRIGGERRIGHT,
+    };
+    if (!Controllers[padId] || axisID < 0 || axisID >= 6)
+        return 0.0f;
+    return SDL_GameControllerGetAxis(Controllers[padId], axes[axisID]) / 32767.0f;
+}
+
+void WarGamepad_GetGamepadTrack(int padId, int trackId, int *x, int *y)
+{
+    *x = *y = 0;
+}
+
+// Events
+
+static int StartupEvent = 0;
+bool WindowsInputIsTouch();
+
+static void UpdateInputMode()
+{
+    static bool down;
+    if (down || WindowsInputIsTouch())
+    {
+        down = !down;
+        OS_KeyboardEventInfo info;
+        info.key = KK_PAUSE;
+        info.keyChar = 0;
+        LIB_InputEvent(down ? OSET_KeyboardDown : OSET_KeyboardUp, &info);
+    }
+
+    static bool relative;
+    bool wantRelative = PointerLocked;
+#ifdef SAMP_BUILD
+    bool uiCaptured = SampOverlay::IsInputCaptured();
+#ifdef _WIN32
+    static bool prevCefInteractive = false;
+    CefWebView2Win::Tick();
+    bool cefInteractive = CefWebView2Win::IsVisible();
+    if (cefInteractive)
+        uiCaptured = true;
+    if (prevCefInteractive && !cefInteractive && Window)
+    {
+        SDL_RaiseWindow(Window);
+    }
+    prevCefInteractive = cefInteractive;
+#endif
+    if (uiCaptured)
+        wantRelative = false;
+    static bool textInputActive = false;
+    if (uiCaptured != textInputActive)
+    {
+        textInputActive = uiCaptured;
+        if (textInputActive) SDL_StartTextInput();
+        else SDL_StopTextInput();
+    }
+#endif
+    if (wantRelative != relative)
+    {
+        relative = wantRelative;
+        SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE);
+    }
+}
+
+int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
+{
+    if (StartupEvent < 2)
+    {
+        if (StartupEvent++ == 0)
+        {
+            ev->m_type = NV_EVENT_WINDOW_SIZE;
+            ev->m_data.m_size.m_w = windowSize[0];
+            ev->m_data.m_size.m_h = windowSize[1];
+        }
+        else
+            ev->m_type = NV_EVENT_RESUME;
+        return true;
+    }
+
+    UpdateInputMode();
+
+    SDL_Event event;
+    while (SDL_PollEvent(&event))
+    {
+        switch (event.type)
+        {
+        case SDL_QUIT:
+#if defined(_WIN32) && defined(SAMP_BUILD)
+            CefWebView2Win::Shutdown();
+#endif
+            ev->m_type = NV_EVENT_QUIT;
+            return true;
+        case SDL_WINDOWEVENT:
+            if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+            {
+#if defined(_WIN32) && defined(SAMP_BUILD)
+                CefWebView2Win::Resize(event.window.data1, event.window.data2);
+#endif
+                ev->m_type = NV_EVENT_WINDOW_SIZE;
+                ev->m_data.m_size.m_w = event.window.data1;
+                ev->m_data.m_size.m_h = event.window.data2;
+                return true;
+            }
+            break;
+        case SDL_KEYDOWN:
+        case SDL_KEYUP:
+            if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                event.key.keysym.scancode == SDL_SCANCODE_RETURN &&
+                (event.key.keysym.mod & KMOD_ALT) && Window)
+            {
+                g_isBorderlessFullscreen = !g_isBorderlessFullscreen;
+                if (g_isBorderlessFullscreen)
+                {
+                    int dispIdx = SDL_GetWindowDisplayIndex(Window);
+                    if (dispIdx < 0) dispIdx = 0;
+                    SDL_Rect bounds{0, 0, 1920, 1080};
+                    SDL_GetDisplayBounds(dispIdx, &bounds);
+                    SDL_SetWindowBordered(Window, SDL_FALSE);
+                    SDL_SetWindowPosition(Window, bounds.x, bounds.y);
+                    SDL_SetWindowSize(Window, bounds.w, bounds.h);
+                }
+                else
+                {
+                    SDL_SetWindowBordered(Window, SDL_TRUE);
+                    SDL_SetWindowResizable(Window, SDL_TRUE);
+                    SDL_SetWindowSize(Window, 1280, 720);
+                    SDL_SetWindowPosition(Window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+                }
+#if defined(_WIN32) && defined(SAMP_BUILD)
+                int curW = 0, curH = 0;
+                SDL_GetWindowSize(Window, &curW, &curH);
+                CefWebView2Win::Resize(curW, curH);
+#endif
+                break;
+            }
+#if defined(_WIN32) && defined(SAMP_BUILD)
+            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_F8)
+            {
+                CefWebView2Win::ToggleVisible();
+                break;
+            }
+            if (CefWebView2Win::IsVisible())
+                break;
+            if (!event.key.repeat && !SampOverlay::IsInputCaptured())
+            {
+                int32_t vk = SdlScancodeToWinVk(event.key.keysym.scancode);
+                if (vk != 0)
+                {
+                    int32_t mods = 0;
+                    if (event.key.keysym.mod & KMOD_SHIFT) mods |= 1;
+                    if (event.key.keysym.mod & KMOD_CTRL) mods |= 2;
+                    if (event.key.keysym.mod & KMOD_ALT) mods |= 4;
+                    if (OmpCefHandshake::OnKeyEvent(vk, (int32_t)event.key.keysym.scancode,
+                                                    event.type == SDL_KEYDOWN, mods))
+                    {
+                        break;
+                    }
+                }
+            }
+#endif
+#ifdef SAMP_BUILD
+        {
+            int sk = SAMP_KEY_NONE;
+            switch (event.key.keysym.scancode)
+            {
+            case SDL_SCANCODE_RETURN:
+            case SDL_SCANCODE_KP_ENTER: sk = SAMP_KEY_ENTER; break;
+            case SDL_SCANCODE_ESCAPE: sk = SAMP_KEY_ESCAPE; break;
+            case SDL_SCANCODE_BACKSPACE: sk = SAMP_KEY_BACKSPACE; break;
+            case SDL_SCANCODE_DELETE: sk = SAMP_KEY_DELETE; break;
+            case SDL_SCANCODE_LEFT: sk = SAMP_KEY_LEFT; break;
+            case SDL_SCANCODE_RIGHT: sk = SAMP_KEY_RIGHT; break;
+            case SDL_SCANCODE_UP: sk = SAMP_KEY_UP; break;
+            case SDL_SCANCODE_DOWN: sk = SAMP_KEY_DOWN; break;
+            case SDL_SCANCODE_HOME: sk = SAMP_KEY_HOME; break;
+            case SDL_SCANCODE_END: sk = SAMP_KEY_END; break;
+            case SDL_SCANCODE_TAB: sk = SAMP_KEY_TAB; break;
+            case SDL_SCANCODE_F6: sk = SAMP_KEY_F6; break;
+            case SDL_SCANCODE_T: sk = SAMP_KEY_T; break;
+            case SDL_SCANCODE_SLASH: sk = SAMP_KEY_SLASH; break;
+            default: break;
+            }
+            bool pressed = (event.type == SDL_KEYDOWN);
+            if (SampOverlay::OnKeyEvent(sk, pressed) || SampOverlay::IsInputCaptured())
+                break;
+            if (!event.key.repeat)
+            {
+                int32_t vk = SdlScancodeToWinVk(event.key.keysym.scancode);
+                if (vk != 0)
+                    samp::OnRawKey(vk, pressed);
+            }
+        }
+#endif
+            SendKey(event.key);
+            break;
+#ifdef SAMP_BUILD
+        case SDL_TEXTINPUT:
+            SampOverlay::OnTextInput(event.text.text);
+            break;
+#endif
+        case SDL_MOUSEMOTION:
+            if (SDL_GetRelativeMouseMode())
+            {
+                __sync_fetch_and_add(&LockedMoveX, event.motion.xrel);
+                __sync_fetch_and_add(&LockedMoveY, event.motion.yrel);
+            }
+            else
+                SendMouseMove(event.motion.x, event.motion.y);
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            SendMouseButton(event.button);
+            break;
+        case SDL_MOUSEWHEEL:
+            SendMouseWheel(event.wheel.y);
+            break;
+        case SDL_CONTROLLERDEVICEADDED:
+        case SDL_CONTROLLERDEVICEREMOVED:
+            OpenControllers();
+            break;
+        }
+    }
+    return false;
+}
+
+void nv_shader_init() {}
+void NvUtilInit() {}
+
+// Files: resolve loose files directly from g_dataDir (plus optional assets/ fallback)
+
+static OSArray<char *> AssetNames;
+
+static void LoadAssetNames()
+{
+    char listPath[1024];
+    snprintf(listPath, sizeof(listPath), "%sassets/assetfile.txt", g_dataDir);
+    FILE *list = fopen(listPath, "rb");
+    if (!list)
+        return;
+    char line[512];
+    while (fgets(line, sizeof(line), list))
+    {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0])
+            AssetNames.Add(strdup(line));
+    }
+    fclose(list);
+}
+
+static const char *FindAsset(const char *path)
+{
+    for (unsigned int i = 0; i < AssetNames.n(); i++)
+    {
+        if (!strcasecmp(path, AssetNames[i]))
+            return AssetNames[i];
+    }
+    for (unsigned int i = 0; i < AssetNames.n(); i++)
+    {
+        const char *name = strrchr(AssetNames[i], '/');
+        if (name && !strcasecmp(path, name + 1))
+            return AssetNames[i];
+    }
+    return path;
+}
+
+NvAPKFile *NvAPKOpen(const char *path)
+{
+    char normal[512];
+    snprintf(normal, sizeof(normal), "%s", path);
+    for (char *c = normal; *c; c++)
+    {
+        if (*c == '\\')
+            *c = '/';
+    }
+    const char *name = (normal[0] == '.' && normal[1] == '/') ? normal + 2 : normal;
+    char full[1024];
+    // Try direct file in data dir first, then assets/ subfolder
+    snprintf(full, sizeof(full), "%s%s", g_dataDir, name);
+    FILE *fp = fopen(full, "rb");
+    if (fp) return (NvAPKFile *)fp;
+
+    snprintf(full, sizeof(full), "%sassets/%s", g_dataDir, FindAsset(name));
+    fp = fopen(full, "rb");
+    if (fp) return (NvAPKFile *)fp;
+
+    snprintf(full, sizeof(full), "%sText/%s", g_dataDir, name);
+    fp = fopen(full, "rb");
+    return (NvAPKFile *)fp;
+}
+
+void NvAPKClose(NvAPKFile *file) { fclose((FILE *)file); }
+int NvAPKGetc(NvAPKFile *stream) { return fgetc((FILE *)stream); }
+char *NvAPKGets(char *s, int size, NvAPKFile *stream) { return fgets(s, size, (FILE *)stream); }
+
+size_t NvAPKSize(NvAPKFile *stream)
+{
+    FILE *file = (FILE *)stream;
+    long position = ftell(file);
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, position, SEEK_SET);
+    return (size_t)size;
+}
+
+long int NvAPKSeek(NvAPKFile *stream, long int offset, int type) { return fseek((FILE *)stream, offset, type); }
+long int NvAPKTell(NvAPKFile *stream) { return ftell((FILE *)stream); }
+size_t NvAPKRead(void *ptr, size_t size, size_t nmemb, NvAPKFile *stream) { return fread(ptr, size, nmemb, (FILE *)stream); }
+int NvAPKEOF(NvAPKFile *stream) { return feof((FILE *)stream); }
+int AND_FileDelete(const char *filename) { return remove(filename) == 0; }
+
+int AND_FileRename(const char *oldFilename, const char *newFilename, int overWrite)
+{
+    if (!overWrite && access(newFilename, F_OK) == 0)
+        return 0;
+    return rename(oldFilename, newFilename) == 0;
+}
+
+char *AND_FileGetArchiveName(OSFileArchive type)
+{
+    char *name = (char *)malloc(1024);
+    switch (type)
+    {
+    case OSFA_DataMain:
+        snprintf(name, 1024, "%smain.obb", g_dataDir);
+        break;
+    case OSFA_DataPatch:
+        snprintf(name, 1024, "%spatch.obb", g_dataDir);
+        break;
+    default:
+        name[0] = 0;
+        break;
+    }
+    return name;
+}
+
+// Threads
+
+int NVThreadSpawnJNIThread(pthread_t *thread, const pthread_attr_t *attr, const char *name,
+                           void *(*start_routine)(void *), void *arg)
+{
+    return pthread_create(thread, attr, start_routine, arg);
+}
+
+// Device
+
+int AND_DeviceType() { return (4096 << 6) | 2 | 1; }
+int AND_GetDeviceInfo(int index) { return 0; }
+const char *AND_GetAndroidBuildinfo(int index) { return "Windows"; }
+const char *AND_GetDeviceID() { return "windows-pc"; }
+const char *AND_GetAppId() { return "gtasa-windows"; }
+bool AND_DeviceIsTV() { return false; }
+int AND_DeviceLocale() { return 0; }
+int AND_GetSpecialBuildType() { return 0; }
+
+void AND_ScreenSetWakeLock(bool enabled)
+{
+    if (enabled) SDL_DisableScreenSaver();
+    else SDL_EnableScreenSaver();
+}
+
+void nvGetSystemCapabilities(NvSysCaps *syscaps, bool getGLESFeatures)
+{
+    memset(syscaps, 0, sizeof(*syscaps));
+    syscaps->cpu_num_cores = SDL_GetCPUCount();
+    syscaps->mem_total_mb = SDL_GetSystemRAM();
+}
+
+// Entry point
+
+#ifdef _WIN32
+#include <windows.h>
+static LONG WINAPI GtasaWinCrashFilter(EXCEPTION_POINTERS *ep)
+{
+    uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+    uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    uintptr_t fault = ep->ExceptionRecord->NumberParameters >= 2 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    fprintf(stderr, "[GTASA-Win] CRASH exception=0x%08lX addr=%p rva=0x%llX fault=0x%llX rax=0x%llX\n",
+            ep->ExceptionRecord->ExceptionCode, (void *)addr,
+            (unsigned long long)(addr - base), (unsigned long long)fault,
+            (unsigned long long)ep->ContextRecord->Rax);
+    void *frames[16];
+    USHORT n = CaptureStackBackTrace(0, 16, frames, NULL);
+    for (USHORT i = 0; i < n; ++i)
+    {
+        HMODULE mod = NULL;
+        char modName[128] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)frames[i], &mod) && mod)
+        {
+            GetModuleFileNameA(mod, modName, sizeof(modName));
+            const char *slash = strrchr(modName, '\\');
+            fprintf(stderr, "  #%02u %s+0x%llX (%p)\n", i, slash ? slash + 1 : modName,
+                    (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)mod), frames[i]);
+        }
+        else
+        {
+            fprintf(stderr, "  #%02u %p\n", i, frames[i]);
+        }
+    }
+    fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+#ifdef _WIN32
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    SetUnhandledExceptionFilter(GtasaWinCrashFilter);
+#endif
+
+    const char *root = getenv("GTASA_DATA");
+    if (!root || !root[0])
+        root = "gamedata";
+
+    if (chdir(root) != 0)
+    {
+        fprintf(stderr, "GTASA_DATA directory not found: %s\n", root);
+        return 1;
+    }
+
+    if (getcwd(g_dataDir, sizeof(g_dataDir) - 2))
+    {
+        for (char *c = g_dataDir; *c; ++c)
+        {
+            if (*c == '\\') *c = '/';
+        }
+        size_t len = strlen(g_dataDir);
+        if (len > 0 && g_dataDir[len - 1] != '/')
+        {
+            g_dataDir[len] = '/';
+            g_dataDir[len + 1] = '\0';
+        }
+    }
+
+    snprintf(StorageRootBuffer, sizeof(StorageRootBuffer), "%s", g_dataDir);
+    StorageBaseRootBuffer[0] = '\0';
+
+    printf("[GTASA-Win] Data root: %s\n", StorageRootBuffer);
+    fflush(stdout);
+
+#if defined(_WIN32)
+    SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0)
+    {
+        fprintf(stderr, "couldn't initialise SDL: %s\n", SDL_GetError());
+        return 1;
+    }
+    OpenControllers();
+    LoadAssetNames();
+    SDL_DisplayMode dm{};
+    if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0)
+    {
+        windowSize[0] = dm.w;
+        windowSize[1] = dm.h;
+    }
+    else
+    {
+        windowSize[0] = 1920;
+        windowSize[1] = 1080;
+    }
+
+#ifdef SAMP_BUILD
+    samp::RegisterClientHooks();
+    printf("[GTASA-Win] Registered hookless SA-MP client hooks\n");
+#endif
+
+    NVEventAppMain(1, argv);
+
+    SDL_Quit();
+    return 0;
+}

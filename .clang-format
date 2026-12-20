@@ -1,0 +1,40 @@
+# The decompiled sources' format (src/, wip/): tools/format.sh applies it and CI checks it ("verify / format",
+# docs/workflow.md#formatting). Chosen to change the existing code as little as possible. Formatting only changes
+# whitespace, so it doesn't change the build: includes aren't sorted and comments aren't reflowed.
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++11
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+BreakBeforeBraces: Allman
+PointerAlignment: Right
+ReferenceAlignment: Right
+IndentCaseLabels: false
+AccessModifierOffset: -4
+EmptyLineBeforeAccessModifier: Leave
+EmptyLineAfterAccessModifier: Leave
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+SortIncludes: Never
+IncludeBlocks: Preserve
+ReflowComments: false
+BreakStringLiterals: false
+SpaceAfterCStyleCast: false
+AlignTrailingComments: false
+SpacesBeforeTrailingComments: 2
+AlignConsecutiveMacros: None
+AlignEscapedNewlines: DontAlign
+BreakBeforeBinaryOperators: None
+AlwaysBreakTemplateDeclarations: Yes
+NamespaceIndentation: None
+FixNamespaceComments: false
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+PackConstructorInitializers: Never
+BreakConstructorInitializers: BeforeColon

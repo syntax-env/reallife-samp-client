@@ -1,0 +1,249 @@
+The game's changes to NVIDIA's Tegra samples pack helpers (SDK v10.10), as the original's code shows them, applied to
+the copy in amitahire/Tegra_NDK_HeightMap to make thirdparty/nvidia-tegra (tools/vendor-thirdparty.sh,
+docs/third-party.md); kept as the record of what differs from upstream:
+
+- nv_hhdds.cpp, nv_shader.cpp: War Drum's NvFOpen takes a prefix, the path and two flags (OSWrapper's nv_file.h);
+  both call sites pass ("", path, false, true).
+- nv_shader.cpp, nv_shader.h: nv_shader_init() takes nothing and is empty (2 bytes, _Z14nv_shader_initv).
+- nv_hhdds.h, nv_log.h, nv_log.cpp: no extern "C": every function has a C++ name (_Z11NVHHDDSLoadPKci,
+  _Z12NVDefaultLog11ENVLogLevelPKcS1_S1_z).
+- nv_matrix.cpp: NvMultRotRadMatf writes the result directly. The pack's version copies its uninitialised temporary
+  matrix over it at the end (the quaternion's r shadows the matrix r); the original has no copy, and its DWARF puts
+  the function's local r 3 lines closer to the function's start than the pack's source does.
+- nv_shader.cpp: the mirror's own changes undone (it's a student project's copy): nv_load_program logs the vertex
+  shader too and binds no attribute names, and there's no nv_load_program_from_strings (the original has neither).
+- nv_hhdds.cpp: NVHHDDSAllocData's mip pointers add the sizes through a pointer-sized integer (NvOffset, long), not
+  NvS32, which doesn't hold an address on arm64: the arm64 build adds them in 64 bits (saddw), the armv7 code is
+  the same either way.
+
+--- a/nv_hhdds/nv_hhdds.cpp
++++ b/nv_hhdds/nv_hhdds.cpp
+@@ -333,7 +333,7 @@
+ 
+     NVLogDebug(__FUNCTION__, "NVHHDDSLoad file: %s", filename);
+ 
+-    fp = NvFOpen(filename);
++    fp = NvFOpen("", filename, false, true);
+     if (fp == NV_NULL) 
+     {
+         NVLogWarn(__FUNCTION__, "Could not open file: %s", filename);
+@@ -851,7 +851,7 @@
+ 
+         for (i = 1; i < planes; i++) // account for base plus each mip
+         {
+-            image->data[i] = (void*)(((NvS32)(image->data[i - 1]))
++            image->data[i] = (void*)(((NvOffset)(image->data[i - 1]))
+                 + image->size[i - 1]);
+         }
+ 
+--- a/nv_hhdds/nv_hhdds.h
++++ b/nv_hhdds/nv_hhdds.h
+@@ -24,9 +24,6 @@
+ 
+ #include <nv_global.h>
+ 
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+ 
+     /* GL_EXT_texture_compression_dxt1 */
+ #ifndef GL_EXT_texture_compression_dxt1
+@@ -257,8 +254,5 @@
+ void          NVCompressFlush(void);
+ 
+ 
+-#ifdef __cplusplus
+-}
+-#endif
+ 
+ #endif // _NVHHDDS_H_INCLUDED
+--- a/nv_log/nv_log.cpp
++++ b/nv_log/nv_log.cpp
+@@ -39,8 +39,6 @@
+ //==============================================================================
+ //    C Linkage
+ //==============================================================================
+-extern "C"
+-{
+ 
+ //==============================================================================
+ //    Constants
+@@ -268,4 +266,3 @@
+     NVLogMessage( NVLOGLEVEL_FATAL, "Log", inMessage ,theFormattedDetails );    
+ }
+ 
+-} // extern "C"
+--- a/nv_log/nv_log.h
++++ b/nv_log/nv_log.h
+@@ -86,10 +86,6 @@
+ //==============================================================================
+ //    C Linkage
+ //==============================================================================
+-#ifdef __cplusplus
+-extern "C"
+-{
+-#endif
+ 
+ #include <nv_types.h>
+ 
+@@ -154,8 +150,5 @@
+ void    NVDefaultLogError( const char* inMessage, const char* inDetails, ... );
+ void    NVDefaultLogFatal( const char* inMessage, const char* inDetails, ... );
+ 
+-#ifdef __cplusplus
+-} // extern "C"
+-#endif
+ 
+ #endif // _NV_LOG_H_
+--- a/nv_math/nv_matrix.cpp
++++ b/nv_math/nv_matrix.cpp
+@@ -911,8 +911,6 @@
+                       const GLfloat axis[3],
+                       GLfloat radians)
+ {
+-    GLfloat r[4][4];
+-
+     {
+         /* build a quat first */
+ 
+@@ -975,8 +973,6 @@
+             result[3][3] = m[3][3];
+         }
+     }
+-
+-    NvCopyMatf(result, r);
+ }
+ 
+ void NvBuildRotXDegMatf(GLfloat r[4][4], GLfloat degrees)
+--- a/nv_shader/nv_shader.cpp
++++ b/nv_shader/nv_shader.cpp
+@@ -22,14 +22,13 @@
+ #include "nv_shader.h"
+ #include "nv_file/nv_file.h"
+ 
+-void nv_shader_init(AAssetManager* assetManager)
++void nv_shader_init()
+ {
+-    NvFInit(assetManager);
+ }
+ 
+ char* load_file(const char* file)
+ {
+-    NvFile *f = NvFOpen(file);
++    NvFile *f = NvFOpen("", file, false, true);
+     size_t size = NvFSize(f);
+     char *buffer = new char[size+1];
+     NvFRead(buffer, 1, size, f);
+@@ -114,7 +113,7 @@
+     count--;
+     glCompileShader(vert);
+     delete[] shaders[count];
+-    //glsl_log(vert, GL_COMPILE_STATUS);
++    glsl_log(vert, GL_COMPILE_STATUS);
+ 
+     sprintf(filename, "%s.frag", prog);
+     __android_log_print(ANDROID_LOG_DEBUG, "nv_shader",  "compiling file: %s\n", filename);
+@@ -128,92 +127,12 @@
+     delete[] shaders[count];
+     glsl_log(frag, GL_COMPILE_STATUS);
+ 
+-    __android_log_print(ANDROID_LOG_DEBUG, "nv_shader",  "cBINDING", filename);
+-	glBindAttribLocation(program, 0,  "position");
+-	glBindAttribLocation(program, 1,  "colour");
+-	glBindAttribLocation(program, 2,  "texCoord");
+-	glBindAttribLocation(program, 3,  "normal");
+-
+-    glLinkProgram(program);
+-    glsl_log(program, GL_LINK_STATUS);
+-
+-    return program;
+-}
+-
+-GLint nv_load_program_from_strings(const char *vertStr, const char *fragStr)
+-{
+-    const char* shaders[2];
+-    int sizes[2];
+-
+-    __android_log_print(ANDROID_LOG_DEBUG, "nv_shader", "in nv_load_program_from_strings");
+-    __android_log_print(ANDROID_LOG_DEBUG, "nv_shader", "gl version: %s", glGetString(GL_VERSION));
+-    GLuint vert = glCreateShader(GL_VERTEX_SHADER);
+-    GLuint frag = glCreateShader(GL_FRAGMENT_SHADER);
+-
+-    GLuint program = glCreateProgram();
+-    glAttachShader(program, vert);
+-    glAttachShader(program, frag);
+-
+-    if(vertStr)
+-    {
+-		shaders[0] = vertStr;
+-		sizes[0] = strlen(shaders[0]);
+-    }
+-	else
+-	{
+-    	return (GLint)0;
+-	}
+-
+-    glShaderSource(vert, 1, (const char **) shaders, sizes);
+-    glCompileShader(vert);
+-    glsl_log(vert, GL_COMPILE_STATUS);
+-
+-    if(fragStr)
+-    {
+-		shaders[0] = fragStr;
+-		sizes[0] = strlen(shaders[0]);
+-    }
+-	else
+-	{
+-    	return (GLint)0;
+-	}
+-
+-    glShaderSource(frag, 1, (const char **) shaders, sizes);
+-    glCompileShader(frag);
+-    glsl_log(frag, GL_COMPILE_STATUS);
+-
+-	glBindAttribLocation(program, 0,  "position");
+-	glBindAttribLocation(program, 1,  "colour");
+-	glBindAttribLocation(program, 2,  "texCoord");
+-
+-	////////////*****************************************************///////////////////////////////////////////////
+-		//glUniformMatrix4fv(glGetUniformLocation(program, "modelMatrix"),	1,false, (float*)&modelMatrix);
+-		//glUniformMatrix4fv(glGetUniformLocation(program, "viewMatrix") ,	1,false, (float*)&viewMatrix);
+-		//glUniformMatrix4fv(glGetUniformLocation(program, "projMatrix") ,	1,false, (float*)&projMatrix);
+-
+-	////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+-
+-	//////////////////DEBUG PRINT////////////
+-	//GLuint loc;
+-	//loc = glGetAttribLocation(program,"position");
+-
+-	//__android_log_print(ANDROID_LOG_DEBUG, "Location Position:", "%f",(float)loc);
+-
+-	//loc = glGetAttribLocation(program,"colour");
+-
+-	//__android_log_print(ANDROID_LOG_DEBUG, "Location colour:", "%f",(float)loc);
+-	//////////////////////////////////////////
+     glLinkProgram(program);
+     glsl_log(program, GL_LINK_STATUS);
+ 
+-	//int len = 0;
+-	//glGetProgramiv(program, GL_ACTIVE_ATTRIBUTES, &len);
+-	//__android_log_print(ANDROID_LOG_DEBUG, "nv_shader-INFO", "Printed INFO about active attributes.");
+-	//__android_log_print(ANDROID_LOG_DEBUG, "nv_shader-INFO", "%f",(float)len);
+     return program;
+ }
+ 
+-
+ static void track_attrib_location(int index)
+ {
+ }
+--- a/nv_shader/nv_shader.h
++++ b/nv_shader/nv_shader.h
+@@ -41,7 +41,7 @@
+   @see nv_file.h
+   @see nv_thread.h
+   */
+-void nv_shader_init(AAssetManager* assetManager);
++void nv_shader_init();
+ 
+ /**
+   Loads a pair of shaders from the given path, using NvFile to find the files.

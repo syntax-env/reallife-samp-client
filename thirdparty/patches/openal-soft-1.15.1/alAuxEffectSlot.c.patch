@@ -1,0 +1,10 @@
+--- a/OpenAL32/alAuxEffectSlot.c
++++ b/OpenAL32/alAuxEffectSlot.c
+@@ -31,7 +31,6 @@
+ #include "alError.h"
+ #include "alSource.h"
+ 
+-
+ static ALenum AddEffectSlotArray(ALCcontext *Context, ALsizei count, const ALuint *slots);
+ static ALvoid RemoveEffectSlotArray(ALCcontext *Context, ALeffectslot *slot);
+ 

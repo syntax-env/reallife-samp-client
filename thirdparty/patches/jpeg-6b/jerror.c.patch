@@ -1,0 +1,26 @@
+--- a/jerror.c
++++ b/jerror.c
+@@ -48,7 +48,11 @@
+ #define JMESSAGE(code,string)	string ,
+ 
+ const char * const jpeg_std_message_table[] = {
++#if 0				/* the game's change: no message strings */
+ #include "jerror.h"
++#else
++  "No errors",
++#endif
+   NULL
+ };
+ 
+@@ -242,7 +246,11 @@
+ 
+   /* Initialize message table pointers */
+   err->jpeg_message_table = jpeg_std_message_table;
++#if 0				/* the game's change: one message ("No errors") */
+   err->last_jpeg_message = (int) JMSG_LASTMSGCODE - 1;
++#else
++  err->last_jpeg_message = 1;
++#endif
+ 
+   err->addon_message_table = NULL;
+   err->first_addon_message = 0;	/* for safety */

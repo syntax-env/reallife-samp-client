@@ -1,0 +1,11 @@
+--- a/src/libmpg123/compat.c
++++ b/src/libmpg123/compat.c
+@@ -27,6 +27,8 @@
+ 
+ #include "debug.h"
+ 
++/* The game's copy has 2 more lines before safe_realloc() than 1.13.3's (the line table); what they were is
++   unknown (no code). These keep the later line numbers. */
+ /* A safe realloc also for very old systems where realloc(NULL, size) returns NULL. */
+ void *safe_realloc(void *ptr, size_t size)
+ {

@@ -1,0 +1,11 @@
+--- a/credits_overlay.cpp
++++ b/credits_overlay.cpp
+@@ -776,8 +776,6 @@
+         TheCamera.DrawBordersForWideScreen();
+     CWidgetButtonSkipCutscene *pWidgetButtonSkipCutscene =
+         (CWidgetButtonSkipCutscene *)CTouchInterface::GetWidget(CTouchInterface::WIDGET_SKIP_CUTSCENE);
+-    if (pWidgetButtonSkipCutscene)
+-        pWidgetButtonSkipCutscene->RenderExplicitly();
+     if (RsGlobal.screenHeight + PixelsDown - PixelsScrolled < -10.0f)
+         bCreditsGoing = false;
+ }

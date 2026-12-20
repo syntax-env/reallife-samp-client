@@ -1,0 +1,88 @@
+# Build libGTASA.so for both architectures from the repository alone and check that each is byte-identical to the
+# original (its SHA-256 in orig/originals.txt). No game files and no secrets: the original's debug info and symbols
+# are committed under orig/ (tools/orig.py, docs/source-layout.md#the-build), so pull requests, forks' included, run
+# the same jobs as main. Each job's check run is its result: `armv7` (which also checks the format of src/) and
+# `arm64` are the two checks a pull request needs to merge (docs/workflow.md#ci).
+#
+# On pushes to main the jobs also upload the progress reports decompilati.onl's GitHub App imports, as the artifacts
+# armv7_report and arm64_report (docs/progress-tracking.md).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NIX_BUILD_SHELL: bash  # else nix-shell fetches a whole nixpkgs channel for bashInteractive
+
+jobs:
+  armv7:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v30
+
+      - name: Check the format
+        run: |
+          nix-shell nix/format-shell.nix --run 'tools/format.sh --check' > unformatted.txt || {
+            sed 's/^/::error file=&::not formatted: run tools\/format.sh /' unformatted.txt
+            { echo "### Files to format"; echo; echo 'Run `tools/format.sh` (docs/workflow.md#formatting):'; echo
+              sed 's/^/- `/; s/$/`/' unformatted.txt; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      # make ends with the hash check; the report takes the built library (the original, then) as its reference
+      - name: Build and check
+        run: nix-shell nix/ci-shell.nix --run 'make -j"$(nproc)" report'
+
+      - name: Summary
+        if: always()
+        continue-on-error: true  # cosmetic
+        run: if [ -f build/report.json ]; then nix-shell nix/ci-shell.nix --run 'python3 tools/ci-summary.py' >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the progress report
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: armv7_report
+          path: build/report.json
+
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v30
+
+      - name: Build and check
+        run: nix-shell nix/ci-shell.nix --run 'make -j"$(nproc)" ARCH=arm64'
+
+      # the arm64 version's report (docs/progress-tracking.md#arm64): everything is built by now
+      - name: Progress report
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: nix-shell nix/ci-shell.nix --run 'make report-arm64'
+
+      - name: Upload the progress report
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64_report
+          path: build/arm64/report.json

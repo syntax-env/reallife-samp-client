@@ -1,0 +1,7 @@
+# A NULL initialiser keeps location lists alive through a join
+
+Family: 4.11
+
+**Symptom:** the code matches, but a pointer local has a two-byte location range right after a `mov r8, #0` (a split edge, no line of its own), and other locals of the same block lose their ranges at the join after it: `pAnim` stops at the end of the `if` arm where the original carries it on, into its spill slot once the `str` runs. `tools/dwcmp.py --loclists` flags the neighbours (`loc! pAnim`, and `frame` for the slot); it doesn't flag the pointer itself, whose shape is the same `r8` on both sides, so compare its ranges with `llvm-dwarfdump -c`.
+
+**Try:** an initialiser at the declaration instead of an `else` arm: `uint8 *pPreAlloc = NULL;` and no `else pPreAlloc = NULL;` (`CAnimManager::LoadAnimFile`, #1085). Both give the same phi. But `dbg.value(i8* null)` isn't a `ConstantInt`, so it dangles until the phi's constant is materialised, which turns it into a `DBG_VALUE` of that constant's register, and it sinks with the `mov` into the split edge. In the `else` form SimplifyCFG deletes the arm and its `dbg.value`. The block then has nothing in the local's lexical scope, and LiveDebugValues' `join` kills every variable of that scope there ("Filter out DBG_VALUES that are out of scope"), so they don't get through the join. Line counts can help: here there was no room for an `else` between the `}` and the next statement.

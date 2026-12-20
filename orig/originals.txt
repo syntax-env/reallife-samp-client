@@ -1,0 +1,3 @@
+# the originals' SHA-256 and size: tools/orig.py check (make's last step) compares the build's with them
+armv7 798751ae5cc0f3b7a65f63b70e23879bc1d4c6c28af914f539fcb47ee553adb7 62578488 lib/armeabi-v7a/libGTASA.so
+arm64 12527bfdb63889c02d24366629e808cb446d354a2b380348bd661da4edc6af11 49784160 lib/arm64-v8a/libGTASA.so

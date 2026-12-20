@@ -1,0 +1,328 @@
+#include "CefWebView2Win.h"
+
+#ifdef _WIN32
+
+#include <dwmapi.h>
+#include <objbase.h>
+#include <stdio.h>
+#include <string>
+
+#include "WebView2.h"
+#include "reallife/OmpCefHandshake.h"
+
+namespace CefWebView2Win {
+namespace {
+
+using CreateEnvFn = HRESULT(STDAPICALLTYPE *)(
+    PCWSTR browserExecutableFolder,
+    PCWSTR userDataFolder,
+    ICoreWebView2EnvironmentOptions *environmentOptions,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *environmentCreatedHandler);
+
+HMODULE g_loaderDll = nullptr;
+HWND g_parentHwnd = nullptr;
+HWND g_overlayHwnd = nullptr;
+ICoreWebView2Environment *g_env = nullptr;
+ICoreWebView2Controller *g_controller = nullptr;
+ICoreWebView2 *g_webview = nullptr;
+bool g_initializing = false;
+bool g_ready = false;
+bool g_navigated = false;
+bool g_visible = false;
+bool g_inputEnabled = false;
+RECT g_lastScreenRect = {};
+
+static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_MOUSEACTIVATE && !g_inputEnabled) {
+        return MA_NOACTIVATE;
+    }
+    if (msg == WM_NCHITTEST && !g_inputEnabled) {
+        return HTTRANSPARENT;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void SyncOverlayGeometry(bool force = false) {
+    if (!g_parentHwnd || !g_overlayHwnd) return;
+
+    if (IsIconic(g_parentHwnd) || !IsWindowVisible(g_parentHwnd)) {
+        if (IsWindowVisible(g_overlayHwnd)) ShowWindow(g_overlayHwnd, SW_HIDE);
+        return;
+    }
+
+    RECT rc{};
+    GetClientRect(g_parentHwnd, &rc);
+    POINT tl{rc.left, rc.top};
+    POINT br{rc.right, rc.bottom};
+    ClientToScreen(g_parentHwnd, &tl);
+    ClientToScreen(g_parentHwnd, &br);
+
+    RECT sr{tl.x, tl.y, br.x, br.y};
+    if (force || memcmp(&sr, &g_lastScreenRect, sizeof(RECT)) != 0) {
+        g_lastScreenRect = sr;
+        int w = sr.right - sr.left;
+        int h = sr.bottom - sr.top;
+        if (w > 0 && h > 0) {
+            printf("[GTASA-Win] WebView2 SyncOverlayGeometry: (%ld,%ld) %dx%d\n", sr.left, sr.top, w, h);
+            SetWindowPos(g_overlayHwnd, HWND_TOP, sr.left, sr.top, w, h,
+                         SWP_NOACTIVATE | (g_visible ? SWP_SHOWWINDOW : 0));
+            if (g_controller) {
+                RECT bounds{0, 0, w, h};
+                g_controller->put_Bounds(bounds);
+            }
+        }
+    }
+}
+
+static void SetWebViewInputEnabled(bool enabled) {
+    if (!g_overlayHwnd || enabled == g_inputEnabled) return;
+    g_inputEnabled = enabled;
+    printf("[GTASA-Win] WebView2 overlay input -> %s\n", enabled ? "CEF (interactive)" : "GAME (click-through)");
+
+    LONG_PTR ex = GetWindowLongPtrA(g_overlayHwnd, GWL_EXSTYLE);
+    if (enabled) {
+        ex &= ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    } else {
+        ex |= (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    }
+    SetWindowLongPtrA(g_overlayHwnd, GWL_EXSTYLE, ex);
+    MARGINS margins = {-1, -1, -1, -1};
+    DwmExtendFrameIntoClientArea(g_overlayHwnd, &margins);
+    if (enabled) {
+        SetWindowPos(g_overlayHwnd, HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetForegroundWindow(g_overlayHwnd);
+        if (g_controller) {
+            g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    } else {
+        SetWindowPos(g_overlayHwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (g_parentHwnd) {
+            HWND fg = GetForegroundWindow();
+            DWORD curTid = GetCurrentThreadId();
+            DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+            if (fgTid && fgTid != curTid) AttachThreadInput(fgTid, curTid, TRUE);
+            SetForegroundWindow(g_parentHwnd);
+            SetActiveWindow(g_parentHwnd);
+            SetFocus(g_parentHwnd);
+            if (fgTid && fgTid != curTid) AttachThreadInput(fgTid, curTid, FALSE);
+            printf("[GTASA-Win] Reclaimed focus to SDL HWND: %s\n",
+                   (GetFocus() == g_parentHwnd) ? "OK" : "FAILED");
+        }
+    }
+}
+
+static void NavigateIfReady() {
+    if (!g_webview || g_navigated) return;
+    if (!OmpCefHandshake::IsResourcesReady()) return;
+    std::string url = OmpCefHandshake::GetLocalHostUrl();
+    if (url.empty()) return;
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
+    std::wstring wurl(wlen > 0 ? wlen - 1 : 0, L'\0');
+    if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, &wurl[0], wlen);
+
+    g_navigated = true;
+    g_visible = true;
+    SyncOverlayGeometry(true);
+    ShowWindow(g_overlayHwnd, SW_SHOWNOACTIVATE);
+    if (g_controller) {
+        g_controller->put_IsVisible(TRUE);
+    }
+    g_webview->Navigate(wurl.c_str());
+    printf("[GTASA-Win] Embedded WebView2 navigating to %s\n", url.c_str());
+}
+
+class ControllerCompletedHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+public:
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = InterlockedDecrement(&ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Controller *controller) override {
+        if (FAILED(result) || !controller) {
+            printf("[GTASA-Win] WebView2 controller creation failed: 0x%08lX\n", result);
+            return S_OK;
+        }
+        g_controller = controller;
+        g_controller->AddRef();
+        g_controller->get_CoreWebView2(&g_webview);
+
+        ICoreWebView2Controller2 *ctrl2 = nullptr;
+        if (SUCCEEDED(g_controller->QueryInterface(IID_ICoreWebView2Controller2, (void **)&ctrl2)) && ctrl2) {
+            COREWEBVIEW2_COLOR transparent = {0, 0, 0, 0};
+            ctrl2->put_DefaultBackgroundColor(transparent);
+            ctrl2->Release();
+        }
+
+        if (g_webview) {
+            ICoreWebView2Settings *settings = nullptr;
+            if (SUCCEEDED(g_webview->get_Settings(&settings)) && settings) {
+                settings->put_AreDefaultContextMenusEnabled(FALSE);
+                settings->put_IsStatusBarEnabled(FALSE);
+                settings->put_IsZoomControlEnabled(FALSE);
+                settings->Release();
+            }
+        }
+
+        g_controller->put_IsVisible(FALSE);
+        SyncOverlayGeometry(true);
+        g_ready = true;
+        printf("[GTASA-Win] Embedded transparent WebView2 overlay ready!\n");
+        NavigateIfReady();
+        return S_OK;
+    }
+
+private:
+    LONG ref_ = 1;
+};
+
+class EnvCompletedHandler : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
+public:
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = InterlockedDecrement(&ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Environment *env) override {
+        if (FAILED(result) || !env || !g_overlayHwnd) {
+            printf("[GTASA-Win] WebView2 env creation failed: 0x%08lX\n", result);
+            return S_OK;
+        }
+        g_env = env;
+        g_env->AddRef();
+        g_env->CreateCoreWebView2Controller(g_overlayHwnd, new ControllerCompletedHandler());
+        return S_OK;
+    }
+
+private:
+    LONG ref_ = 1;
+};
+
+} // namespace
+
+void Init(HWND parentHwnd) {
+    if (g_initializing || !parentHwnd) return;
+    g_initializing = true;
+    g_parentHwnd = parentHwnd;
+
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    WNDCLASSA wc{};
+    wc.lpfnWndProc = OverlayWndProc;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.lpszClassName = "RealLifeSampCefOverlay";
+    RegisterClassA(&wc);
+
+    // Owned WS_POPUP + WS_EX_LAYERED + WS_EX_TRANSPARENT + DWM glass sheet gives true per-pixel
+    // alpha transparency + kernel-level click-through when passive HUD/Chat is displayed.
+    DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    g_overlayHwnd = CreateWindowExA(exStyle, wc.lpszClassName, "", WS_POPUP,
+                                    0, 0, 1280, 720, g_parentHwnd, nullptr, wc.hInstance, nullptr);
+    if (!g_overlayHwnd) {
+        printf("[GTASA-Win] Failed to create CEF overlay HWND\n");
+        return;
+    }
+    MARGINS margins = {-1, -1, -1, -1};
+    DwmExtendFrameIntoClientArea(g_overlayHwnd, &margins);
+    g_inputEnabled = false;
+
+    g_loaderDll = LoadLibraryA("WebView2Loader.dll");
+    if (!g_loaderDll) {
+        printf("[GTASA-Win] WebView2Loader.dll not found — embedded CEF disabled\n");
+        return;
+    }
+
+    auto createEnv = (CreateEnvFn)GetProcAddress(g_loaderDll, "CreateCoreWebView2EnvironmentWithOptions");
+    if (!createEnv) return;
+
+    wchar_t tempDir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::wstring userData = std::wstring(tempDir) + L"RealLifeSampWebView2";
+    createEnv(nullptr, userData.c_str(), nullptr, new EnvCompletedHandler());
+}
+
+void Tick() {
+    if (g_ready && !g_navigated) {
+        NavigateIfReady();
+    }
+    if (g_ready && g_navigated && g_visible) {
+        SyncOverlayGeometry(false);
+        bool wantFocus = OmpCefHandshake::HasFocusedBrowser();
+        SetWebViewInputEnabled(wantFocus);
+    }
+}
+
+void Resize(int, int) {
+    SyncOverlayGeometry(true);
+}
+
+void ToggleVisible() {
+    if (!g_controller || !g_overlayHwnd) return;
+    g_visible = !g_visible;
+    ShowWindow(g_overlayHwnd, g_visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    g_controller->put_IsVisible(g_visible ? TRUE : FALSE);
+    if (!g_visible && g_parentHwnd) {
+        SetFocus(g_parentHwnd);
+    }
+}
+
+bool IsVisible() {
+    return g_visible && g_controller != nullptr && g_inputEnabled;
+}
+
+void Shutdown() {
+    if (g_controller) {
+        g_controller->Close();
+        g_controller->Release();
+        g_controller = nullptr;
+    }
+    if (g_webview) {
+        g_webview->Release();
+        g_webview = nullptr;
+    }
+    if (g_env) {
+        g_env->Release();
+        g_env = nullptr;
+    }
+    if (g_overlayHwnd) {
+        DestroyWindow(g_overlayHwnd);
+        g_overlayHwnd = nullptr;
+    }
+    if (g_loaderDll) {
+        FreeLibrary(g_loaderDll);
+        g_loaderDll = nullptr;
+    }
+    g_ready = false;
+    g_navigated = false;
+    g_visible = false;
+    g_inputEnabled = false;
+    g_initializing = false;
+}
+
+} // namespace CefWebView2Win
+#endif

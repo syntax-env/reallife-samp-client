@@ -1,0 +1,11 @@
+--- a/Alc/hrtf.c
++++ b/Alc/hrtf.c
+@@ -666,7 +666,7 @@
+ {
+     const char *fnamelist = NULL;
+ 
+-    if(!ConfigValueStr(NULL, "hrtf_tables", &fnamelist))
++    if(!MOB_Local_ConfigValueStr(MOB_ConfigKey_root_hrtf_tables, &fnamelist))
+         return NULL;
+     while(*fnamelist != '\0')
+     {

@@ -1,0 +1,11 @@
+--- a/Alc/panning.c
++++ b/Alc/panning.c
+@@ -41,7 +41,7 @@
+     const char *str;
+     int i;
+ 
+-    if(!ConfigValueStr(NULL, name, &str) && !ConfigValueStr(NULL, "layout", &str))
++    if(!MOB_ConfigValueStr_KeyStr(NULL, name, &str) && !MOB_Local_ConfigValueStr(MOB_ConfigKey_root_layout, &str))
+         return;
+ 
+     layout_str = strdup(str);
