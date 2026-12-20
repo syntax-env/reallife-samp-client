@@ -715,6 +715,9 @@ extern "C" RpSkin *RpSkinDestroy(RpSkin *skin)
     if (skin->unaligned)
         RwFree(skin->unaligned);
 
+#ifdef SAMP_BUILD
+    if (_rpSkinGlobals.freeList)
+#endif
     RwFreeListFree(_rpSkinGlobals.freeList, skin);
 
     return NULL;
