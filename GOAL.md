@@ -67,7 +67,8 @@ gtasa-android-matching/ (origin -> https://github.com/syntax-env/reallife-samp-c
   - Rebuild & test `:gtasa-boot-test:assembleDebug` on LDPlayer 9 with all latest sync/animation/outfit/CEF/voice fixes.
   - Wire Android WebView CEF bridge (`OmpCefHandshake::GetLocalHostUrl()`) in `:gtasa-boot-test` and integrate hookless `libGTASA.so` into the main Android Launcher (`app/`).
 - [ ] **iOS Port (`port/ios/`):**
-  - Add native UIKit + EAGL/ANGLE + OpenAL + WKWebView CEF overlay sharing the exact same `port/samp/` codebase.
+  - [x] Native UIKit + EAGL (OpenGL ES 2.0) + OpenAL + transparent WKWebView CEF overlay + iOS Soft Keyboard sharing `port/samp/`, plus GitHub Actions `macos-15` workflow (`.github/workflows/ios-ipa.yml`) building sideloadable `RealLifeSA-iOS-arm64.ipa` with zero MacBook/Xcode required.
+  - [ ] Sideload & verify on physical iPhone (`Sideloadly` / `AltStore` / `TrollStore`) with `data-Iphone` in Files app (`On My iPhone -> RealLifeSA`).
 
 ---
 
