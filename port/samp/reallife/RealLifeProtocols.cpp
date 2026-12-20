@@ -27,6 +27,9 @@
 #include "RWMBR/SDK/src/pipe/p2/baim3d.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
 #include "RWMBR/SDK/src/plcore/bavector.h"
+#include "AL/al.h"
+#include "AL/alc.h"
+#include "../../../thirdparty/mpg123-1.13.3/Mobile/mpg123.h"
 #include <zlib.h>
 
 extern void DefinedState();
@@ -108,6 +111,115 @@ constexpr int kMaxBursts = 16;
 std::mutex g_fxMutex;
 KillBurst g_bursts[kMaxBursts];
 KillBannerState g_banner;
+uint8_t g_pendingKillFxSoundTier = 0;
+float g_pendingKillFxSoundVol = 1.0f;
+ALuint g_killFxAlSource = 0;
+ALuint g_killFxAlBuffers[5] = {};
+bool g_killFxSoundMissing[5] = {};
+
+static bool EnsureKillFxSoundLoaded(uint8_t tier) {
+    if (tier < 1 || tier > 5) return false;
+    int idx = (int)tier - 1;
+    if (g_killFxAlBuffers[idx] != 0) return true;
+    if (g_killFxSoundMissing[idx]) return false;
+#if !defined(__ANDROID__)
+    if (!alcGetCurrentContext()) return false;
+#endif
+
+    char relPath[128];
+    snprintf(relPath, sizeof(relPath), "reallife/resource/sounds/kill_%u.mp3", (unsigned)tier);
+    CFileMgr::SetDir("");
+    u_native fd = CFileMgr::OpenFile(relPath, "rb");
+    if (fd == 0) {
+        g_killFxSoundMissing[idx] = true;
+        RL_LOGI("KillFx sound not found: %s", relPath);
+        return false;
+    }
+    int32 fileSize = CFileMgr::GetTotalSize(fd);
+    if (fileSize <= 0 || fileSize > 8 * 1024 * 1024) {
+        CFileMgr::CloseFile(fd);
+        g_killFxSoundMissing[idx] = true;
+        return false;
+    }
+    std::vector<uint8_t> mp3Data((size_t)fileSize);
+    int32 nread = CFileMgr::ReadBytes(fd, (char *)mp3Data.data(), fileSize);
+    CFileMgr::CloseFile(fd);
+    if (nread != fileSize) {
+        g_killFxSoundMissing[idx] = true;
+        return false;
+    }
+
+    mpg123_handle *mh = mpg123_new(NULL, NULL);
+    if (!mh) return false;
+    mpg123_param(mh, MPG123_ADD_FLAGS, MPG123_QUIET, 0.0);
+    mpg123_format_all(mh);
+    if (mpg123_open_feed(mh) != MPG123_OK) {
+        mpg123_delete(mh);
+        return false;
+    }
+
+    mpg123_feed(mh, mp3Data.data(), mp3Data.size());
+    long rate = 44100;
+    int channels = 2;
+    int encoding = 0;
+    std::vector<uint8_t> pcm;
+    uint8_t chunk[8192];
+    size_t done = 0;
+    bool gotFormat = false;
+
+    while (true) {
+        int err = mpg123_read(mh, chunk, sizeof(chunk), &done);
+        if (done > 0) {
+            if (!gotFormat) {
+                if (mpg123_getformat(mh, &rate, &channels, &encoding) == MPG123_OK) {
+                    gotFormat = true;
+                }
+            }
+            pcm.insert(pcm.end(), chunk, chunk + done);
+        }
+        if (err == MPG123_NEW_FORMAT) {
+            if (mpg123_getformat(mh, &rate, &channels, &encoding) == MPG123_OK) {
+                gotFormat = true;
+            }
+            continue;
+        }
+        if (err != MPG123_OK) break;
+    }
+    mpg123_delete(mh);
+
+    if (pcm.empty() || rate <= 0 || (channels != 1 && channels != 2)) {
+        g_killFxSoundMissing[idx] = true;
+        return false;
+    }
+
+    ALuint buf = 0;
+    alGenBuffers(1, &buf);
+    if (buf == 0) return false;
+    ALenum fmt = (channels == 2) ? AL_FORMAT_STEREO16 : AL_FORMAT_MONO16;
+    alBufferData(buf, fmt, pcm.data(), (ALsizei)pcm.size(), (ALsizei)rate);
+    g_killFxAlBuffers[idx] = buf;
+    RL_LOGI("KillFx sound loaded: %s (%ld Hz, %d ch, %zu bytes PCM)", relPath, rate, channels, pcm.size());
+    return true;
+}
+
+static void PlayKillFxSoundMainThread(uint8_t tier, float vol) {
+    if (!EnsureKillFxSoundLoaded(tier)) return;
+    if (g_killFxAlSource == 0) {
+        alGenSources(1, &g_killFxAlSource);
+        if (g_killFxAlSource == 0) return;
+#if !defined(__ANDROID__)
+        alSourcei(g_killFxAlSource, AL_SOURCE_RELATIVE, AL_TRUE);
+        alSourcef(g_killFxAlSource, AL_ROLLOFF_FACTOR, 0.0f);
+#endif
+        alSource3f(g_killFxAlSource, AL_POSITION, 0.0f, 0.0f, 0.0f);
+    }
+    if (vol < 0.05f) vol = 0.05f;
+    if (vol > 1.0f) vol = 1.0f;
+    alSourceStop(g_killFxAlSource);
+    alSourcei(g_killFxAlSource, AL_BUFFER, (ALint)g_killFxAlBuffers[tier - 1]);
+    alSourcef(g_killFxAlSource, AL_GAIN, vol);
+    alSourcePlay(g_killFxAlSource);
+}
 
 inline uint32_t TierDefaultColor(uint8_t tier) {
     switch (tier) {
@@ -262,6 +374,7 @@ void ResetAll() {
         std::lock_guard<std::mutex> lk(g_fxMutex);
         for (int i = 0; i < kMaxBursts; ++i) g_bursts[i].active = false;
         g_banner.active = false;
+        g_pendingKillFxSoundTier = 0;
         for (int i = 0; i < kMaxZones; ++i) g_zones[i].active = false;
         for (int i = 0; i < kMaxTracers; ++i) g_tracers[i].active = false;
     }
@@ -328,6 +441,10 @@ void OnKillFxPacket(const uint8_t *data, size_t len) {
             g_banner.scale = (scale > 0.1f && scale < 3.0f) ? scale : 1.0f;
             g_banner.startSec = now;
             g_banner.generation++;
+        }
+        if (flags & 0x02) {
+            g_pendingKillFxSoundTier = tier;
+            g_pendingKillFxSoundVol = (vol > 0.01f && vol <= 2.0f) ? vol : 1.0f;
         }
         if (flags & 0x04) {
             int slot = 0;
@@ -544,6 +661,20 @@ void AddBulletTracer(float ox, float oy, float oz, float hx, float hy, float hz,
 }
 
 void Process() {
+    uint8_t soundTier = 0;
+    float soundVol = 1.0f;
+    {
+        std::lock_guard<std::mutex> lk(g_fxMutex);
+        if (g_pendingKillFxSoundTier != 0) {
+            soundTier = g_pendingKillFxSoundTier;
+            soundVol = g_pendingKillFxSoundVol;
+            g_pendingKillFxSoundTier = 0;
+        }
+    }
+    if (soundTier != 0) {
+        PlayKillFxSoundMainThread(soundTier, soundVol);
+    }
+
     std::lock_guard<std::mutex> lk(g_clothesMutex);
     if (!g_cjResetPending && !g_cjRebuildPending) return;
 
