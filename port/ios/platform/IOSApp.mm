@@ -698,7 +698,7 @@ static void RLWriteSettingsIni(NSString *dataDir, NSString *host, NSInteger port
         @"port = %ld\n"
         @"online = 1\n",
         nick.length > 0 ? nick : @"Player_RL",
-        host.length > 0 ? host : @"192.168.137.1",
+        host.length > 0 ? host : @"192.168.100.210",
         (long)(port > 0 ? port : 7777)];
     [content writeToFile:iniPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
@@ -797,7 +797,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 - (NSDictionary *)currentLauncherStateDict {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *dataDir = RLFindGameDataDir();
-    NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.137.1";
+    NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.100.210";
     NSInteger port = [ud integerForKey:kRLPrefPort];
     if (port <= 0 || port > 65535) port = 7777;
     NSString *nick = [ud stringForKey:kRLPrefNickname] ?: @"Player_RL";
@@ -910,7 +910,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                     [ud setObject:nick forKey:kRLPrefNickname];
                     NSString *dataDir = RLFindGameDataDir();
                     if (dataDir) {
-                        NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.137.1";
+                        NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.100.210";
                         NSInteger port = [ud integerForKey:kRLPrefPort] ?: 7777;
                         RLWriteSettingsIni(dataDir, host, port, nick);
                     }
@@ -926,13 +926,13 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 if ([args[@"voiceEnabled"] respondsToSelector:@selector(boolValue)]) [ud setBool:[args[@"voiceEnabled"] boolValue] forKey:kRLPrefVoice];
                 NSString *dataDir = RLFindGameDataDir();
                 if (dataDir) {
-                    RLWriteSettingsIni(dataDir, host ?: ([ud stringForKey:kRLPrefHost] ?: @"192.168.137.1"),
+                    RLWriteSettingsIni(dataDir, host ?: ([ud stringForKey:kRLPrefHost] ?: @"192.168.100.210"),
                                        port > 0 ? port : ([ud integerForKey:kRLPrefPort] ?: 7777),
                                        [ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
                 }
                 result(nil);
             } else if ([call.method isEqualToString:@"queryServerStatus"]) {
-                NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.137.1";
+                NSString *host = [ud stringForKey:kRLPrefHost] ?: @"192.168.100.210";
                 NSInteger port = [ud integerForKey:kRLPrefPort] ?: 7777;
                 RLQuerySampServerUdp(host, port, ^(BOOL online, NSInteger players, NSInteger maxP, NSInteger ping, NSString *sName, NSString *gm) {
                     result(@{
@@ -984,7 +984,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 result(nil);
             } else if ([call.method isEqualToString:@"startPlay"]) {
                 NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : ([ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
-                NSString *host = [args[@"serverHost"] isKindOfClass:[NSString class]] ? args[@"serverHost"] : ([ud stringForKey:kRLPrefHost] ?: @"192.168.137.1");
+                NSString *host = [args[@"serverHost"] isKindOfClass:[NSString class]] ? args[@"serverHost"] : ([ud stringForKey:kRLPrefHost] ?: @"192.168.100.210");
                 NSInteger port = [args[@"serverPort"] respondsToSelector:@selector(integerValue)] ? [args[@"serverPort"] integerValue] : ([ud integerForKey:kRLPrefPort] ?: 7777);
                 if (nick.length > 0) [ud setObject:nick forKey:kRLPrefNickname];
                 if (host.length > 0) [ud setObject:host forKey:kRLPrefHost];

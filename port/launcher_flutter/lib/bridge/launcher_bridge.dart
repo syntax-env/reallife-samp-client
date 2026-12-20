@@ -32,7 +32,7 @@ class LauncherState {
   const LauncherState({
     this.platform = 'mobile',
     this.nickname = '',
-    this.serverHost = '192.168.137.1',
+    this.serverHost = '192.168.100.210',
     this.serverPort = 7777,
     this.serverName = 'Real Life Roleplay',
     this.gamemode = 'RL-RP v2.6',
