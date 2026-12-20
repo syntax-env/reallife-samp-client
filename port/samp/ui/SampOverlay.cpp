@@ -389,10 +389,11 @@ static bool g_hideHudHeld = false; // SA-MP F10 hold to hide HUD
 
 #if defined(__ANDROID__) || defined(__APPLE__)
 // Modern Floating Circular Glass Quick-Keys (Android & iOS only, pure RenderWare RwIm2D).
-// Zero outer background container — clean single straight line by default, expanding into
-// two aligned lines when tapping the "..." toggle circle:
-//   Line 1 (always visible): [...] [Y] [N] [F] [H]
-//   Line 2 (on tap "..."):   [ALT] [C] [SPC] [TAB] [ESC]
+// Zero outer background container — shows ONLY the single "..." circle by default,
+// and expands into two aligned lines when tapped:
+//   Normal (collapsed): [...]
+//   Expanded (2 lines): [^]   [Y] [N] [F]   [H]
+//                       [ALT] [C] [SPC] [TAB] [ESC]
 // - Multi-layer glass lens materiality (ambient shadow, frosted body, inner lens sheen,
 //   top specular refraction arc, subtle bottom group bounce light, crisp metallic hairline rim)
 // - Big, easy-to-touch 64-88px diameter circles with +6px slop & nearest-center resolution
@@ -520,25 +521,31 @@ static void DrawQuickKeysBar(float sw, float sh) {
     ImFont *font = ImGui::GetFont();
     float baseFontSz = ImGui::GetFontSize();
 
-    // Draw modern multi-layer circular glass buttons (Line 1 always visible, Line 2 on tap "...")
+    const float originX = g_quickKeys[0].cx;
+    const float originY = g_quickKeys[0].cy;
+
+    // Draw modern multi-layer circular glass buttons (only "..." when collapsed, 2 lines when tapped)
     for (int i = 0; i < kQuickKeyCount; ++i) {
         const QuickKeyBtn &b = g_quickKeys[i];
         int row = i / kQuickKeyCols;
         int col = i % kQuickKeyCols;
 
         float reveal = 1.0f;
-        float slideY = 0.0f;
-        if (row > 0) {
-            float delay = (float)col * 0.06f;
-            reveal = ClampQk((g_quickKeysAnim - delay) / (1.0f - delay * 0.55f), 0.0f, 1.0f);
+        float px = b.cx;
+        float py = b.cy;
+        float easeScale = 1.0f;
+        if (!b.isToggle) {
+            float delay = (float)(col + row) * 0.055f;
+            reveal = ClampQk((g_quickKeysAnim - delay) / (1.0f - delay * 0.6f), 0.0f, 1.0f);
             if (reveal <= 0.02f) continue;
             float ease = 1.0f - (1.0f - reveal) * (1.0f - reveal);
-            slideY = (1.0f - ease) * (-b.radius * 1.45f);
+            px = originX + (b.cx - originX) * ease;
+            py = originY + (b.cy - originY) * ease;
+            easeScale = 0.68f + 0.32f * ease;
         }
 
-        float easeScale = (row > 0) ? (0.74f + 0.26f * (1.0f - (1.0f - reveal) * (1.0f - reveal))) : 1.0f;
         float drawR = b.radius * easeScale * (1.0f - 0.13f * b.pressAnim);
-        ImVec2 center(b.cx, b.cy + slideY + b.pressAnim * 1.8f);
+        ImVec2 center(px, py + b.pressAnim * 1.8f);
 
         bool isActive = b.pressed || (b.isScoreboard && g_scoreboardOpen);
         float alphaF = reveal;
@@ -673,8 +680,8 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
     if (g_screenW <= 0 || g_screenH <= 0) return false;
     LayoutQuickKeys((float)g_screenW, (float)g_screenH);
 
-    // Line 1 (5 keys) is always active; Line 2 (keys 5..9) is active when expanded
-    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : kQuickKeyCols;
+    // Collapsed shows only "..." (index 0); expanded shows all 10 keys across 2 lines
+    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 1;
     float fx = (float)x;
     float fy = (float)y;
 
