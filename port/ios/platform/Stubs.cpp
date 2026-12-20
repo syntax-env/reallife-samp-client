@@ -92,3 +92,23 @@ void AND_MovieSetText(const char *text, bool displayNow, bool isSubtitle)
 void AND_MovieClearText(bool isSubtitle) { (void)isSubtitle; }
 void AND_MovieDisplayText(bool display) { (void)display; }
 void AND_MovieTextScale(int textScale) { (void)textScale; }
+
+// Telemetry.cpp references CStats methods via ELF-mangled __asm__("_ZN6CStats...")
+// without Mach-O's leading underscore. Forward those raw Mach-O names to real CStats.
+class CStats {
+public:
+    static float GetPercentageProgress();
+    static unsigned char GetTimesMissionAttempted(unsigned char MissionNumber);
+};
+
+extern "C" float gtasa_ios_stats_progress() __asm__("_ZN6CStats21GetPercentageProgressEv");
+extern "C" float gtasa_ios_stats_progress()
+{
+    return CStats::GetPercentageProgress();
+}
+
+extern "C" unsigned char gtasa_ios_stats_mission(unsigned char m) __asm__("_ZN6CStats24GetTimesMissionAttemptedEh");
+extern "C" unsigned char gtasa_ios_stats_mission(unsigned char m)
+{
+    return CStats::GetTimesMissionAttempted(m);
+}
