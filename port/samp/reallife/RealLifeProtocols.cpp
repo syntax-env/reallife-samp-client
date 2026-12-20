@@ -446,13 +446,6 @@ void OnKillFxPacket(const uint8_t *data, size_t len) {
             g_pendingKillFxSoundTier = tier;
             g_pendingKillFxSoundVol = (vol > 0.01f && vol <= 2.0f) ? vol : 1.0f;
         }
-        if (flags & 0x04) {
-            int slot = 0;
-            for (int i = 0; i < kMaxBursts; ++i) {
-                if (!g_bursts[i].active) { slot = i; break; }
-            }
-            g_bursts[slot] = {true, x, y, z, resolvedCol, now};
-        }
         RL_LOGI("KillFx TRIGGER: tier=%u flags=0x%02X pos=(%.1f, %.1f, %.1f)", tier, flags, x, y, z);
     } else if (sub == 2) { // SUB_STOP
         g_banner.active = false;
@@ -759,20 +752,8 @@ void Render3D() {
         }
     }
 
-    // 2. KillFx 3D Bursts (Packet 252)
+    // 2. Bullet Tracers (additive)
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
-    for (int i = 0; i < kMaxBursts; ++i) {
-        KillBurst &b = g_bursts[i];
-        if (!b.active) continue;
-        float age = (float)(now - b.startSec);
-        if (age > 1.8f) { b.active = false; continue; }
-
-        float t = age / 1.8f;
-        uint8_t a = (uint8_t)((1.0f - t) * 230.0f);
-        RwRGBA col = UnpackRGBA(b.rgba, a, true);
-        RenderZoneRing(b.x, b.y, b.z, 0.5f + t * 4.5f, 0.25f * (1.0f - t * 0.5f), col);
-        RenderZoneRing(b.x, b.y, b.z + t * 2.4f, 0.3f + t * 2.2f, 0.15f, col);
-    }
 
     // 3. Bullet Tracers (ID_BULLET_SYNC)
     for (int i = 0; i < kMaxTracers; ++i) {
