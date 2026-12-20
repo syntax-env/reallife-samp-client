@@ -482,10 +482,12 @@ static void SendInCarSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId) {
     RwMatrix rwMat;
     veh->GetMatrix().CopyToRwMatrix(&rwMat);
     q.Set(rwMat);
+    q.Normalise();
+    // SA-MP wire quaternion uses conjugate sign convention vs GTA CQuaternion::Set(RwMatrix)
     sync.quat[0] = q.w;
-    sync.quat[1] = q.x;
-    sync.quat[2] = q.y;
-    sync.quat[3] = q.z;
+    sync.quat[1] = -q.x;
+    sync.quat[2] = -q.y;
+    sync.quat[3] = -q.z;
 
     sync.moveSpeed[0] = veh->m_vecMoveSpeed.x;
     sync.moveSpeed[1] = veh->m_vecMoveSpeed.y;
@@ -595,12 +597,12 @@ static void SendLocalSync() {
     sync.vecPos[1] = pos.y;
     sync.vecPos[2] = pos.z;
 
-    // Heading -> Z-axis quaternion (w, x, y, z)
+    // Heading -> SA-MP wire Z-axis quaternion (w, x, y, z) = (cos(a/2), 0, 0, -sin(a/2))
     float halfAngle = ped->m_fCurrentHeading * 0.5f;
     sync.quat[0] = cosf(halfAngle);
     sync.quat[1] = 0.0f;
     sync.quat[2] = 0.0f;
-    sync.quat[3] = sinf(halfAngle);
+    sync.quat[3] = -sinf(halfAngle);
 
     float hp = ped->m_nHealth;
     float ar = ped->m_nArmour;

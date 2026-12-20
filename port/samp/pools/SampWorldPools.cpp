@@ -231,17 +231,16 @@ static bool EnsureModelLoaded(int modelId, bool requireColModel = false) {
 }
 
 static float QuatToHeadingRad(const float q[4]) {
-    // SA-MP sends quaternion as (w, x, y, z)
-    float w = q[0], x = q[1], y = q[2], z = q[3];
+    // SA-MP wire quaternion is (w, x, y, z) conjugate of GTA CQuaternion
+    float w = q[0], x = -q[1], y = -q[2], z = -q[3];
     float sinyCosp = 2.0f * (w * z + x * y);
     float cosyCosp = 1.0f - 2.0f * (y * y + z * z);
     return atan2f(sinyCosp, cosyCosp);
 }
 
 static void ApplySampQuatToMatrix(CMatrix &mat, const float sampQ[4]) {
-    // SA-MP quaternion is (w, x, y, z); GTA's CQuaternion is (x, y, z, w).
-    // CQuaternion::Set(RwMatrix) and Get(RwMatrix) are exact inverses (no Invert).
-    CQuaternion q(sampQ[1], sampQ[2], sampQ[3], sampQ[0]);
+    // SA-MP wire quaternion (w, x, y, z) is the conjugate of GTA's CQuaternion (x, y, z, w)
+    CQuaternion q(-sampQ[1], -sampQ[2], -sampQ[3], sampQ[0]);
     if (q.GetLengthSquared() < 0.0001f) return;
     q.Normalise();
     RwMatrix rwMat;
