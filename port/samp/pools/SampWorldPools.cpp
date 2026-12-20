@@ -1562,12 +1562,16 @@ void RenderAttachedObjectsForPed(CPed *ped) {
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         AttachedObjectSlot &a = g_attached[i];
         if (!a.active || a.ped != ped) continue;
-        CObject *obj = (a.objHandle >= 0) ? CPools::GetObjectPool().GetAt(a.objHandle) : nullptr;
-        if (!obj || !obj->m_pRwObject) {
+        CObject *obj = (a.objHandle >= 0) ? CPools::GetObject(a.objHandle) : nullptr;
+        if (!obj) {
             a.active = false;
             a.obj = nullptr;
             a.objHandle = -1;
             continue;
+        }
+        if (!obj->m_pRwObject) {
+            obj->CreateRwObject();
+            if (!obj->m_pRwObject) continue;
         }
         int idx = RpHAnimIDGetIndex(hier, a.internalBone);
         if (idx < 0) continue;
@@ -1926,6 +1930,9 @@ void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, in
     obj->SetUsesCollision(false);
     CVector pos = ped->GetPosition();
     obj->SetPosition(pos);
+    if (!obj->m_pRwObject) {
+        obj->CreateRwObject();
+    }
     // Do NOT add to CWorld — rendered directly in RenderAttachedObjectsForPed() so
     // stale CWorld sectors never cull attached objects when the player moves/rotates camera.
 
