@@ -21,11 +21,13 @@
 // Decompiled GTA:SA & RenderWare headers (zero binary hooks)
 #include "Code/Clothes/clothes.h"
 #include "Code/Core/World.h"
+#include "Code/Core/fileMgr.h"
 #include "Code/Core/player.h"
 #include "Code/Peds/PlayerPed.h"
 #include "RWMBR/SDK/src/pipe/p2/baim3d.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
 #include "RWMBR/SDK/src/plcore/bavector.h"
+#include <zlib.h>
 
 extern void DefinedState();
 
@@ -90,12 +92,16 @@ struct KillBurst {
     double startSec = 0.0;
 };
 
+constexpr int kKillFxMaxFrames = 203;
+constexpr double kKillFxFps = 60.0;
+
 struct KillBannerState {
     bool active = false;
     uint8_t tier = 1;
     uint32_t rgba = 0x6EC8FFFF;
     float scale = 1.0f;
     double startSec = 0.0;
+    uint32_t generation = 0;
 };
 
 constexpr int kMaxBursts = 16;
@@ -321,6 +327,7 @@ void OnKillFxPacket(const uint8_t *data, size_t len) {
             g_banner.rgba = resolvedCol;
             g_banner.scale = (scale > 0.1f && scale < 3.0f) ? scale : 1.0f;
             g_banner.startSec = now;
+            g_banner.generation++;
         }
         if (flags & 0x04) {
             int slot = 0;
@@ -343,6 +350,7 @@ void OnKillFxPacket(const uint8_t *data, size_t len) {
             ReadLE(data, len, off, scale) && ReadLE(data, len, off, zOff)) {
             g_banner.active = true;
             g_banner.tier = (tier >= 1 && tier <= 5) ? tier : 5;
+            g_banner.generation++;
             g_banner.rgba = TierDefaultColor(g_banner.tier);
             g_banner.scale = scale;
             g_banner.startSec = now;
@@ -660,21 +668,175 @@ KillFxHudBanner GetKillFxBanner() {
     KillFxHudBanner out{};
     std::lock_guard<std::mutex> lk(g_fxMutex);
     if (!g_banner.active) return out;
-    float age = (float)(NowSec() - g_banner.startSec);
-    if (age > 3.2f) {
+    double age = NowSec() - g_banner.startSec;
+    const double maxDur = (double)kKillFxMaxFrames / kKillFxFps;
+    if (age < 0.0) age = 0.0;
+    if (age > maxDur) {
         g_banner.active = false;
         return out;
     }
+    int frameIdx = 1 + (int)(age * kKillFxFps);
+    if (frameIdx < 1) frameIdx = 1;
+    if (frameIdx > kKillFxMaxFrames) frameIdx = kKillFxMaxFrames;
     float alpha = 1.0f;
-    if (age < 0.2f) alpha = age / 0.2f;
-    else if (age > 2.5f) alpha = (3.2f - age) / 0.7f;
+    if (age < 0.2) alpha = (float)(age / 0.2);
+    else if (age > maxDur - 0.5) alpha = (float)((maxDur - age) / 0.5);
     out.active = true;
     out.tier = g_banner.tier;
     out.rgbaColor = g_banner.rgba;
     out.alpha = alpha;
     out.scale = g_banner.scale;
+    out.frameIndex = frameIdx;
+    out.generation = g_banner.generation;
     out.title = TierTitle(g_banner.tier);
     return out;
+}
+
+static inline uint32_t ReadBE32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static inline uint8_t PaethPred(int a, int b, int c) {
+    int p = a + b - c;
+    int pa = std::abs(p - a);
+    int pb = std::abs(p - b);
+    int pc = std::abs(p - c);
+    if (pa <= pb && pa <= pc) return (uint8_t)a;
+    if (pb <= pc) return (uint8_t)b;
+    return (uint8_t)c;
+}
+
+bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, std::vector<uint8_t> &outRgba) {
+    if (tier < 1 || tier > 5 || frameIndex < 1 || frameIndex > kKillFxMaxFrames) return false;
+    char relPath[128];
+    snprintf(relPath, sizeof(relPath), "reallife/resource/killstack/%u/frame_%03d.png", (unsigned)tier, frameIndex);
+
+    CFileMgr::SetDir("");
+    u_native fd = CFileMgr::OpenFile(relPath, "rb");
+    if (fd == 0) return false;
+    int32 fileSize = CFileMgr::GetTotalSize(fd);
+    if (fileSize < 33 || fileSize > 8 * 1024 * 1024) {
+        CFileMgr::CloseFile(fd);
+        return false;
+    }
+    std::vector<uint8_t> raw((size_t)fileSize);
+    int32 nread = CFileMgr::ReadBytes(fd, (char *)raw.data(), fileSize);
+    CFileMgr::CloseFile(fd);
+    if (nread != fileSize) return false;
+
+    static constexpr uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (memcmp(raw.data(), kPngSig, 8) != 0) return false;
+
+    uint32_t width = 0, height = 0;
+    uint8_t bitDepth = 0, colorType = 0, comp = 0, filt = 0, interlace = 0;
+    bool hasIHDR = false;
+    std::vector<uint8_t> idat, plte, trns;
+
+    size_t pos = 8;
+    while (pos + 12 <= raw.size()) {
+        uint32_t chunkLen = ReadBE32(raw.data() + pos);
+        const uint8_t *type = raw.data() + pos + 4;
+        pos += 8;
+        if (pos + chunkLen + 4 > raw.size()) return false;
+        const uint8_t *cd = raw.data() + pos;
+        if (memcmp(type, "IHDR", 4) == 0) {
+            if (chunkLen < 13) return false;
+            width = ReadBE32(cd);
+            height = ReadBE32(cd + 4);
+            bitDepth = cd[8];
+            colorType = cd[9];
+            comp = cd[10];
+            filt = cd[11];
+            interlace = cd[12];
+            hasIHDR = true;
+        } else if (memcmp(type, "PLTE", 4) == 0) {
+            plte.assign(cd, cd + chunkLen);
+        } else if (memcmp(type, "tRNS", 4) == 0) {
+            trns.assign(cd, cd + chunkLen);
+        } else if (memcmp(type, "IDAT", 4) == 0) {
+            idat.insert(idat.end(), cd, cd + chunkLen);
+        } else if (memcmp(type, "IEND", 4) == 0) {
+            break;
+        }
+        pos += chunkLen + 4;
+    }
+
+    if (!hasIHDR || width == 0 || height == 0 || width > 2048 || height > 2048 ||
+        bitDepth != 8 || comp != 0 || filt != 0 || interlace != 0 || idat.empty()) {
+        return false;
+    }
+
+    size_t bpp = 0;
+    switch (colorType) {
+        case 0: bpp = 1; break;
+        case 2: bpp = 3; break;
+        case 3: bpp = 1; break;
+        case 4: bpp = 2; break;
+        case 6: bpp = 4; break;
+        default: return false;
+    }
+
+    const size_t stride = (size_t)width * bpp;
+    const size_t rawInflatedLen = (stride + 1) * (size_t)height;
+    std::vector<uint8_t> inflated(rawInflatedLen);
+    uLongf destLen = (uLongf)rawInflatedLen;
+    if (uncompress(inflated.data(), &destLen, idat.data(), (uLong)idat.size()) != Z_OK ||
+        destLen != rawInflatedLen) {
+        return false;
+    }
+
+    std::vector<uint8_t> recon(stride * (size_t)height);
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t filterType = inflated[y * (stride + 1)];
+        const uint8_t *src = &inflated[y * (stride + 1) + 1];
+        uint8_t *dst = &recon[y * stride];
+        const uint8_t *prev = (y > 0) ? &recon[(y - 1) * stride] : nullptr;
+
+        for (size_t i = 0; i < stride; ++i) {
+            uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
+            uint8_t b = prev ? prev[i] : 0;
+            uint8_t c = (prev && i >= bpp) ? prev[i - bpp] : 0;
+            switch (filterType) {
+                case 0: dst[i] = src[i]; break;
+                case 1: dst[i] = (uint8_t)(src[i] + a); break;
+                case 2: dst[i] = (uint8_t)(src[i] + b); break;
+                case 3: dst[i] = (uint8_t)(src[i] + ((a + b) >> 1)); break;
+                case 4: dst[i] = (uint8_t)(src[i] + PaethPred(a, b, c)); break;
+                default: return false;
+            }
+        }
+    }
+
+    outW = (int)width;
+    outH = (int)height;
+    outRgba.resize((size_t)width * (size_t)height * 4);
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t *row = &recon[y * stride];
+        uint8_t *outRow = &outRgba[(size_t)y * (size_t)width * 4];
+        for (uint32_t x = 0; x < width; ++x) {
+            uint8_t r = 0, g = 0, b = 0, a = 255;
+            if (colorType == 6) {
+                r = row[x * 4 + 0]; g = row[x * 4 + 1]; b = row[x * 4 + 2]; a = row[x * 4 + 3];
+            } else if (colorType == 2) {
+                r = row[x * 3 + 0]; g = row[x * 3 + 1]; b = row[x * 3 + 2];
+            } else if (colorType == 4) {
+                r = g = b = row[x * 2 + 0]; a = row[x * 2 + 1];
+            } else if (colorType == 0) {
+                r = g = b = row[x];
+            } else if (colorType == 3) {
+                size_t idx = row[x];
+                if (idx * 3 + 2 < plte.size()) {
+                    r = plte[idx * 3 + 0]; g = plte[idx * 3 + 1]; b = plte[idx * 3 + 2];
+                }
+                if (idx < trns.size()) a = trns[idx];
+            }
+            outRow[x * 4 + 0] = r;
+            outRow[x * 4 + 1] = g;
+            outRow[x * 4 + 2] = b;
+            outRow[x * 4 + 3] = a;
+        }
+    }
+    return true;
 }
 
 } // namespace RealLifeProtocols

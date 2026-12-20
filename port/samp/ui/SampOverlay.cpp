@@ -52,6 +52,13 @@ struct RwState {
     RwRaster *micDefaultRaster = nullptr;
     RwRaster *micActiveRaster = nullptr;
     RwRaster *micMutedRaster = nullptr;
+    RwRaster *killFxRaster = nullptr;
+    int killFxW = 0;
+    int killFxH = 0;
+    uint8_t killFxTier = 0;
+    int killFxFrame = 0;
+    uint32_t killFxGen = 0;
+    bool killFxMissing = false;
     RwIm2DVertex *vtxBuf = nullptr;
     int vtxBufSize = 0;
 };
@@ -1903,6 +1910,10 @@ void Shutdown() {
             RwRasterDestroy(g_rw.micMutedRaster);
             g_rw.micMutedRaster = nullptr;
         }
+        if (g_rw.killFxRaster) {
+            RwRasterDestroy(g_rw.killFxRaster);
+            g_rw.killFxRaster = nullptr;
+        }
         delete[] g_rw.vtxBuf;
         g_rw = RwState{};
     }
@@ -2263,26 +2274,81 @@ void Render(int screenWidth, int screenHeight) {
     }
     {
         KillFxHudBanner kb = RealLifeProtocols::GetKillFxBanner();
-        if (kb.active && kb.alpha > 0.01f) {
+        if (kb.active) {
+            if (kb.generation != g_rw.killFxGen) {
+                g_rw.killFxGen = kb.generation;
+                g_rw.killFxTier = 0;
+                g_rw.killFxFrame = 0;
+                g_rw.killFxMissing = false;
+            }
+            if (!g_rw.killFxMissing && (kb.tier != g_rw.killFxTier || kb.frameIndex != g_rw.killFxFrame)) {
+                static std::vector<uint8_t> s_killFxRgba;
+                int fw = 0, fh = 0;
+                if (RealLifeProtocols::DecodeKillFxFrameRgba(kb.tier, kb.frameIndex, fw, fh, s_killFxRgba)) {
+                    RwImage *img = RwImageCreate(fw, fh, 32);
+                    if (img) {
+                        RwImageAllocatePixels(img);
+                        RwUInt8 *dst = img->cpPixels;
+                        const int rowBytes = fw * 4;
+                        for (int y = 0; y < img->height; ++y) {
+                            memcpy(dst, s_killFxRgba.data() + rowBytes * y, rowBytes);
+                            dst += img->stride;
+                        }
+                        if (!g_rw.killFxRaster || g_rw.killFxW != fw || g_rw.killFxH != fh) {
+                            if (g_rw.killFxRaster) {
+                                RwRasterDestroy(g_rw.killFxRaster);
+                                g_rw.killFxRaster = nullptr;
+                            }
+                            RwInt32 rw = 0, rh = 0, rd = 0, rflags = 0;
+                            RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rw, &rh, &rd, &rflags);
+                            g_rw.killFxRaster = RwRasterCreate(rw, rh, rd, rflags);
+                            g_rw.killFxW = fw;
+                            g_rw.killFxH = fh;
+                        }
+                        if (g_rw.killFxRaster) {
+                            g_rw.killFxRaster = RwRasterSetFromImage(g_rw.killFxRaster, img);
+                        }
+                        RwImageDestroy(img);
+                    }
+                    g_rw.killFxTier = kb.tier;
+                    g_rw.killFxFrame = kb.frameIndex;
+                } else if (kb.frameIndex <= 1) {
+                    g_rw.killFxMissing = true;
+                }
+            }
+
             ImDrawList *dl = ImGui::GetForegroundDrawList();
             if (dl) {
-                ImVec2 sz = ImGui::CalcTextSize(kb.title);
-                float cx = screenWidth * 0.5f;
-                float cy = screenHeight * 0.80f;
-                uint8_t r = (kb.rgbaColor >> 24) & 0xFF;
-                uint8_t g = (kb.rgbaColor >> 16) & 0xFF;
-                uint8_t b = (kb.rgbaColor >> 8) & 0xFF;
-                uint8_t a = (uint8_t)(kb.alpha * 255.0f);
-                dl->AddRectFilled(ImVec2(cx - sz.x * 0.65f - 18.0f, cy - sz.y * 0.6f - 10.0f),
-                                  ImVec2(cx + sz.x * 0.65f + 18.0f, cy + sz.y * 0.6f + 10.0f),
-                                  IM_COL32(8, 12, 20, (uint8_t)(a * 0.78f)), 10.0f);
-                dl->AddRect(ImVec2(cx - sz.x * 0.65f - 18.0f, cy - sz.y * 0.6f - 10.0f),
-                            ImVec2(cx + sz.x * 0.65f + 18.0f, cy + sz.y * 0.6f + 10.0f),
-                            IM_COL32(r, g, b, a), 10.0f, 0, 2.0f);
-                dl->AddText(ImVec2(cx - sz.x * 0.5f + 1.0f, cy - sz.y * 0.5f + 1.0f),
-                            IM_COL32(0, 0, 0, a), kb.title);
-                dl->AddText(ImVec2(cx - sz.x * 0.5f, cy - sz.y * 0.5f),
-                            IM_COL32(r, g, b, a), kb.title);
+                if (g_rw.killFxRaster && !g_rw.killFxMissing && g_rw.killFxW > 0 && g_rw.killFxH > 0) {
+                    const float aspect = (float)g_rw.killFxW / (float)g_rw.killFxH;
+                    const float drawH = (float)screenHeight * 0.22f * kb.scale;
+                    const float drawW = drawH * aspect;
+                    const float cx = (float)screenWidth * 0.50f;
+                    const float cy = (float)screenHeight * 0.84f;
+                    const ImVec2 topLeft(cx - drawW * 0.5f, cy - drawH * 0.5f);
+                    const ImVec2 botRight(cx + drawW * 0.5f, cy + drawH * 0.5f);
+                    dl->AddImage((ImTextureID)g_rw.killFxRaster, topLeft, botRight,
+                                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                                 IM_COL32(255, 255, 255, 255));
+                } else if (kb.alpha > 0.01f) {
+                    ImVec2 sz = ImGui::CalcTextSize(kb.title);
+                    float cx = screenWidth * 0.5f;
+                    float cy = screenHeight * 0.80f;
+                    uint8_t r = (kb.rgbaColor >> 24) & 0xFF;
+                    uint8_t g = (kb.rgbaColor >> 16) & 0xFF;
+                    uint8_t b = (kb.rgbaColor >> 8) & 0xFF;
+                    uint8_t a = (uint8_t)(kb.alpha * 255.0f);
+                    dl->AddRectFilled(ImVec2(cx - sz.x * 0.65f - 18.0f, cy - sz.y * 0.6f - 10.0f),
+                                      ImVec2(cx + sz.x * 0.65f + 18.0f, cy + sz.y * 0.6f + 10.0f),
+                                      IM_COL32(8, 12, 20, (uint8_t)(a * 0.78f)), 10.0f);
+                    dl->AddRect(ImVec2(cx - sz.x * 0.65f - 18.0f, cy - sz.y * 0.6f - 10.0f),
+                                ImVec2(cx + sz.x * 0.65f + 18.0f, cy + sz.y * 0.6f + 10.0f),
+                                IM_COL32(r, g, b, a), 10.0f, 0, 2.0f);
+                    dl->AddText(ImVec2(cx - sz.x * 0.5f + 1.0f, cy - sz.y * 0.5f + 1.0f),
+                                IM_COL32(0, 0, 0, a), kb.title);
+                    dl->AddText(ImVec2(cx - sz.x * 0.5f, cy - sz.y * 0.5f),
+                                IM_COL32(r, g, b, a), kb.title);
+                }
             }
         }
     }

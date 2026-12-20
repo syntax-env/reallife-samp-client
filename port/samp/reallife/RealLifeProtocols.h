@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <vector>
 
 // Platform-independent Real Life Roleplay custom protocol suite built directly on
 // RenderWare RwIm3D + decompiled GTA:SA C++ (shared across Windows PC, Android, iOS).
@@ -19,6 +20,8 @@ struct KillFxHudBanner {
     uint32_t rgbaColor = 0x6EC8FFFF;
     float alpha = 1.0f;
     float scale = 1.0f;
+    int frameIndex = 1;
+    uint32_t generation = 0;
     const char *title = "";
 };
 
@@ -51,5 +54,8 @@ void Render3D();
 
 // Queried by SampOverlay::Render() for the 2D bottom-center KillFx banner
 KillFxHudBanner GetKillFxBanner();
+
+// Decodes reallife/resource/killstack/<tier>/frame_<NNN>.png into RGBA32 pixels.
+bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, std::vector<uint8_t> &outRgba);
 
 } // namespace RealLifeProtocols
