@@ -30,10 +30,13 @@
 extern void gen_auth_key(char *buf, char *auth_in);
 
 // Decompiled GTA:SA engine headers (direct C++ access, zero binary hooking!)
+#include "Code/Animation/AnimBlendAssociation.h"
+#include "Code/Animation/RpAnimBlend.h"
 #include "Code/Collision/ColPoint.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/Clock.h"
 #include "Code/Core/Game.h"
+#include "Code/Core/player.h"
 #include "Code/FrontEnd/MobileMenu.h"
 #include "Code/Core/Pad.h"
 #include "Code/Core/Pools.h"
@@ -42,6 +45,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Core/fileMgr.h"
 #include "Code/FrontEnd/TouchInterface.h"
 #include "Code/Maths/Quaternion.h"
+#include "Code/Objects/Object.h"
 #include "Code/Peds/PedIntelligence.h"
 #include "Code/Peds/PlayerPed.h"
 #include "Code/Renderer/Streaming.h"
@@ -49,6 +53,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Task/TaskCar.h"
 #include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
+#include "Code/Vehicles/Train.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
 #include "Code/skeleton/skeleton.h"
@@ -102,16 +107,6 @@ struct OnFootSyncData {
     uint32_t dwAnimation;
 };
 
-struct SampAimSyncData {
-    uint8_t byteCamMode;
-    float vecAimf1[3];
-    float vecAimPos[3];
-    float fAimZ;
-    uint8_t byteCamExtZoom : 6;
-    uint8_t byteWeaponState : 2;
-    uint8_t bAspectRatio;
-};
-
 struct SampBulletSyncData {
     uint8_t byteHitType;
     uint16_t wHitID;
@@ -120,10 +115,17 @@ struct SampBulletSyncData {
     float vecOffsets[3];
     uint8_t byteWeaponID;
 };
+
+struct SampSpectatorSyncData {
+    uint16_t lrAnalog;
+    uint16_t udAnalog;
+    uint16_t keys;
+    float pos[3];
+};
 #pragma pack(pop)
 static_assert(sizeof(OnFootSyncData) == 68, "ONFOOT_SYNC_DATA must be 68 bytes");
-static_assert(sizeof(SampAimSyncData) == 31, "SampAimSyncData must be 31 bytes");
 static_assert(sizeof(SampBulletSyncData) == 40, "SampBulletSyncData must be 40 bytes");
+static_assert(sizeof(SampSpectatorSyncData) == 18, "SampSpectatorSyncData must be 18 bytes");
 
 ClientConfig g_cfg;
 RakClientInterface *g_rakClient = nullptr;
@@ -146,8 +148,46 @@ bool g_serverControllable = true;
 bool g_cefControlsLocked = false;
 uint8_t g_lastWeaponId = 0;
 uint32_t g_lastWeaponAmmo = 0;
+uint16_t g_lastDamagerId = 0xFFFF;
+uint8_t g_lastDamageReason = 255;
+uint32_t g_lastDamageMs = 0;
+float g_prevLocalHealth = 100.0f;
+float g_prevLocalArmour = 0.0f;
 PlayerSpawnInfo g_spawnInfo;
 CVector g_camPos(0.0f, 0.0f, 0.0f);
+
+// Protocol timing, stats, weapons, interior, reconnect state
+uint32_t g_onFootSendRateMs = 40;
+uint32_t g_inCarSendRateMs = 40;
+uint32_t g_firingSendRateMs = 40;
+int32_t g_sendMultiplier = 1;
+int32_t g_lagCompMode = 0;
+uint32_t g_lastSyncSentMs = 0;
+uint32_t g_lastAimSentMs = 0;
+uint32_t g_lastStatsSentMs = 0;
+uint32_t g_lastWeaponsSentMs = 0;
+uint32_t g_lastUnoccupiedSentMs = 0;
+uint32_t g_lastVehPanels = 0;
+uint32_t g_lastVehDoors = 0;
+uint8_t g_lastVehLights = 0;
+uint8_t g_lastVehTires = 0;
+uint16_t g_lastDamageVehId = 0xFFFF;
+uint16_t g_lastDestroyedVehId = 0xFFFF;
+int32_t g_lastSyncedMoney = 0;
+uint32_t g_drunkLevel = 0;
+uint32_t g_lastSyncedDrunkLevel = 0;
+uint8_t g_lastSyncedInterior = 0;
+uint8_t g_lastWeaponSlotType[13] = {};
+uint16_t g_lastWeaponSlotAmmo[13] = {};
+bool g_needReconnect = false;
+uint32_t g_reconnectAtMs = 0;
+
+// Spectator & camera attachment state
+bool g_isSpectating = false;
+uint8_t g_spectateType = 0; // 0=none, 1=player, 2=vehicle
+uint16_t g_spectateId = 0xFFFF;
+uint8_t g_spectateCamMode = 1;
+uint16_t g_camAttachedObjId = 0xFFFF;
 
 static void trimInPlace(char *s) {
     if (!s) return;
@@ -303,6 +343,8 @@ static void PerformLocalSpawn() {
     ApplyPlayerHeadingDeg(g_spawnInfo.fRotation);
     ped->m_nHealth = 100.0f;
     ped->m_nArmour = 0.0f;
+    g_prevLocalHealth = 100.0f;
+    g_prevLocalArmour = 0.0f;
     ped->ClearWeapons();
     for (int i = 0; i < 3; ++i) {
         if (g_spawnInfo.iSpawnWeapons[i] > 0) {
@@ -321,6 +363,10 @@ static void PerformLocalSpawn() {
     }
 
     g_wasDead = false;
+    g_isSpectating = false;
+    g_spectateType = 0;
+    g_spectateId = 0xFFFF;
+    g_camAttachedObjId = 0xFFFF;
     g_lastVehicleId = 0xFFFF;
     g_spawned = true;
     if (g_rakClient) {
@@ -508,12 +554,84 @@ static void SendInCarSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId) {
     uint8_t wpnType = wpn ? (uint8_t)wpn->m_eWeaponType : 0;
     uint8_t exKeys = ConsumeAdditionalKeys();
     sync.currentWeapon = (uint8_t)((wpnType & 0x3F) | ((exKeys & 0x03) << 6));
-    sync.trailerId = 0xFFFF;
+    sync.sirenOn = veh->m_nVehicleFlags.bSirenOrAlarm ? 1 : 0;
+    if (veh->GetVehicleType() == VEHICLE_TYPE_PLANE) {
+        sync.landingGearState = (((CPlane *)veh)->m_fLGearAngle > 0.5f) ? 1 : 0;
+    } else if (veh->GetVehicleType() == VEHICLE_TYPE_TRAIN) {
+        sync.trainSpeed = ((CTrain *)veh)->LinearSpeed;
+    }
+
+    uint16_t trailerId = 0xFFFF;
+    if (veh->m_pVehicleBeingTowed) {
+        trailerId = SampWorldPools::FindVehicleId(veh->m_pVehicleBeingTowed);
+    }
+    sync.trailerId = trailerId;
 
     RakNet::BitStream bs;
     bs.Write((uint8_t)ID_VEHICLE_SYNC);
     bs.Write((const char *)&sync, sizeof(SampInCarSyncData));
     g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
+
+    // If towing a synced trailer, send ID_TRAILER_SYNC right after InCarSync
+    if (trailerId != 0xFFFF && veh->m_pVehicleBeingTowed) {
+        CVehicle *tr = veh->m_pVehicleBeingTowed;
+        SampTrailerSyncData tsync{};
+        tsync.trailerId = trailerId;
+        const CVector &tp = tr->GetPosition();
+        tsync.pos[0] = tp.x; tsync.pos[1] = tp.y; tsync.pos[2] = tp.z;
+        CQuaternion tq;
+        RwMatrix trMat;
+        tr->GetMatrix().CopyToRwMatrix(&trMat);
+        tq.Set(trMat);
+        tq.Normalise();
+        tsync.quat[0] = tq.w; tsync.quat[1] = -tq.x; tsync.quat[2] = -tq.y; tsync.quat[3] = -tq.z;
+        tsync.moveSpeed[0] = tr->m_vecMoveSpeed.x;
+        tsync.moveSpeed[1] = tr->m_vecMoveSpeed.y;
+        tsync.moveSpeed[2] = tr->m_vecMoveSpeed.z;
+        tsync.turnSpeed[0] = tr->m_vecTurnSpeed.x;
+        tsync.turnSpeed[1] = tr->m_vecTurnSpeed.y;
+        tsync.turnSpeed[2] = tr->m_vecTurnSpeed.z;
+        RakNet::BitStream bst;
+        bst.Write((uint8_t)ID_TRAILER_SYNC);
+        bst.Write((const char *)&tsync, sizeof(SampTrailerSyncData));
+        g_rakClient->Send(&bst, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
+    }
+
+    // Sync local vehicle damage changes (RPC_DamageVehicle)
+    uint32_t panels = 0, doors = 0;
+    uint8_t lights = 0, tires = 0;
+    SampWorldPools::GetVehicleDamage(veh, panels, doors, lights, tires);
+    if (vehId != g_lastDamageVehId) {
+        g_lastDamageVehId = vehId;
+        g_lastVehPanels = panels;
+        g_lastVehDoors = doors;
+        g_lastVehLights = lights;
+        g_lastVehTires = tires;
+    } else if (panels != g_lastVehPanels || doors != g_lastVehDoors ||
+               lights != g_lastVehLights || tires != g_lastVehTires) {
+        g_lastVehPanels = panels;
+        g_lastVehDoors = doors;
+        g_lastVehLights = lights;
+        g_lastVehTires = tires;
+        RakNet::BitStream bsd;
+        bsd.Write(vehId);
+        bsd.Write(panels);
+        bsd.Write(doors);
+        bsd.Write(lights);
+        bsd.Write(tires);
+        g_rakClient->RPC(&RPC_DamageVehicle, &bsd, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                         UNASSIGNED_NETWORK_ID, nullptr);
+    }
+
+    // Report vehicle destroyed if burned out / drowned
+    bool drowned = (veh->m_nPhysicalFlags.bIsInWater && veh->GetVehicleType() != VEHICLE_TYPE_BOAT && veh->m_nHealth < 250.0f);
+    if ((veh->m_nHealth <= 0.0f || drowned) && vehId != g_lastDestroyedVehId) {
+        g_lastDestroyedVehId = vehId;
+        RakNet::BitStream bsx;
+        bsx.Write(vehId);
+        g_rakClient->RPC(&RPC_VehicleDestroyed, &bsx, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                         UNASSIGNED_NETWORK_ID, nullptr);
+    }
 
     g_syncCounter++;
     if (g_syncCounter == 1 || (g_syncCounter % 150) == 0) {
@@ -529,8 +647,11 @@ static void SendPassengerSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId, ui
     CWeapon *wpn = ped->GetWeapon();
     uint8_t wpnType = wpn ? (uint8_t)wpn->m_eWeaponType : 0;
     uint8_t exKeys = ConsumeAdditionalKeys();
+    uint8_t driveBy = (ped->GetPedIntelligence() &&
+                       ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY)) ? 1 : 0;
     // SA-MP PASSENGER_SYNC_DATA: 16-bit packed (seat:2 | driveBy:2 | weapon:6 | exKey:2)
-    uint16_t packed = (uint16_t)((seatId & 0x03) | ((wpnType & 0x3F) << 4) | ((exKeys & 0x03) << 10));
+    uint16_t packed = (uint16_t)((seatId & 0x03) | ((driveBy & 0x03) << 2) |
+                                 ((wpnType & 0x3F) << 4) | ((exKeys & 0x03) << 10));
     sync.seatFlags = (uint8_t)(packed & 0xFF);
     sync.currentWeapon = (uint8_t)((packed >> 8) & 0xFF);
     PackOnFootKeys(ped, sync.lrAnalog, sync.udAnalog, sync.keys);
@@ -556,8 +677,71 @@ static void SendPassengerSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId, ui
     g_syncCounter++;
 }
 
+static void SendSpectatorSync() {
+    if (!g_rakClient || !g_connected) return;
+    SampSpectatorSyncData spec{};
+    if (CPlayerPed *ped = GetLocalPed()) {
+        PackOnFootKeys(ped, spec.lrAnalog, spec.udAnalog, spec.keys);
+    }
+    CVector camPos = TheCamera.GetPosition();
+    spec.pos[0] = camPos.x;
+    spec.pos[1] = camPos.y;
+    spec.pos[2] = camPos.z;
+
+    RakNet::BitStream bs;
+    bs.Write((uint8_t)ID_SPECTATOR_SYNC);
+    bs.Write((const char *)&spec, sizeof(SampSpectatorSyncData));
+    g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
+}
+
+static void TickSpectateAndCamera() {
+    if (g_isSpectating) {
+        CEntity *target = nullptr;
+        Int16 camMode = 4; // MODE_FOLLOWPED
+        if (g_spectateType == 1 && g_spectateId != 0xFFFF) {
+            CPed *p = SampWorldPools::GetRemotePlayerPed(g_spectateId);
+            if (p) {
+                if (p->m_nPedFlags.bInVehicle && p->m_pMyVehicle) {
+                    target = p->m_pMyVehicle;
+                    camMode = 18; // MODE_CAM_ON_A_STRING
+                } else {
+                    target = p;
+                    camMode = 4;
+                }
+            }
+        } else if (g_spectateType == 2 && g_spectateId != 0xFFFF) {
+            CVehicle *v = SampWorldPools::GetVehicle(g_spectateId);
+            if (v) {
+                target = v;
+                camMode = 18;
+            }
+        }
+        if (target) {
+            TheCamera.TakeControl(target, camMode, 2, 1);
+            // Keep local ped near spectated entity so GTA streams world & remote entities
+            if (CPlayerPed *ped = GetLocalPed()) {
+                CVector tp = target->GetPosition();
+                ped->SetPosition(CVector(tp.x, tp.y, tp.z + 25.0f));
+                ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+            }
+        }
+    } else if (g_camAttachedObjId != 0xFFFF) {
+        if (CObject *obj = SampWorldPools::GetObject(g_camAttachedObjId)) {
+            const CVector &op = obj->GetPosition();
+            const CMatrix &om = obj->GetMatrix();
+            TheCamera.SetCamPositionForFixedMode(op, CVector(0.0f, 0.0f, 0.0f));
+            TheCamera.TakeControlNoEntity(CVector(op.x + om.xy * 10.0f, op.y + om.yy * 10.0f, op.z + om.zy * 10.0f), 2, 1);
+        }
+    }
+}
+
 static void SendLocalSync() {
-    if (!g_rakClient || !g_connected || !g_spawned) return;
+    if (!g_rakClient || !g_connected) return;
+    if (g_isSpectating) {
+        SendSpectatorSync();
+        return;
+    }
+    if (!g_spawned) return;
     CPlayerPed *ped = GetLocalPed();
     if (!ped) return;
 
@@ -623,6 +807,49 @@ static void SendLocalSync() {
     sync.vecMoveSpeed[1] = ped->m_vecMoveSpeed.y;
     sync.vecMoveSpeed[2] = ped->m_vecMoveSpeed.z;
 
+    // Special action (crouch or active server special action)
+    if (ped->m_nPedFlags.bIsDucking) {
+        sync.byteSpecialAction = 1; // SPECIAL_ACTION_DUCK
+    } else {
+        sync.byteSpecialAction = GetLocalSpecialAction();
+    }
+
+    // Vehicle or object surfing (relative offset in entity local space)
+    sync.wSurfInfo = 0;
+    if (CEntity *standEnt = ped->m_pEntityStandingOn) {
+        uint16_t surfId = 0;
+        if (standEnt->GetType() == ENTITY_TYPE_VEHICLE) {
+            uint16_t vid = SampWorldPools::FindVehicleId((CVehicle *)standEnt);
+            if (vid != 0xFFFF) surfId = vid;
+        } else if (standEnt->GetType() == ENTITY_TYPE_OBJECT) {
+            uint16_t oid = SampWorldPools::FindObjectId((CObject *)standEnt);
+            if (oid != 0xFFFF) surfId = (uint16_t)(SampWorldPools::kMaxVehicles + oid);
+        }
+        if (surfId != 0) {
+            const CMatrix &m = standEnt->GetMatrix();
+            const CVector &ep = standEnt->GetPosition();
+            float dx = pos.x - ep.x, dy = pos.y - ep.y, dz = pos.z - ep.z;
+            sync.wSurfInfo = surfId;
+            sync.vecSurfOffsets[0] = dx * m.xx + dy * m.yx + dz * m.zx;
+            sync.vecSurfOffsets[1] = dx * m.xy + dy * m.yy + dz * m.zy;
+            sync.vecSurfOffsets[2] = dx * m.xz + dy * m.yz + dz * m.zz;
+        }
+    }
+
+    // Current animation ID + flags
+    if (ped->m_pRwObject) {
+        if (CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject)) {
+            uint16_t animId = (uint16_t)(assoc->GetAnimId() & 0xFFFF);
+            uint8_t flagsByte = 0;
+            if (assoc->IsFlagSet(ABA_FLAG_ISLOOPED)) flagsByte |= 0x01;
+            if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) flagsByte |= 0x02;
+            if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) flagsByte |= 0x04;
+            if (!assoc->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) flagsByte |= 0x08;
+            uint16_t animFlags = (uint16_t)(4 | ((uint16_t)flagsByte << 8));
+            sync.dwAnimation = (uint32_t)animId | ((uint32_t)animFlags << 16);
+        }
+    }
+
     RakNet::BitStream bs;
     bs.Write((uint8_t)ID_PLAYER_SYNC);
     bs.Write((const char *)&sync, sizeof(OnFootSyncData));
@@ -633,6 +860,34 @@ static void SendLocalSync() {
         SAMP_LOGI("Sent OnFootSync #%u pos=(%.1f, %.1f, %.1f) hp=%u",
                   g_syncCounter, pos.x, pos.y, pos.z, sync.byteHealth);
     }
+}
+
+static void SendGiveTakeDamage(bool isTake, uint16_t playerId, float amount, uint32_t weaponId, uint32_t bodyPart) {
+    if (!g_rakClient || !g_connected || amount <= 0.0f) return;
+    RakNet::BitStream bs;
+    bs.Write(isTake);
+    bs.Write(playerId);
+    bs.Write(amount);
+    bs.Write(weaponId);
+    bs.Write(bodyPart);
+    g_rakClient->RPC(&RPC_PlayerGiveTakeDamage, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                     UNASSIGNED_NETWORK_ID, nullptr);
+}
+
+static float GetWeaponSampDamage(uint8_t weaponId) {
+    CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo((eWeaponType)weaponId, 1);
+    if (wi && wi->m_nDamage > 0) {
+        return (float)wi->m_nDamage * 0.33f;
+    }
+    return 10.0f;
+}
+
+static uint32_t EstimateBodyPart(float hitZ, float pedZ) {
+    float dz = hitZ - pedZ;
+    if (dz > 0.55f) return 9;       // HEAD
+    if (dz < -0.25f) return 7;      // LEG
+    if (dz < -0.05f) return 4;      // GROIN
+    return 3;                       // TORSO
 }
 
 static void SendAimSync() {
@@ -651,8 +906,22 @@ static void SendAimSync() {
     if (fov < 35.0f) fov = 35.0f;
     if (fov > 70.0f) fov = 70.0f;
     aim.byteCamExtZoom = (uint8_t)((fov - 35.0f) / 35.0f * 63.0f);
-    aim.byteWeaponState = 2; // WS_MORE_BULLETS
-    aim.bAspectRatio = 0x55;
+
+    uint8_t wState = 0; // WS_NO_BULLETS
+    if (CPlayerPed *ped = GetLocalPed()) {
+        if (CWeapon *wpn = ped->GetWeapon()) {
+            if (wpn->m_eState == WEAPONSTATE_RELOADING) wState = 3; // WS_RELOADING
+            else if (wpn->m_nAmmoInClip <= 0) wState = 0;           // WS_NO_BULLETS
+            else if (wpn->m_nAmmoInClip == 1) wState = 1;           // WS_LAST_BULLET
+            else wState = 2;                                        // WS_MORE_BULLETS
+        }
+    }
+    aim.byteWeaponState = wState;
+    float aspect = (RsGlobal.screenHeight > 0) ? ((float)RsGlobal.screenWidth / (float)RsGlobal.screenHeight) : 1.777f;
+    int arByte = (int)(aspect * 255.0f);
+    if (arByte < 0) arByte = 0;
+    if (arByte > 255) arByte = 255;
+    aim.bAspectRatio = (uint8_t)arByte;
 
     RakNet::BitStream bs;
     bs.Write((uint8_t)ID_AIM_SYNC);
@@ -705,12 +974,36 @@ static void CheckAndSendBulletSync() {
                 bul.vecOffsets[0] = hitPos.x - ep.x;
                 bul.vecOffsets[1] = hitPos.y - ep.y;
                 bul.vecOffsets[2] = hitPos.z - ep.z;
+                SendGiveTakeDamage(false, pid, GetWeaponSampDamage(wid), wid, EstimateBodyPart(hitPos.z, ep.z));
+            } else {
+                uint16_t aid = SampWorldPools::FindActorId((CPed *)hitEnt);
+                if (aid != 0xFFFF && g_rakClient && g_connected) {
+                    CVector ep = hitEnt->GetPosition();
+                    RakNet::BitStream bsa;
+                    bsa.Write(false);
+                    bsa.Write(aid);
+                    bsa.Write(GetWeaponSampDamage(wid));
+                    bsa.Write((uint32_t)wid);
+                    bsa.Write(EstimateBodyPart(hitPos.z, ep.z));
+                    g_rakClient->RPC(&RPC_GiveDamageActor, &bsa, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                                     UNASSIGNED_NETWORK_ID, nullptr);
+                }
             }
         } else if (hitEnt->GetType() == ENTITY_TYPE_VEHICLE) {
             uint16_t vid = SampWorldPools::FindVehicleId((CVehicle *)hitEnt);
             if (vid != 0xFFFF) {
                 bul.byteHitType = 2; // BULLET_HIT_TYPE_VEHICLE
                 bul.wHitID = vid;
+                CVector ep = hitEnt->GetPosition();
+                bul.vecOffsets[0] = hitPos.x - ep.x;
+                bul.vecOffsets[1] = hitPos.y - ep.y;
+                bul.vecOffsets[2] = hitPos.z - ep.z;
+            }
+        } else if (hitEnt->GetType() == ENTITY_TYPE_OBJECT) {
+            uint16_t oid = SampWorldPools::FindObjectId((CObject *)hitEnt);
+            if (oid != 0xFFFF) {
+                bul.byteHitType = 3; // BULLET_HIT_TYPE_OBJECT
+                bul.wHitID = oid;
                 CVector ep = hitEnt->GetPosition();
                 bul.vecOffsets[0] = hitPos.x - ep.x;
                 bul.vecOffsets[1] = hitPos.y - ep.y;
@@ -738,6 +1031,29 @@ static void HandleIncomingBulletSync(Packet *pkt) {
     bs.Read((char *)&bul, sizeof(SampBulletSyncData));
     RealLifeProtocols::AddBulletTracer(bul.vecOrigin[0], bul.vecOrigin[1], bul.vecOrigin[2],
                                        bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2], 0xFF5533FF);
+
+    // If this bullet hit the local player, apply damage & notify server via TakeDamage
+    if (bul.byteHitType == 1 && bul.wHitID == g_localPlayerId && g_spawned) {
+        if (CPlayerPed *ped = GetLocalPed()) {
+            float dmg = GetWeaponSampDamage(bul.byteWeaponID);
+            uint32_t bodyPart = EstimateBodyPart(bul.vecHitPos[2], ped->GetPosition().z);
+            g_lastDamagerId = shooterId;
+            g_lastDamageReason = bul.byteWeaponID;
+            g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
+            SendGiveTakeDamage(true, shooterId, dmg, bul.byteWeaponID, bodyPart);
+            if (ped->m_nArmour > 0.0f) {
+                float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
+                ped->m_nArmour -= absorbed;
+                dmg -= absorbed;
+            }
+            if (dmg > 0.0f) {
+                ped->m_nHealth -= dmg;
+                if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
+            }
+            g_prevLocalHealth = ped->m_nHealth;
+            g_prevLocalArmour = ped->m_nArmour;
+        }
+    }
 }
 
 // --- Core SA-MP 0.3.7 RPC Handlers ---
@@ -820,14 +1136,28 @@ static void RPC_OnInitGame(RPCParameters *params) {
     g_inited = true;
     g_spawnsAvailable = iSpawnsAvailable;
     SampHook_SetUseCJWalk(bUseCJWalk);
+    if (fGravity > 0.0f && fGravity < 0.1f) {
+        SampHook_SetGravity(fGravity);
+    }
+    auto clampRate = [](int32_t r) -> uint32_t {
+        if (r < 15) return 15;
+        if (r > 250) return 250;
+        return (uint32_t)r;
+    };
+    g_onFootSendRateMs = clampRate(iNetModeNormalOnfootSendRate);
+    g_inCarSendRateMs = clampRate(iNetModeNormalIncarSendRate);
+    g_firingSendRateMs = clampRate(iNetModeFiringSendRate);
+    g_sendMultiplier = (iNetModeSendMultiplier >= 1 && iNetModeSendMultiplier <= 10) ? iNetModeSendMultiplier : 1;
+    g_lagCompMode = iLagCompMode;
     strncpy(g_hostName, hostName, sizeof(g_hostName) - 1);
     g_hostName[sizeof(g_hostName) - 1] = '\0';
 
     CClock::SetGameClock(byteWorldTime, 0, 0);
     CWeather::ForceWeatherNow((Int16)byteWeather);
 
-    SAMP_LOGI("RPC_InitGame: '%s' playerId=%u weather=%u time=%u spawns=%d",
-              hostName, playerId, byteWeather, byteWorldTime, iSpawnsAvailable);
+    SAMP_LOGI("RPC_InitGame: '%s' playerId=%u weather=%u time=%u grav=%.4f rates=(%u,%u,%u) spawns=%d",
+              hostName, playerId, byteWeather, byteWorldTime, fGravity,
+              g_onFootSendRateMs, g_inCarSendRateMs, g_firingSendRateMs, iSpawnsAvailable);
 
     if (g_rakClient) {
         RakNet::BitStream bsReq;
@@ -889,9 +1219,56 @@ static void RPC_OnTogglePlayerSpectating(RPCParameters *params) {
     uint32_t spectating = 0;
     bs.Read(spectating);
     SAMP_LOGI("RPC_ScrTogglePlayerSpectating: %u", spectating);
-    if (!spectating && g_hasSpawnInfo) {
-        PerformLocalSpawn();
+    g_isSpectating = (spectating != 0);
+    if (g_isSpectating) {
+        g_spectateType = 0;
+        g_spectateId = 0xFFFF;
+        g_camAttachedObjId = 0xFFFF;
+    } else {
+        g_spectateType = 0;
+        g_spectateId = 0xFFFF;
+        TheCamera.RestoreWithJumpCut();
+        if (g_hasSpawnInfo) {
+            PerformLocalSpawn();
+        }
     }
+}
+
+static void RPC_OnPlayerSpectatePlayer(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    uint16_t playerId = 0xFFFF;
+    uint8_t camType = 1;
+    bs.Read(playerId);
+    bs.Read(camType);
+    g_isSpectating = true;
+    g_spectateType = 1;
+    g_spectateId = playerId;
+    g_spectateCamMode = camType;
+    SAMP_LOGI("RPC_ScrPlayerSpectatePlayer: pid=%u mode=%u", playerId, camType);
+}
+
+static void RPC_OnPlayerSpectateVehicle(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    uint16_t vehId = 0xFFFF;
+    uint8_t camType = 1;
+    bs.Read(vehId);
+    bs.Read(camType);
+    g_isSpectating = true;
+    g_spectateType = 2;
+    g_spectateId = vehId;
+    g_spectateCamMode = camType;
+    SAMP_LOGI("RPC_ScrPlayerSpectateVehicle: vid=%u mode=%u", vehId, camType);
+}
+
+static void RPC_OnAttachCameraToObject(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    uint16_t objId = 0xFFFF;
+    bs.Read(objId);
+    g_camAttachedObjId = objId;
+    SAMP_LOGI("RPC_ScrAttachCameraToObject: objId=%u", objId);
 }
 
 static void RPC_OnSetPlayerPos(RPCParameters *params) {
@@ -932,7 +1309,10 @@ static void RPC_OnSetPlayerHealth(RPCParameters *params) {
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     float hp = 100.0f;
     bs.Read(hp);
-    if (CPlayerPed *ped = GetLocalPed()) ped->m_nHealth = hp;
+    if (CPlayerPed *ped = GetLocalPed()) {
+        ped->m_nHealth = hp;
+        g_prevLocalHealth = hp;
+    }
 }
 
 static void RPC_OnSetPlayerArmour(RPCParameters *params) {
@@ -940,7 +1320,10 @@ static void RPC_OnSetPlayerArmour(RPCParameters *params) {
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     float ar = 0.0f;
     bs.Read(ar);
-    if (CPlayerPed *ped = GetLocalPed()) ped->m_nArmour = ar;
+    if (CPlayerPed *ped = GetLocalPed()) {
+        ped->m_nArmour = ar;
+        g_prevLocalArmour = ar;
+    }
 }
 
 static void RPC_OnSetCameraPos(RPCParameters *params) {
@@ -950,6 +1333,7 @@ static void RPC_OnSetCameraPos(RPCParameters *params) {
     bs.Read(x);
     bs.Read(y);
     bs.Read(z);
+    g_camAttachedObjId = 0xFFFF;
     g_camPos = CVector(x, y, z);
     TheCamera.SetCamPositionForFixedMode(g_camPos, CVector(0.0f, 0.0f, 0.0f));
 }
@@ -967,6 +1351,7 @@ static void RPC_OnSetCameraLookAt(RPCParameters *params) {
 }
 
 static void RPC_OnSetCameraBehindPlayer(RPCParameters *) {
+    g_camAttachedObjId = 0xFFFF;
     TheCamera.RestoreWithJumpCut();
 }
 
@@ -1216,7 +1601,9 @@ static void RPC_OnWorldVehicleAdd(RPCParameters *params) {
     int c1 = (nv.bodyColor1 >= 0 && nv.bodyColor1 <= 255) ? nv.bodyColor1 : (int)nv.color1;
     int c2 = (nv.bodyColor2 >= 0 && nv.bodyColor2 <= 255) ? nv.bodyColor2 : (int)nv.color2;
     SampWorldPools::AddVehicle(nv.vehicleId, nv.modelId, nv.pos[0], nv.pos[1], nv.pos[2],
-                               nv.rotZ, c1, c2, nv.health, nv.interior);
+                               nv.rotZ, c1, c2, nv.health, nv.interior,
+                               nv.doorDamage, nv.panelDamage, nv.lightDamage, nv.tireDamage,
+                               nv.addSiren, nv.modSlots, nv.paintJob);
 }
 
 static void RPC_OnWorldVehicleRemove(RPCParameters *params) {
@@ -1379,9 +1766,124 @@ static void RPC_OnSetInterior(RPCParameters *params) {
     uint8_t interior = 0;
     bs.Read(interior);
     CGame::currArea = (eVisibleArea)interior;
+    g_lastSyncedInterior = interior;
     if (CPlayerPed *ped = GetLocalPed()) {
         ped->SetAreaCode(interior);
     }
+}
+
+static void RPC_OnSetGravity(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    float grav = 0.008f;
+    bs.Read(grav);
+    if (isfinite(grav) && grav >= -0.05f && grav <= 0.1f) {
+        SampHook_SetGravity(grav);
+        SAMP_LOGI("RPC_ScrSetGravity: %.5f", grav);
+    }
+}
+
+static void RPC_OnSetPlayerDrunkLevel(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    int32_t level = 0;
+    bs.Read(level);
+    g_drunkLevel = (level > 0) ? (uint32_t)level : 0;
+}
+
+static void RPC_OnGameModeRestart(RPCParameters *) {
+    SAMP_LOGI("RPC_GameModeRestart: resetting world state");
+    SampOverlay::AddChatMessage(0x88CCFFFF, "The server is restarting...");
+    SampVoiceClient::OnDisconnect();
+    OmpCefHandshake::Stop();
+    SampOverlay::ClearAllTextDraws();
+    ResetWorldRpcs();
+    SampWorldPools::ResetAll();
+    RealLifeProtocols::ResetAll();
+    SampHook_SetGravity(0.008f);
+    SampHook_SetUseCJWalk(false);
+    g_spawned = false;
+    g_hasSpawnInfo = false;
+    g_inited = false;
+    g_lastVehicleId = 0xFFFF;
+    g_drunkLevel = 0;
+    CWorld::Players[0].Score = 0;
+    CWorld::Players[0].DisplayScore = 0;
+    CGame::currArea = AREA_MAIN_MAP;
+    g_lastSyncedInterior = 0;
+    if (CPlayerPed *ped = GetLocalPed()) {
+        ped->SetAreaCode(0);
+        ped->ClearWeapons();
+    }
+}
+
+static void SendStatsUpdateIfNeeded(uint32_t nowMs) {
+    if (!g_rakClient || !g_connected || !g_spawned) return;
+    if (nowMs - g_lastStatsSentMs < 1000) return;
+    int32_t curMoney = CWorld::Players[0].Score;
+    if (curMoney != g_lastSyncedMoney || g_drunkLevel != g_lastSyncedDrunkLevel || g_lastStatsSentMs == 0) {
+        g_lastStatsSentMs = nowMs;
+        g_lastSyncedMoney = curMoney;
+        g_lastSyncedDrunkLevel = g_drunkLevel;
+        RakNet::BitStream bs;
+        bs.Write((uint8_t)ID_STATS_UPDATE);
+        bs.Write(curMoney);
+        bs.Write((int32_t)g_drunkLevel);
+        g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE, 0);
+    }
+}
+
+static void SendWeaponsUpdateIfNeeded(uint32_t nowMs) {
+    if (!g_rakClient || !g_connected || !g_spawned) return;
+    if (nowMs - g_lastWeaponsSentMs < 500) return;
+    CPlayerPed *ped = GetLocalPed();
+    if (!ped || ped->m_nPedFlags.bInVehicle) return;
+
+    bool changed = false;
+    for (int i = 0; i < PED_NUM_WEAPON_SLOTS; ++i) {
+        uint8_t wt = (uint8_t)ped->m_WeaponSlots[i].m_eWeaponType;
+        int32_t ammoRaw = ped->m_WeaponSlots[i].m_nAmmoTotal;
+        uint16_t ammo = (ammoRaw > 0) ? (uint16_t)(ammoRaw > 0xFFFF ? 0xFFFF : ammoRaw) : 0;
+        if (g_lastWeaponSlotType[i] != wt || g_lastWeaponSlotAmmo[i] != ammo) {
+            g_lastWeaponSlotType[i] = wt;
+            g_lastWeaponSlotAmmo[i] = ammo;
+            changed = true;
+        }
+    }
+    if (!changed) return;
+    g_lastWeaponsSentMs = nowMs;
+
+    RakNet::BitStream bs;
+    bs.Write((uint8_t)ID_WEAPONS_UPDATE);
+    bs.Write((uint16_t)0xFFFF); // target player id
+    bs.Write((uint16_t)0xFFFF); // target actor id
+    for (int i = 0; i < PED_NUM_WEAPON_SLOTS; ++i) {
+        bs.Write((uint8_t)i);
+        bs.Write(g_lastWeaponSlotType[i]);
+        bs.Write(g_lastWeaponSlotAmmo[i]);
+    }
+    g_rakClient->Send(&bs, HIGH_PRIORITY, RELIABLE, 0);
+}
+
+static void CheckInteriorSync() {
+    if (!g_rakClient || !g_connected || !g_spawned) return;
+    uint8_t curInt = (uint8_t)CGame::currArea;
+    if (curInt != g_lastSyncedInterior) {
+        g_lastSyncedInterior = curInt;
+        RakNet::BitStream bs;
+        bs.Write(curInt);
+        g_rakClient->RPC(&RPC_SetInteriorId, &bs, HIGH_PRIORITY, RELIABLE, 0, false,
+                         UNASSIGNED_NETWORK_ID, nullptr);
+        SAMP_LOGI("Sent RPC_SetInteriorId: %u", curInt);
+    }
+}
+
+static void ScheduleReconnect(uint32_t delayMs) {
+    g_connected = false;
+    g_spawned = false;
+    g_inited = false;
+    g_needReconnect = true;
+    g_reconnectAtMs = CTimer::m_snTimeInMillisecondsNonClipped + delayMs;
 }
 
 static void RPC_OnSetPlayerVelocity(RPCParameters *params) {
@@ -1888,6 +2390,59 @@ static void HandleIncomingUnoccupiedSync(Packet *pkt) {
     SampWorldPools::ApplyUnoccupiedSync(sync);
 }
 
+static void HandleIncomingTrailerSync(Packet *pkt) {
+    if (!pkt || !pkt->data || pkt->length < 3 + sizeof(SampTrailerSyncData)) return;
+    RakNet::BitStream bs(pkt->data, pkt->length, false);
+    uint8_t pktId = 0;
+    uint16_t playerId = 0;
+    SampTrailerSyncData sync{};
+    bs.Read(pktId);
+    bs.Read(playerId);
+    bs.Read((char *)&sync, sizeof(sync));
+    SampWorldPools::ApplyTrailerSync(sync);
+}
+
+static void SendNearbyUnoccupiedSyncIfNeeded(uint32_t nowMs) {
+    if (!g_rakClient || !g_connected || !g_spawned) return;
+    if (nowMs - g_lastUnoccupiedSentMs < 150) return;
+    CPlayerPed *ped = GetLocalPed();
+    if (!ped) return;
+    const CVector &ppos = ped->GetPosition();
+    CVehicle *localVeh = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : nullptr;
+
+    CVehiclePool &vpool = CPools::GetVehiclePool();
+    int size = vpool.GetSize();
+    for (int i = 0; i < size; ++i) {
+        CVehicle *v = vpool.GetSlot(i);
+        if (!v || v == localVeh || v->pDriver != nullptr) continue;
+        float speedSq = v->m_vecMoveSpeed.MagnitudeSqr();
+        if (speedSq < 0.0025f) continue;
+        const CVector &vp = v->GetPosition();
+        float dx = vp.x - ppos.x, dy = vp.y - ppos.y, dz = vp.z - ppos.z;
+        if (dx * dx + dy * dy + dz * dz > 45.0f * 45.0f) continue;
+        uint16_t vid = SampWorldPools::FindVehicleId(v);
+        if (vid == 0xFFFF) continue;
+
+        SampUnoccupiedSyncData u{};
+        u.vehicleId = vid;
+        u.seatId = 0;
+        const CMatrix &m = v->GetMatrix();
+        u.roll[0] = m.xx; u.roll[1] = m.yx; u.roll[2] = m.zx;
+        u.direction[0] = m.xy; u.direction[1] = m.yy; u.direction[2] = m.zy;
+        u.pos[0] = vp.x; u.pos[1] = vp.y; u.pos[2] = vp.z;
+        u.moveSpeed[0] = v->m_vecMoveSpeed.x; u.moveSpeed[1] = v->m_vecMoveSpeed.y; u.moveSpeed[2] = v->m_vecMoveSpeed.z;
+        u.turnSpeed[0] = v->m_vecTurnSpeed.x; u.turnSpeed[1] = v->m_vecTurnSpeed.y; u.turnSpeed[2] = v->m_vecTurnSpeed.z;
+        u.health = v->m_nHealth;
+
+        RakNet::BitStream bs;
+        bs.Write((uint8_t)ID_UNOCCUPIED_SYNC);
+        bs.Write((const char *)&u, sizeof(u));
+        g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
+        g_lastUnoccupiedSentMs = nowMs;
+        break; // at most 1 unoccupied vehicle per tick
+    }
+}
+
 static void HandleIncomingAimSync(Packet *pkt) {
     if (!pkt || !pkt->data || pkt->length < 3 + sizeof(SampAimSyncData)) return;
     RakNet::BitStream bs(pkt->data, pkt->length, false);
@@ -1897,6 +2452,7 @@ static void HandleIncomingAimSync(Packet *pkt) {
     bs.Read(pktId);
     bs.Read(playerId);
     bs.Read((char *)&aim, sizeof(aim));
+    SampWorldPools::ApplyRemoteAimSync(playerId, aim);
 }
 
 static void HandleIncomingMarkersSync(Packet *pkt) {
@@ -1993,6 +2549,9 @@ static void RegisterCoreRpcs() {
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetSpawnInfo, RPC_OnSetSpawnInfo);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_Spawn, RPC_OnSpawnPlayer);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrTogglePlayerSpectating, RPC_OnTogglePlayerSpectating);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrPlayerSpectatePlayer, RPC_OnPlayerSpectatePlayer);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrPlayerSpectateVehicle, RPC_OnPlayerSpectateVehicle);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrAttachCameraToObject, RPC_OnAttachCameraToObject);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerPos, RPC_OnSetPlayerPos);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerPosFindZ, RPC_OnSetPlayerPos);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerFacingAngle, RPC_OnSetPlayerFacingAngle);
@@ -2030,6 +2589,9 @@ static void RegisterCoreRpcs() {
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_WorldPlayerDeath, RPC_OnWorldPlayerDeath);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerColor, RPC_OnSetPlayerColor);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetInterior, RPC_OnSetInterior);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetGravity, RPC_OnSetGravity);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerDrunkLevel, RPC_OnSetPlayerDrunkLevel);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_GameModeRestart, RPC_OnGameModeRestart);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerVelocity, RPC_OnSetPlayerVelocity);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetVehicleVelocity, RPC_OnSetVehicleVelocity);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_UpdateScoresPingsIPs, RPC_OnUpdateScoresPingsIPs);
@@ -2105,8 +2667,35 @@ static void OnGameProcess() {
 
     if (!g_rakClient) return;
 
+    uint32_t nowMs = CTimer::m_snTimeInMillisecondsNonClipped;
+    if (g_needReconnect && g_cfg.online && (int32_t)(nowMs - g_reconnectAtMs) >= 0) {
+        g_needReconnect = false;
+        SampVoiceClient::OnDisconnect();
+        OmpCefHandshake::Stop();
+        SampOverlay::ClearAllTextDraws();
+        ResetWorldRpcs();
+        SampWorldPools::ResetAll();
+        RealLifeProtocols::ResetAll();
+        g_rakClient->Disconnect(0);
+        if (g_cfg.password[0] != '\0') g_rakClient->SetPassword(g_cfg.password);
+        bool ok = g_rakClient->Connect(g_cfg.host, (unsigned short)g_cfg.port, 0, 0, 5);
+        SAMP_LOGI("Auto-reconnecting to %s:%d -> %s", g_cfg.host, g_cfg.port, ok ? "OK" : "FAILED");
+        SampOverlay::AddChatMessage(0x88CCFFFF, "Reconnecting to server...");
+    }
+
     Packet *pkt = nullptr;
     while ((pkt = g_rakClient->Receive()) != nullptr) {
+        if (!pkt->data || pkt->length == 0) {
+            g_rakClient->DeallocatePacket(pkt);
+            continue;
+        }
+        // Strip leading ID_TIMESTAMP + uint32 timestamp if present
+        unsigned char *origData = pkt->data;
+        unsigned int origLen = pkt->length;
+        if (pkt->data[0] == ID_TIMESTAMP && pkt->length > 5) {
+            pkt->data += 5;
+            pkt->length -= 5;
+        }
         uint8_t id = pkt->data[0];
         switch (id) {
             case ID_AUTH_KEY:
@@ -2134,19 +2723,24 @@ static void OnGameProcess() {
 
             case ID_CONNECTION_ATTEMPT_FAILED:
                 SAMP_LOGW("RakNet: ID_CONNECTION_ATTEMPT_FAILED (%s:%d)", g_cfg.host, g_cfg.port);
+                SampOverlay::AddChatMessage(0xFFAA44FF, "Server didn't respond. Retrying...");
+                ScheduleReconnect(3000);
                 break;
             case ID_NO_FREE_INCOMING_CONNECTIONS:
                 SAMP_LOGW("RakNet: Server is full (ID_NO_FREE_INCOMING_CONNECTIONS)");
+                SampOverlay::AddChatMessage(0xFFAA44FF, "The server is full. Retrying...");
+                ScheduleReconnect(3000);
                 break;
             case ID_DISCONNECTION_NOTIFICATION:
+                SAMP_LOGW("RakNet: Disconnected by server");
+                SampOverlay::AddChatMessage(0xFF6666FF, "Server closed the connection.");
                 g_connected = false;
                 g_spawned = false;
-                SAMP_LOGW("RakNet: Disconnected by server");
                 break;
             case ID_CONNECTION_LOST:
-                g_connected = false;
-                g_spawned = false;
                 SAMP_LOGW("RakNet: Connection lost");
+                SampOverlay::AddChatMessage(0xFF6666FF, "Lost connection to the server. Reconnecting...");
+                ScheduleReconnect(3000);
                 break;
             case ID_INVALID_PASSWORD:
                 SAMP_LOGW("RakNet: Wrong server password");
@@ -2166,6 +2760,9 @@ static void OnGameProcess() {
                 break;
             case ID_UNOCCUPIED_SYNC:
                 HandleIncomingUnoccupiedSync(pkt);
+                break;
+            case ID_TRAILER_SYNC:
+                HandleIncomingTrailerSync(pkt);
                 break;
             case ID_AIM_SYNC:
                 HandleIncomingAimSync(pkt);
@@ -2197,6 +2794,8 @@ static void OnGameProcess() {
             default:
                 break;
         }
+        pkt->data = origData;
+        pkt->length = origLen;
         g_rakClient->DeallocatePacket(pkt);
     }
 
@@ -2209,6 +2808,7 @@ static void OnGameProcess() {
 
     // Smoothly interpolate all streamed remote players & vehicles
     SampWorldPools::UpdateAll(1.0f / 60.0f);
+    TickSpectateAndCamera();
     TickWorldRpcs(g_frameCount);
     RealLifeProtocols::Process();
 
@@ -2248,13 +2848,27 @@ static void OnGameProcess() {
         SampOverlay::SetScoreboard(sb, sbCount);
     }
 
-    // Detect local player death and respawn cleanly without singleplayer hospital freeze
+    // Detect environmental/local damage + local player death and respawn cleanly
     if (g_spawned) {
         if (CPlayerPed *ped = GetLocalPed()) {
+            float curHp = ped->m_nHealth;
+            float curAr = ped->m_nArmour;
+            float lostTotal = (g_prevLocalHealth - curHp) + (g_prevLocalArmour - curAr);
+            if (lostTotal > 0.5f && !g_wasDead) {
+                // Report environmental/collision/fall damage to server
+                SendGiveTakeDamage(true, 0xFFFF, lostTotal, 54, 3);
+            }
+            g_prevLocalHealth = curHp;
+            g_prevLocalArmour = curAr;
+
             if (!g_wasDead && ped->m_nHealth <= 0.0f) {
                 g_wasDead = true;
                 g_deathFrame = g_frameCount;
-                SendDeathRpc(255, 0xFFFF);
+                bool recentAttacker = (g_lastDamagerId != 0xFFFF && (nowMs - g_lastDamageMs) < 10000);
+                SendDeathRpc(recentAttacker ? g_lastDamageReason : 255,
+                             recentAttacker ? g_lastDamagerId : 0xFFFF);
+                g_lastDamagerId = 0xFFFF;
+                g_lastDamageReason = 255;
                 SampOverlay::AddChatMessage(0xFF6666FF, "* You died — respawning...");
             } else if (g_wasDead && (g_frameCount - g_deathFrame) >= 120) {
                 g_wasDead = false;
@@ -2288,15 +2902,30 @@ static void OnGameProcess() {
     }
     SampOverlay::UpdateStats(stats);
 
-    // Send On-Foot / In-Car / Passenger sync every 2 frames (~30 Hz at 60 FPS) or immediately on discrete key tap
-    if (g_spawned) {
-        if ((g_frameCount % 2) == 0 || g_rawLatchedKeys != 0 || g_pendingExKey != 0) {
+    // Send On-Foot / In-Car / Passenger / Spectator / Aim / Bullet / Stats / Weapons / Interior sync
+    if (g_isSpectating && g_connected) {
+        if ((nowMs - g_lastSyncSentMs) >= g_onFootSendRateMs) {
+            g_lastSyncSentMs = nowMs;
+            SendSpectatorSync();
+        }
+    } else if (g_spawned) {
+        CPlayerPed *syncPed = GetLocalPed();
+        bool inVeh = (syncPed && syncPed->m_nPedFlags.bInVehicle && syncPed->m_pMyVehicle);
+        uint32_t rateMs = inVeh ? g_inCarSendRateMs : g_onFootSendRateMs;
+        if ((nowMs - g_lastSyncSentMs) >= rateMs || g_rawLatchedKeys != 0 || g_pendingExKey != 0) {
+            g_lastSyncSentMs = nowMs;
             SendLocalSync();
         }
-        if ((g_frameCount % 6) == 0) {
+        uint32_t aimRateMs = (g_rawHeldKeys & 4) ? g_firingSendRateMs : 100;
+        if ((nowMs - g_lastAimSentMs) >= aimRateMs) {
+            g_lastAimSentMs = nowMs;
             SendAimSync();
         }
         CheckAndSendBulletSync();
+        SendNearbyUnoccupiedSyncIfNeeded(nowMs);
+        SendStatsUpdateIfNeeded(nowMs);
+        SendWeaponsUpdateIfNeeded(nowMs);
+        CheckInteriorSync();
     }
 }
 

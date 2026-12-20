@@ -75,6 +75,26 @@ struct SampUnoccupiedSyncData {
     float health;
 };
 static_assert(sizeof(SampUnoccupiedSyncData) == 67, "SampUnoccupiedSyncData must be 67 bytes");
+
+struct SampTrailerSyncData {
+    uint16_t trailerId;
+    float pos[3];
+    float quat[4];
+    float moveSpeed[3];
+    float turnSpeed[3];
+};
+static_assert(sizeof(SampTrailerSyncData) == 54, "SampTrailerSyncData must be 54 bytes");
+
+struct SampAimSyncData {
+    uint8_t byteCamMode;
+    float vecAimf1[3];
+    float vecAimPos[3];
+    float fAimZ;
+    uint8_t byteCamExtZoom : 6;
+    uint8_t byteWeaponState : 2;
+    uint8_t bAspectRatio;
+};
+static_assert(sizeof(SampAimSyncData) == 31, "SampAimSyncData must be 31 bytes");
 #pragma pack(pop)
 
 namespace SampWorldPools {
@@ -82,6 +102,8 @@ namespace SampWorldPools {
 constexpr int kMaxPlayers = 1004;
 constexpr int kMaxVehicles = 2000;
 constexpr int kMaxObjects = 2000;
+constexpr int kMaxActors = 1000;
+constexpr int kMaxGangZones = 1024;
 
 void ResetAll();
 
@@ -94,10 +116,13 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
 void RemoveRemotePlayer(uint16_t playerId);
 void SetRemotePlayerSkin(uint16_t playerId, uint32_t skin);
 void SetRemotePlayerColor(uint16_t playerId, uint32_t color);
+void SetRemotePlayerTeam(uint16_t playerId, uint8_t team);
+void SetRemotePlayerShowNameTag(uint16_t playerId, bool show);
 void OnRemotePlayerDeath(uint16_t playerId);
 void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync);
 void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync);
 void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sync);
+void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim);
 void SetPlayerMarker(uint16_t playerId, bool active, float x, float y, float z);
 const char *GetPlayerName(uint16_t playerId);
 uint32_t GetPlayerColor(uint16_t playerId);
@@ -113,12 +138,28 @@ void RemovePedFromVehicle(CPed *ped);
 
 // Vehicle Pool
 void AddVehicle(uint16_t vehicleId, int modelId, float x, float y, float z, float rotZ,
-                int color1, int color2, float health, uint8_t interior);
+                int color1, int color2, float health, uint8_t interior,
+                uint32_t doorDamage = 0, uint32_t panelDamage = 0,
+                uint8_t lightDamage = 0, uint8_t tireDamage = 0,
+                uint8_t addSiren = 0, const uint8_t *modSlots = nullptr,
+                uint8_t paintJob = 0);
 void RemoveVehicle(uint16_t vehicleId);
 void SetVehiclePos(uint16_t vehicleId, float x, float y, float z);
 void SetVehicleZAngle(uint16_t vehicleId, float rotZ);
 void SetVehicleHealth(uint16_t vehicleId, float health);
+void SetVehicleInterior(uint16_t vehicleId, uint8_t interior);
+void SetVehicleColor(uint16_t vehicleId, int color1, int color2);
+void SetVehiclePaintJob(uint16_t vehicleId, uint8_t paintJob);
+void AddVehicleComponent(uint16_t vehicleId, int componentId);
+void RemoveVehicleComponent(uint16_t vehicleId, int componentId);
+void ApplyVehicleDamage(uint16_t vehicleId, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires);
+void SetVehicleTireStatus(uint16_t vehicleId, uint8_t tires);
+void GetVehicleDamage(CVehicle *veh, uint32_t &panels, uint32_t &doors, uint8_t &lights, uint8_t &tires);
+void AttachTrailerToVehicle(uint16_t trailerId, uint16_t vehicleId);
+void DetachTrailerFromVehicle(uint16_t vehicleId);
+void RespawnVehicle(uint16_t vehicleId);
 void ApplyUnoccupiedSync(const SampUnoccupiedSyncData &sync);
+void ApplyTrailerSync(const SampTrailerSyncData &sync);
 CVehicle *GetVehicle(uint16_t vehicleId);
 uint16_t FindVehicleId(CVehicle *veh);
 int GetVehicleCount();
@@ -129,7 +170,28 @@ void CreateObject(uint16_t objectId, int modelId, float x, float y, float z,
 void DestroyObject(uint16_t objectId);
 void SetObjectPos(uint16_t objectId, float x, float y, float z);
 void SetObjectRot(uint16_t objectId, float rxDeg, float ryDeg, float rzDeg);
+void AttachObjectToPlayer(uint16_t objectId, uint16_t playerId, bool isLocal,
+                          float ox, float oy, float oz, float rx, float ry, float rz);
+CObject *GetObject(uint16_t objectId);
+uint16_t FindObjectId(CObject *obj);
 int GetObjectCount();
+
+// Actor Pool (up to 1000 static NPC actors)
+void CreateActor(uint16_t actorId, int skinId, float x, float y, float z, float rotZ, float health, bool invulnerable);
+void DestroyActor(uint16_t actorId);
+void SetActorPos(uint16_t actorId, float x, float y, float z);
+void SetActorFacingAngle(uint16_t actorId, float rotZ);
+void SetActorHealth(uint16_t actorId, float health);
+void ApplyActorAnimation(uint16_t actorId, const char *lib, const char *name,
+                         float fDelta, bool loop, bool lockX, bool lockY, bool freeze, uint32_t timeMs);
+void ClearActorAnimations(uint16_t actorId);
+uint16_t FindActorId(CPed *ped);
+
+// GangZone Pool (up to 1024 zones)
+void AddGangZone(uint16_t zoneId, float minX, float minY, float maxX, float maxY, uint32_t color);
+void RemoveGangZone(uint16_t zoneId);
+void FlashGangZone(uint16_t zoneId, uint32_t flashColor);
+void StopFlashGangZone(uint16_t zoneId);
 
 // 3D Text Label Pool (up to 2048 labels)
 void CreateTextLabel3D(uint16_t labelId, uint32_t rgbaColor, float x, float y, float z,

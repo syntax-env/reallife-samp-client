@@ -34,6 +34,11 @@
 #include "Code/Renderer/Streaming.h"
 #include "Code/Task/TaskAnims.h"
 #include "Code/Task/TaskCarAccessories.h"
+#include "Code/Task/TaskJumpFall.h"
+#include "Code/Task/TaskSecondary.h"
+#include "Code/Vehicles/Automobile.h"
+#include "Code/Vehicles/Planes.h"
+#include "Code/Vehicles/Train.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
 #include "RWMBR/SDK/src/pipe/p2/baim3d.h"
@@ -55,6 +60,8 @@ struct RemotePlayerSlot {
     char name[32] = {};
     uint32_t color = 0xFFFFFFFF;
     uint32_t skin = 0;
+    uint8_t team = 255;
+    bool showNameTag = true;
     int32_t score = 0;
     uint32_t ping = 0;
     CPed *ped = nullptr;
@@ -71,6 +78,13 @@ struct RemotePlayerSlot {
     uint16_t surfVehicleId = 0xFFFF;
     float surfOffsets[3] = {};
     uint8_t currentWeapon = 0;
+    uint16_t lastKeys = 0;
+    uint8_t specialAction = 0;
+    uint16_t lastAnimId = 0;
+    uint16_t lastAnimFlags = 0;
+    bool isDucking = false;
+    bool hasAim = false;
+    SampAimSyncData aim{};
     int lastMoveState = PEDMOVE_STILL;
     int32_t radarBlip = -1;
 };
@@ -81,6 +95,8 @@ struct VehicleSlot {
     CVehicle *veh = nullptr;
     int32 vehHandle = -1;
     bool hasSync = false;
+    float spawnPos[3] = {};
+    float spawnRotZ = 0.0f;
     float targetPos[3] = {};
     float targetQuat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // w, x, y, z (SA-MP wire order)
     float moveSpeed[3] = {};
@@ -89,6 +105,7 @@ struct VehicleSlot {
     float brakePedal = 0.0f;
     float lastSyncTime = 0.0f;
     float lastSectorPos[3] = {};
+    bool reportedDestroyed = false;
 };
 
 struct ObjectSlot {
@@ -96,7 +113,39 @@ struct ObjectSlot {
     int modelId = 0;
     CObject *obj = nullptr;
     int32 objHandle = -1;
+    bool attachedToPlayer = false;
+    bool attachedToLocal = false;
+    uint16_t attachPlayerId = 0xFFFF;
+    float attachOffset[3] = {};
+    float attachRot[3] = {};
 };
+
+struct ActorSlot {
+    bool active = false;
+    int skinId = 0;
+    bool invulnerable = true;
+    CPed *ped = nullptr;
+    int32 pedHandle = -1;
+};
+
+struct GangZoneSlot {
+    bool active = false;
+    float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+    uint32_t color = 0;
+    bool flashing = false;
+    uint32_t flashColor = 0;
+};
+
+static CPed *GetValidActorPed(ActorSlot &s) {
+    if (!s.ped || s.pedHandle < 0) return nullptr;
+    CPed *p = CPools::GetPed(s.pedHandle);
+    if (p != s.ped) {
+        s.ped = nullptr;
+        s.pedHandle = -1;
+        return nullptr;
+    }
+    return p;
+}
 
 static CPed *GetValidPed(RemotePlayerSlot &s) {
     if (!s.ped || s.pedHandle < 0) return nullptr;
@@ -197,6 +246,8 @@ static CObject *GetValidPickupObj(PickupSlot &s) {
 RemotePlayerSlot g_players[SampWorldPools::kMaxPlayers];
 VehicleSlot g_vehicles[SampWorldPools::kMaxVehicles];
 ObjectSlot g_objects[SampWorldPools::kMaxObjects];
+ActorSlot g_actors[SampWorldPools::kMaxActors];
+GangZoneSlot g_gangZones[SampWorldPools::kMaxGangZones];
 TextLabel3DSlot g_labels3D[kMaxTextLabels3D];
 PickupSlot g_pickups[kMaxPickups];
 AttachedObjectSlot g_attached[kMaxAttachedObjects];
@@ -273,6 +324,13 @@ void ResetAll() {
         DestroyObject((uint16_t)i);
         g_objects[i] = ObjectSlot{};
     }
+    for (int i = 0; i < kMaxActors; ++i) {
+        DestroyActor((uint16_t)i);
+        g_actors[i] = ActorSlot{};
+    }
+    for (int i = 0; i < kMaxGangZones; ++i) {
+        g_gangZones[i] = GangZoneSlot{};
+    }
     for (int i = 0; i < kMaxTextLabels3D; ++i) {
         g_labels3D[i] = TextLabel3DSlot{};
     }
@@ -326,7 +384,7 @@ void OnServerQuit(uint16_t playerId) {
     g_players[playerId].name[0] = '\0';
 }
 
-void AddRemotePlayer(uint16_t playerId, uint8_t /*team*/, uint32_t skin,
+void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
                      float x, float y, float z, float rotZ, uint32_t color) {
     if (playerId >= kMaxPlayers) return;
     if (!IsFinitePos(x, y, z)) return;
@@ -362,6 +420,8 @@ void AddRemotePlayer(uint16_t playerId, uint8_t /*team*/, uint32_t skin,
     RemotePlayerSlot &slot = g_players[playerId];
     slot.connected = true;
     slot.streamedIn = true;
+    slot.team = team;
+    slot.showNameTag = true;
     slot.skin = skin;
     slot.color = color;
     slot.ped = ped;
@@ -479,6 +539,16 @@ void SetRemotePlayerColor(uint16_t playerId, uint32_t color) {
     g_players[playerId].color = color;
 }
 
+void SetRemotePlayerTeam(uint16_t playerId, uint8_t team) {
+    if (playerId >= kMaxPlayers) return;
+    g_players[playerId].team = team;
+}
+
+void SetRemotePlayerShowNameTag(uint16_t playerId, bool show) {
+    if (playerId >= kMaxPlayers) return;
+    g_players[playerId].showNameTag = show;
+}
+
 void OnRemotePlayerDeath(uint16_t playerId) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
@@ -517,6 +587,56 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
         slot.currentWeapon = sync.currentWeapon;
         EquipPedWeapon(slot.ped, sync.currentWeapon);
     }
+
+    // Apply special actions (handsup, dance, cuffed, carry, drink/smoke, crouch)
+    if (sync.specialAction != slot.specialAction) {
+        uint8_t prevAct = slot.specialAction;
+        slot.specialAction = sync.specialAction;
+        switch (sync.specialAction) {
+            case 5:  ApplyPlayerAnimation(slot.ped, "DANCING", "DAN_LOOP_A", 4.0f, true, false, false, false, 0); break;
+            case 6:  ApplyPlayerAnimation(slot.ped, "DANCING", "DAN_LEFT_A", 4.0f, true, false, false, false, 0); break;
+            case 7:  ApplyPlayerAnimation(slot.ped, "DANCING", "DAN_RIGHT_A", 4.0f, true, false, false, false, 0); break;
+            case 8:  ApplyPlayerAnimation(slot.ped, "DANCING", "DNCE_M_A", 4.0f, true, false, false, false, 0); break;
+            case 10: ApplyPlayerAnimation(slot.ped, "PED", "handsup", 4.1f, false, false, false, true, 0); break;
+            case 11: ApplyPlayerAnimation(slot.ped, "PED", "phone_in", 4.0f, false, false, false, true, 0); break;
+            case 20:
+            case 22:
+            case 23: ApplyPlayerAnimation(slot.ped, "BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0); break;
+            case 21: ApplyPlayerAnimation(slot.ped, "SMOKING", "M_smk_in", 4.0f, true, false, false, false, 0); break;
+            case 24: ApplyPlayerAnimation(slot.ped, "PED", "cower", 4.0f, false, false, false, true, 0); break;
+            case 25: ApplyPlayerAnimation(slot.ped, "CARRY", "crry_prtial", 4.1f, false, false, false, true, 0); break;
+            case 0:
+                if (prevAct >= 5) ClearPlayerAnimations(slot.ped);
+                break;
+            default: break;
+        }
+    }
+
+    // Apply crouch (KEY_CROUCH = 2 or SPECIAL_ACTION_DUCK = 1)
+    bool wantDuck = ((sync.keys & 2) != 0) || (sync.specialAction == 1);
+    if (wantDuck != slot.isDucking) {
+        slot.isDucking = wantDuck;
+        if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
+            CTaskManager *tm = intel->GetTaskManager();
+            if (wantDuck) {
+                tm->SetTaskSecondary(new CTaskSimpleDuck(0, 0, -1), CTaskManager::TASK_SECONDARY_DUCK);
+            } else {
+                tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_DUCK);
+            }
+        }
+    }
+
+    // Apply jump edge trigger (KEY_JUMP = 32)
+    if ((sync.keys & 32) && !(slot.lastKeys & 32) && !wantDuck) {
+        if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
+            if (!intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_JUMP)) {
+                intel->AddTaskPrimary(new CTaskComplexJump(0), false);
+            }
+        }
+    }
+    slot.lastKeys = sync.keys;
+    slot.lastAnimId = sync.animId;
+    slot.lastAnimFlags = sync.animFlags;
 }
 
 void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
@@ -544,6 +664,24 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
         vSlot.brakePedal = (sync.keys & 32) ? 1.0f : 0.0f;
         if (sync.carHealth > 0.0f && sync.carHealth <= 10000.0f) {
             vSlot.veh->m_nHealth = sync.carHealth;
+        }
+        vSlot.veh->m_nVehicleFlags.bSirenOrAlarm = (sync.sirenOn != 0);
+        if (sync.keys & 2) {
+            vSlot.veh->m_cHorn = 1;
+        }
+        if (vSlot.veh->GetVehicleType() == VEHICLE_TYPE_PLANE) {
+            CPlane *plane = (CPlane *)vSlot.veh;
+            plane->m_fLGearAngle = (sync.landingGearState != 0) ? 1.0f : 0.0f;
+        } else if (vSlot.veh->GetVehicleType() == VEHICLE_TYPE_TRAIN) {
+            CTrain *train = (CTrain *)vSlot.veh;
+            train->LinearSpeed = sync.trainSpeed;
+        }
+        if (sync.trailerId != 0xFFFF && sync.trailerId < kMaxVehicles) {
+            if (CVehicle *tr = GetValidVehicle(g_vehicles[sync.trailerId])) {
+                if (vSlot.veh->m_pVehicleBeingTowed != tr) {
+                    tr->SetTowLink(vSlot.veh, true);
+                }
+            }
         }
     }
 
@@ -595,6 +733,22 @@ void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sy
     }
 }
 
+void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
+    if (playerId >= kMaxPlayers) return;
+    RemotePlayerSlot &slot = g_players[playerId];
+    slot.hasAim = true;
+    slot.aim = aim;
+    // If aiming or firing, orient remote ped smoothly toward aim direction
+    if (slot.streamedIn && slot.ped && slot.inVehicleId == 0xFFFF &&
+        ((slot.lastKeys & 128) || (slot.lastKeys & 4))) {
+        float ax = aim.vecAimf1[0];
+        float ay = aim.vecAimf1[1];
+        if (ax * ax + ay * ay > 0.001f) {
+            slot.targetHeading = atan2f(-ax, ay);
+        }
+    }
+}
+
 static char g_markerScriptName[8] = "SAMP";
 
 void SetPlayerMarker(uint16_t playerId, bool active, float x, float y, float z) {
@@ -640,7 +794,10 @@ uint16_t FindPlayerId(CPed *ped) {
 // ---------------------------------------------------------------------------
 
 void AddVehicle(uint16_t vehicleId, int modelId, float x, float y, float z, float rotZ,
-                int color1, int color2, float health, uint8_t /*interior*/) {
+                int color1, int color2, float health, uint8_t interior,
+                uint32_t doorDamage, uint32_t panelDamage,
+                uint8_t lightDamage, uint8_t tireDamage,
+                uint8_t addSiren, const uint8_t *modSlots, uint8_t paintJob) {
     if (vehicleId >= kMaxVehicles) return;
     if (modelId < 400 || modelId > 611) return;
     if (!IsFinitePos(x, y, z)) return;
@@ -659,9 +816,11 @@ void AddVehicle(uint16_t vehicleId, int modelId, float x, float y, float z, floa
     }
 
     veh->SetHeading(rotZ * kDegToRad);
+    veh->SetAreaCode(interior);
     if (color1 >= 0 && color1 <= 255) veh->m_colour1 = (uint8_t)color1;
     if (color2 >= 0 && color2 <= 255) veh->m_colour2 = (uint8_t)color2;
     if (health > 0.0f && health <= 10000.0f) veh->m_nHealth = health;
+    if (addSiren) veh->m_nVehicleFlags.bSirenOrAlarm = 1;
 
     VehicleSlot &slot = g_vehicles[vehicleId];
     slot.active = true;
@@ -669,10 +828,30 @@ void AddVehicle(uint16_t vehicleId, int modelId, float x, float y, float z, floa
     slot.veh = veh;
     slot.vehHandle = CPools::GetVehicleRef(veh);
     slot.hasSync = false;
+    slot.reportedDestroyed = false;
+    slot.spawnPos[0] = x; slot.spawnPos[1] = y; slot.spawnPos[2] = z;
+    slot.spawnRotZ = rotZ;
     slot.targetPos[0] = x;
     slot.targetPos[1] = y;
     slot.targetPos[2] = z;
     g_vehicleCount++;
+
+    if (doorDamage || panelDamage || lightDamage || tireDamage) {
+        ApplyVehicleDamage(vehicleId, panelDamage, doorDamage, lightDamage, tireDamage);
+    }
+    if (paintJob > 0 && paintJob <= 3) {
+        veh->SetRemap((int32)(paintJob - 1));
+    }
+    if (modSlots) {
+        for (int s = 0; s < 14; ++s) {
+            if (modSlots[s] != 0) {
+                int compId = (int)modSlots[s] + 999;
+                if (compId >= 1000 && compId <= 1193 && EnsureModelLoaded(compId)) {
+                    veh->AddVehicleUpgrade(compId);
+                }
+            }
+        }
+    }
 
     POOL_LOGI("Streamed IN vehicle %u model=%d at (%.1f, %.1f, %.1f) [total=%d]",
               vehicleId, modelId, x, y, z, g_vehicleCount);
@@ -720,15 +899,155 @@ void SetVehicleHealth(uint16_t vehicleId, float health) {
     g_vehicles[vehicleId].veh->m_nHealth = health;
 }
 
+void SetVehicleInterior(uint16_t vehicleId, uint8_t interior) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    g_vehicles[vehicleId].veh->SetAreaCode(interior);
+}
+
+void SetVehicleColor(uint16_t vehicleId, int color1, int color2) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    CVehicle *v = g_vehicles[vehicleId].veh;
+    if (color1 >= 0 && color1 <= 255) v->m_colour1 = (uint8_t)color1;
+    if (color2 >= 0 && color2 <= 255) v->m_colour2 = (uint8_t)color2;
+}
+
+void SetVehiclePaintJob(uint16_t vehicleId, uint8_t paintJob) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    g_vehicles[vehicleId].veh->SetRemap((int32)paintJob);
+}
+
+void AddVehicleComponent(uint16_t vehicleId, int componentId) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    if (componentId < 1000 || componentId > 1193) return;
+    if (EnsureModelLoaded(componentId)) {
+        g_vehicles[vehicleId].veh->AddVehicleUpgrade(componentId);
+    }
+}
+
+void RemoveVehicleComponent(uint16_t vehicleId, int componentId) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    g_vehicles[vehicleId].veh->RemoveVehicleUpgrade(componentId);
+}
+
+static bool IsAutomobileType(CVehicle *v) {
+    int t = v->GetVehicleType();
+    return t == VEHICLE_TYPE_CAR || t == VEHICLE_TYPE_MONSTERTRUCK || t == VEHICLE_TYPE_QUADBIKE ||
+           t == VEHICLE_TYPE_HELI || t == VEHICLE_TYPE_PLANE || t == VEHICLE_TYPE_TRAILER;
+}
+
+void ApplyVehicleDamage(uint16_t vehicleId, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    CVehicle *v = g_vehicles[vehicleId].veh;
+    if (!IsAutomobileType(v)) return;
+    CAutomobile *car = (CAutomobile *)v;
+    car->Damage.m_Panels = panels;
+    car->Damage.m_Lights = lights;
+    car->Damage.SetDoorStatus(BONNET, doors & 0xFF);
+    car->Damage.SetDoorStatus(BOOT, (doors >> 8) & 0xFF);
+    car->Damage.SetDoorStatus(FRONT_LEFT_DOOR, (doors >> 16) & 0xFF);
+    car->Damage.SetDoorStatus(FRONT_RIGHT_DOOR, (doors >> 24) & 0xFF);
+    SetVehicleTireStatus(vehicleId, tires);
+}
+
+void SetVehicleTireStatus(uint16_t vehicleId, uint8_t tires) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    CVehicle *v = g_vehicles[vehicleId].veh;
+    if (!IsAutomobileType(v)) return;
+    CAutomobile *car = (CAutomobile *)v;
+    car->Damage.SetWheelStatus(REAR_RIGHT_WHEEL, (tires & 1) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+    car->Damage.SetWheelStatus(FRONT_RIGHT_WHEEL, (tires & 2) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+    car->Damage.SetWheelStatus(REAR_LEFT_WHEEL, (tires & 4) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+    car->Damage.SetWheelStatus(FRONT_LEFT_WHEEL, (tires & 8) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+}
+
+void GetVehicleDamage(CVehicle *veh, uint32_t &panels, uint32_t &doors, uint8_t &lights, uint8_t &tires) {
+    panels = 0; doors = 0; lights = 0; tires = 0;
+    if (!veh || !IsAutomobileType(veh)) return;
+    CAutomobile *car = (CAutomobile *)veh;
+    panels = car->Damage.m_Panels;
+    lights = (uint8_t)(car->Damage.m_Lights & 0xFF);
+    doors = (car->Damage.GetDoorStatus(BONNET) & 0xFF) |
+            ((car->Damage.GetDoorStatus(BOOT) & 0xFF) << 8) |
+            ((car->Damage.GetDoorStatus(FRONT_LEFT_DOOR) & 0xFF) << 16) |
+            ((car->Damage.GetDoorStatus(FRONT_RIGHT_DOOR) & 0xFF) << 24);
+    if (car->Damage.GetWheelStatus(REAR_RIGHT_WHEEL)) tires |= 1;
+    if (car->Damage.GetWheelStatus(FRONT_RIGHT_WHEEL)) tires |= 2;
+    if (car->Damage.GetWheelStatus(REAR_LEFT_WHEEL)) tires |= 4;
+    if (car->Damage.GetWheelStatus(FRONT_LEFT_WHEEL)) tires |= 8;
+}
+
+void AttachTrailerToVehicle(uint16_t trailerId, uint16_t vehicleId) {
+    if (trailerId >= kMaxVehicles || vehicleId >= kMaxVehicles) return;
+    CVehicle *tr = GetValidVehicle(g_vehicles[trailerId]);
+    CVehicle *cab = GetValidVehicle(g_vehicles[vehicleId]);
+    if (tr && cab) {
+        tr->SetTowLink(cab, true);
+    }
+}
+
+void DetachTrailerFromVehicle(uint16_t vehicleId) {
+    if (vehicleId >= kMaxVehicles) return;
+    CVehicle *cab = GetValidVehicle(g_vehicles[vehicleId]);
+    if (cab && cab->m_pVehicleBeingTowed) {
+        cab->m_pVehicleBeingTowed->BreakTowLink();
+    }
+}
+
+void RespawnVehicle(uint16_t vehicleId) {
+    if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
+    VehicleSlot &slot = g_vehicles[vehicleId];
+    slot.veh->Teleport(CVector(slot.spawnPos[0], slot.spawnPos[1], slot.spawnPos[2]), false);
+    slot.veh->SetHeading(slot.spawnRotZ * kDegToRad);
+    slot.veh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+    slot.veh->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+    slot.veh->m_nHealth = 1000.0f;
+    slot.reportedDestroyed = false;
+    if (IsAutomobileType(slot.veh)) {
+        ((CAutomobile *)slot.veh)->Damage.ResetDamageStatus();
+    }
+}
+
 void ApplyUnoccupiedSync(const SampUnoccupiedSyncData &sync) {
-    if (sync.vehicleId >= kMaxVehicles || !g_vehicles[sync.vehicleId].veh) return;
+    if (sync.vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[sync.vehicleId])) return;
     if (!IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
     VehicleSlot &slot = g_vehicles[sync.vehicleId];
-    slot.veh->Teleport(CVector(sync.pos[0], sync.pos[1], sync.pos[2]), false);
+    CMatrix &m = slot.veh->GetMatrix();
+    // roll = right, direction = up, at = cross(right, up)
+    CVector r(sync.roll[0], sync.roll[1], sync.roll[2]);
+    CVector u(sync.direction[0], sync.direction[1], sync.direction[2]);
+    if (r.MagnitudeSqr() > 0.1f && u.MagnitudeSqr() > 0.1f) {
+        CVector a(r.y * u.z - r.z * u.y, r.z * u.x - r.x * u.z, r.x * u.y - r.y * u.x);
+        m.xx = r.x; m.yx = r.y; m.zx = r.z;
+        m.xy = u.x; m.yy = u.y; m.zy = u.z;
+        m.xz = a.x; m.yz = a.y; m.zz = a.z;
+    }
+    slot.veh->SetPosition(CVector(sync.pos[0], sync.pos[1], sync.pos[2]));
     slot.veh->m_vecMoveSpeed = CVector(sync.moveSpeed[0], sync.moveSpeed[1], sync.moveSpeed[2]);
+    slot.veh->m_vecTurnSpeed = CVector(sync.turnSpeed[0], sync.turnSpeed[1], sync.turnSpeed[2]);
     if (sync.health > 0.0f && sync.health <= 10000.0f) {
         slot.veh->m_nHealth = sync.health;
     }
+    slot.veh->UpdateRwMatrix();
+    slot.veh->UpdateRwFrame();
+}
+
+void ApplyTrailerSync(const SampTrailerSyncData &sync) {
+    if (sync.trailerId >= kMaxVehicles || !GetValidVehicle(g_vehicles[sync.trailerId])) return;
+    if (!IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
+    VehicleSlot &slot = g_vehicles[sync.trailerId];
+    slot.hasSync = true;
+    slot.lastSyncTime = g_worldAnimTime;
+    slot.targetPos[0] = sync.pos[0];
+    slot.targetPos[1] = sync.pos[1];
+    slot.targetPos[2] = sync.pos[2];
+    slot.targetQuat[0] = sync.quat[0];
+    slot.targetQuat[1] = sync.quat[1];
+    slot.targetQuat[2] = sync.quat[2];
+    slot.targetQuat[3] = sync.quat[3];
+    slot.moveSpeed[0] = sync.moveSpeed[0];
+    slot.moveSpeed[1] = sync.moveSpeed[1];
+    slot.moveSpeed[2] = sync.moveSpeed[2];
+    slot.veh->m_vecTurnSpeed = CVector(sync.turnSpeed[0], sync.turnSpeed[1], sync.turnSpeed[2]);
 }
 
 CVehicle *GetVehicle(uint16_t vehicleId) {
@@ -810,8 +1129,166 @@ void SetObjectRot(uint16_t objectId, float rxDeg, float ryDeg, float rzDeg) {
     g_objects[objectId].obj->SetOrientation(rxDeg * kDegToRad, ryDeg * kDegToRad, rzDeg * kDegToRad);
 }
 
+void AttachObjectToPlayer(uint16_t objectId, uint16_t playerId, bool isLocal,
+                          float ox, float oy, float oz, float rx, float ry, float rz) {
+    if (objectId >= kMaxObjects || !g_objects[objectId].active) return;
+    ObjectSlot &slot = g_objects[objectId];
+    slot.attachedToPlayer = (playerId != 0xFFFF);
+    slot.attachedToLocal = isLocal;
+    slot.attachPlayerId = playerId;
+    slot.attachOffset[0] = ox; slot.attachOffset[1] = oy; slot.attachOffset[2] = oz;
+    slot.attachRot[0] = rx; slot.attachRot[1] = ry; slot.attachRot[2] = rz;
+    if (CObject *o = GetValidObject(slot)) {
+        o->SetUsesCollision(!slot.attachedToPlayer);
+    }
+}
+
+CObject *GetObject(uint16_t objectId) {
+    if (objectId >= kMaxObjects) return nullptr;
+    return GetValidObject(g_objects[objectId]);
+}
+
+uint16_t FindObjectId(CObject *obj) {
+    if (!obj) return 0xFFFF;
+    for (int i = 0; i < kMaxObjects; ++i) {
+        if (g_objects[i].active && g_objects[i].obj == obj) {
+            return (uint16_t)i;
+        }
+    }
+    return 0xFFFF;
+}
+
 int GetObjectCount() {
     return g_objectCount;
+}
+
+// ---------------------------------------------------------------------------
+// Actor Pool
+// ---------------------------------------------------------------------------
+
+void CreateActor(uint16_t actorId, int skinId, float x, float y, float z, float rotZ, float health, bool invulnerable) {
+    if (actorId >= kMaxActors || !IsFinitePos(x, y, z)) return;
+    DestroyActor(actorId);
+    if (skinId < 0 || skinId > 311 || skinId == 74) skinId = 0;
+    if (!EnsureModelLoaded(skinId)) {
+        skinId = 0;
+        if (!EnsureModelLoaded(0)) return;
+    }
+    CPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (uint32)skinId);
+    if (!ped) return;
+    ped->SetCharCreatedBy(2);
+    ped->Teleport(CVector(x, y, z), false);
+    float rad = rotZ * kDegToRad;
+    ped->SetHeading(rad);
+    ped->m_fCurrentHeading = rad;
+    ped->m_fDesiredHeading = rad;
+    ped->m_nHealth = (health > 0.0f) ? health : 100.0f;
+    if (invulnerable) {
+        ped->m_nPhysicalFlags.bNotDamagedByBullets = 1;
+        ped->m_nPhysicalFlags.bNotDamagedByFlames = 1;
+        ped->m_nPhysicalFlags.bNotDamagedByCollisions = 1;
+        ped->m_nPhysicalFlags.bNotDamagedByMelee = 1;
+        ped->m_nPhysicalFlags.bIgnoresExplosions = 1;
+    }
+    CWorld::Add(ped);
+
+    ActorSlot &s = g_actors[actorId];
+    s.active = true;
+    s.skinId = skinId;
+    s.invulnerable = invulnerable;
+    s.ped = ped;
+    s.pedHandle = CPools::GetPedRef(ped);
+    POOL_LOGI("Streamed IN actor %u skin=%d at (%.1f, %.1f, %.1f)", actorId, skinId, x, y, z);
+}
+
+void DestroyActor(uint16_t actorId) {
+    if (actorId >= kMaxActors) return;
+    ActorSlot &s = g_actors[actorId];
+    if (CPed *p = GetValidActorPed(s)) {
+        CWorld::Remove(p);
+        delete p;
+    }
+    s.ped = nullptr;
+    s.pedHandle = -1;
+    s.active = false;
+}
+
+void SetActorPos(uint16_t actorId, float x, float y, float z) {
+    if (actorId >= kMaxActors || !IsFinitePos(x, y, z)) return;
+    if (CPed *p = GetValidActorPed(g_actors[actorId])) {
+        p->Teleport(CVector(x, y, z), false);
+    }
+}
+
+void SetActorFacingAngle(uint16_t actorId, float rotZ) {
+    if (actorId >= kMaxActors) return;
+    if (CPed *p = GetValidActorPed(g_actors[actorId])) {
+        float rad = rotZ * kDegToRad;
+        p->SetHeading(rad);
+        p->m_fCurrentHeading = rad;
+        p->m_fDesiredHeading = rad;
+    }
+}
+
+void SetActorHealth(uint16_t actorId, float health) {
+    if (actorId >= kMaxActors) return;
+    if (CPed *p = GetValidActorPed(g_actors[actorId])) {
+        p->m_nHealth = health;
+    }
+}
+
+void ApplyActorAnimation(uint16_t actorId, const char *lib, const char *name,
+                         float fDelta, bool loop, bool lockX, bool lockY, bool freeze, uint32_t timeMs) {
+    if (actorId >= kMaxActors) return;
+    if (CPed *p = GetValidActorPed(g_actors[actorId])) {
+        ApplyPlayerAnimation(p, lib, name, fDelta, loop, lockX, lockY, freeze, timeMs);
+    }
+}
+
+void ClearActorAnimations(uint16_t actorId) {
+    if (actorId >= kMaxActors) return;
+    if (CPed *p = GetValidActorPed(g_actors[actorId])) {
+        ClearPlayerAnimations(p);
+    }
+}
+
+uint16_t FindActorId(CPed *ped) {
+    if (!ped) return 0xFFFF;
+    for (int i = 0; i < kMaxActors; ++i) {
+        if (g_actors[i].active && g_actors[i].ped == ped) return (uint16_t)i;
+    }
+    return 0xFFFF;
+}
+
+// ---------------------------------------------------------------------------
+// GangZone Pool
+// ---------------------------------------------------------------------------
+
+void AddGangZone(uint16_t zoneId, float minX, float minY, float maxX, float maxY, uint32_t color) {
+    if (zoneId >= kMaxGangZones) return;
+    GangZoneSlot &z = g_gangZones[zoneId];
+    z.active = true;
+    z.minX = minX; z.minY = minY; z.maxX = maxX; z.maxY = maxY;
+    z.color = color;
+    z.flashing = false;
+    z.flashColor = 0;
+}
+
+void RemoveGangZone(uint16_t zoneId) {
+    if (zoneId >= kMaxGangZones) return;
+    g_gangZones[zoneId].active = false;
+    g_gangZones[zoneId].flashing = false;
+}
+
+void FlashGangZone(uint16_t zoneId, uint32_t flashColor) {
+    if (zoneId >= kMaxGangZones || !g_gangZones[zoneId].active) return;
+    g_gangZones[zoneId].flashing = true;
+    g_gangZones[zoneId].flashColor = flashColor;
+}
+
+void StopFlashGangZone(uint16_t zoneId) {
+    if (zoneId >= kMaxGangZones) return;
+    g_gangZones[zoneId].flashing = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -929,7 +1406,7 @@ void UpdateAll(float dt) {
             continue;
         }
 
-        // Vehicle surfing: track relative offset on top of moving vehicle
+        // Vehicle or object surfing: track relative offset on top of moving vehicle/object
         if (slot.surfVehicleId != 0xFFFF && slot.surfVehicleId < kMaxVehicles) {
             if (CVehicle *surfVeh = GetValidVehicle(g_vehicles[slot.surfVehicleId])) {
                 const CMatrix &m = surfVeh->GetMatrix();
@@ -938,6 +1415,16 @@ void UpdateAll(float dt) {
                 slot.targetPos[0] = vp.x + m.xx * o[0] + m.xy * o[1] + m.xz * o[2];
                 slot.targetPos[1] = vp.y + m.yx * o[0] + m.yy * o[1] + m.yz * o[2];
                 slot.targetPos[2] = vp.z + m.zx * o[0] + m.zy * o[1] + m.zz * o[2];
+            }
+        } else if (slot.surfVehicleId >= kMaxVehicles && slot.surfVehicleId < kMaxVehicles + kMaxObjects) {
+            uint16_t oid = (uint16_t)(slot.surfVehicleId - kMaxVehicles);
+            if (CObject *surfObj = GetValidObject(g_objects[oid])) {
+                const CMatrix &m = surfObj->GetMatrix();
+                const CVector &op = surfObj->GetPosition();
+                const float *o = slot.surfOffsets;
+                slot.targetPos[0] = op.x + m.xx * o[0] + m.xy * o[1] + m.xz * o[2];
+                slot.targetPos[1] = op.y + m.yx * o[0] + m.yy * o[1] + m.yz * o[2];
+                slot.targetPos[2] = op.z + m.zx * o[0] + m.zy * o[1] + m.zz * o[2];
             }
         } else {
             // Advance target slightly by synced velocity (dead-reckoning between 30Hz ticks)
@@ -1038,6 +1525,26 @@ void UpdateAll(float dt) {
         }
     }
 
+    // Update objects attached to players (RPC_ScrAttachObjectToPlayer)
+    for (int i = 0; i < kMaxObjects; ++i) {
+        ObjectSlot &o = g_objects[i];
+        if (!o.active || !o.attachedToPlayer) continue;
+        CObject *obj = GetValidObject(o);
+        if (!obj) continue;
+        CPed *targetPed = o.attachedToLocal ? (CPed *)localPed : GetRemotePlayerPed(o.attachPlayerId);
+        if (!targetPed) continue;
+        const CMatrix &pm = targetPed->GetMatrix();
+        const CVector &pp = targetPed->GetPosition();
+        CVector wp(pp.x + pm.xx * o.attachOffset[0] + pm.xy * o.attachOffset[1] + pm.xz * o.attachOffset[2],
+                   pp.y + pm.yx * o.attachOffset[0] + pm.yy * o.attachOffset[1] + pm.yz * o.attachOffset[2],
+                   pp.z + pm.zx * o.attachOffset[0] + pm.zy * o.attachOffset[1] + pm.zz * o.attachOffset[2]);
+        obj->SetPosition(wp);
+        obj->SetOrientation(o.attachRot[0] * kDegToRad, o.attachRot[1] * kDegToRad,
+                            targetPed->m_fCurrentHeading + o.attachRot[2] * kDegToRad);
+        obj->UpdateRwMatrix();
+        obj->UpdateRwFrame();
+    }
+
     // Update attached objects on local + remote peds
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         AttachedObjectSlot &a = g_attached[i];
@@ -1098,7 +1605,7 @@ int GatherNametags(SampNametagEntry *out, int maxCount, float maxDist) {
 
     for (int i = 0; i < kMaxPlayers && count < maxCount; ++i) {
         const RemotePlayerSlot &slot = g_players[i];
-        if (!slot.streamedIn || !slot.ped) continue;
+        if (!slot.streamedIn || !slot.ped || !slot.showNameTag) continue;
 
         CVector pos = slot.ped->GetPosition();
         float dx = pos.x - camPos.x;

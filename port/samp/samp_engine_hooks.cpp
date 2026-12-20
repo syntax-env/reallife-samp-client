@@ -114,6 +114,7 @@ bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y) {
 }
 
 static bool g_sampUseCJWalk = false;
+static float g_sampGravity = 0.008f;
 
 bool SampHook_UseCJWalk() {
     return g_sampUseCJWalk;
@@ -121,4 +122,12 @@ bool SampHook_UseCJWalk() {
 
 void SampHook_SetUseCJWalk(bool useCJWalk) {
     g_sampUseCJWalk = useCJWalk;
+}
+
+float SampHook_GetGravity() {
+    return g_sampGravity;
+}
+
+void SampHook_SetGravity(float gravity) {
+    g_sampGravity = gravity;
 }

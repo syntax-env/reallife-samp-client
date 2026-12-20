@@ -22,6 +22,7 @@
 #include "Code/Buildings/Building.h"
 #include "Code/Core/Dummy.h"
 #include "Code/Core/Pools.h"
+#include "Code/Core/Stats.h"
 #include "Code/Core/Timer.h"
 #include "Code/Core/Wanted.h"
 #include "Code/Core/World.h"
@@ -79,9 +80,9 @@ void RPC_OnSetWeaponAmmo(RPCParameters *params) {
     }
 }
 
-// ---------------- Special action ----------------
+// ---------------- Special action / fighting / skill / team / nametag ----------------
 
-bool g_handsUp = false;
+uint8_t g_localSpecialAction = 0;
 
 void RPC_OnSetSpecialAction(RPCParameters *params) {
     if (!params || !params->input) return;
@@ -90,13 +91,74 @@ void RPC_OnSetSpecialAction(RPCParameters *params) {
     bs.Read(action);
     CPlayerPed *ped = LocalPed();
     if (!ped) return;
-    if (action == 10) {  // SPECIAL_ACTION_HANDSUP
-        SampWorldPools::ApplyPlayerAnimation(ped, "PED", "handsup", 4.1f, false, false, false, true, 0);
-        g_handsUp = true;
-    } else if (action == 0 && g_handsUp) {
-        SampWorldPools::ClearPlayerAnimations(ped);
-        g_handsUp = false;
+    uint8_t prev = g_localSpecialAction;
+    g_localSpecialAction = action;
+    switch (action) {
+        case 5:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DAN_LOOP_A", 4.0f, true, false, false, false, 0); break;
+        case 6:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DAN_LEFT_A", 4.0f, true, false, false, false, 0); break;
+        case 7:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DAN_RIGHT_A", 4.0f, true, false, false, false, 0); break;
+        case 8:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DNCE_M_A", 4.0f, true, false, false, false, 0); break;
+        case 10: SampWorldPools::ApplyPlayerAnimation(ped, "PED", "handsup", 4.1f, false, false, false, true, 0); break;
+        case 11: SampWorldPools::ApplyPlayerAnimation(ped, "PED", "phone_in", 4.0f, false, false, false, true, 0); break;
+        case 13: SampWorldPools::ApplyPlayerAnimation(ped, "PED", "phone_out", 4.0f, false, false, false, false, 800); g_localSpecialAction = 0; break;
+        case 20:
+        case 22:
+        case 23: SampWorldPools::ApplyPlayerAnimation(ped, "BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0); break;
+        case 21: SampWorldPools::ApplyPlayerAnimation(ped, "SMOKING", "M_smk_in", 4.0f, true, false, false, false, 0); break;
+        case 24: SampWorldPools::ApplyPlayerAnimation(ped, "PED", "cower", 4.0f, false, false, false, true, 0); break;
+        case 25: SampWorldPools::ApplyPlayerAnimation(ped, "CARRY", "crry_prtial", 4.1f, false, false, false, true, 0); break;
+        case 0:
+            if (prev != 0) SampWorldPools::ClearPlayerAnimations(ped);
+            break;
+        default: break;
     }
+}
+
+void RPC_OnSetFightingStyle(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t playerId = 0xFFFF;
+    uint8_t style = 4;
+    bs.Read(playerId);
+    bs.Read(style);
+    CPed *ped = SampWorldPools::GetRemotePlayerPed(playerId);
+    if (!ped) ped = (CPed *)LocalPed();
+    if (ped) ped->m_nExtraMeleeCombo = style;
+}
+
+void RPC_OnSetPlayerSkillLevel(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t playerId = 0xFFFF;
+    uint32_t skillId = 0;
+    uint16_t level = 0;
+    bs.Read(playerId);
+    bs.Read(skillId);
+    bs.Read(level);
+    // Apply to local player stats (SA-MP skillId 0..10 maps directly to WEAPONTYPE_PISTOL_SKILL..SNIPERRIFLE_SKILL)
+    if (!SampWorldPools::GetRemotePlayerPed(playerId) && skillId <= 10) {
+        CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + skillId), (float)level);
+    }
+}
+
+void RPC_OnSetPlayerTeam(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t playerId = 0xFFFF;
+    uint8_t team = 255;
+    bs.Read(playerId);
+    bs.Read(team);
+    SampWorldPools::SetRemotePlayerTeam(playerId, team);
+}
+
+void RPC_OnShowNameTag(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t playerId = 0xFFFF;
+    uint8_t show = 1;
+    bs.Read(playerId);
+    bs.Read(show);
+    SampWorldPools::SetRemotePlayerShowNameTag(playerId, show != 0);
 }
 
 // ---------------- Player name ----------------
@@ -374,6 +436,121 @@ void RPC_OnRemoteExitVehicle(RPCParameters *params) {
     }
 }
 
+void RPC_OnVehicleParamsOld(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    uint8_t objective = 0, doorsLocked = 0;
+    bs.Read(vehId);
+    bs.Read(objective);
+    bs.Read(doorsLocked);
+    if (CVehicle *veh = SampWorldPools::GetVehicle(vehId)) {
+        veh->SetCarDoorLocks(doorsLocked ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
+    }
+}
+
+void RPC_OnDamageVehicle(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    uint32_t panels = 0, doors = 0;
+    uint8_t lights = 0, tires = 0;
+    bs.Read(vehId);
+    bs.Read(panels);
+    bs.Read(doors);
+    bs.Read(lights);
+    bs.Read(tires);
+    SampWorldPools::ApplyVehicleDamage(vehId, panels, doors, lights, tires);
+}
+
+void RPC_OnSetVehicleTireStatus(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    uint8_t tires = 0;
+    bs.Read(vehId);
+    bs.Read(tires);
+    SampWorldPools::SetVehicleTireStatus(vehId, tires);
+}
+
+void RPC_OnAttachTrailer(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t trailerId = 0, vehId = 0;
+    bs.Read(trailerId);
+    bs.Read(vehId);
+    SampWorldPools::AttachTrailerToVehicle(trailerId, vehId);
+}
+
+void RPC_OnDetachTrailer(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    bs.Read(vehId);
+    SampWorldPools::DetachTrailerFromVehicle(vehId);
+}
+
+void RPC_OnLinkVehicle(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    uint8_t interior = 0;
+    bs.Read(vehId);
+    bs.Read(interior);
+    SampWorldPools::SetVehicleInterior(vehId, interior);
+}
+
+void RPC_OnScmEvent(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t playerId = 0;
+    int32_t eventId = 0;
+    uint32_t p1 = 0, p2 = 0, p3 = 0;
+    bs.Read(playerId);
+    bs.Read(eventId);
+    bs.Read(p1);
+    bs.Read(p2);
+    bs.Read(p3);
+    if (eventId == 1) { // EVENT_TYPE_PAINTJOB
+        SampWorldPools::SetVehiclePaintJob((uint16_t)p1, (uint8_t)p2);
+    } else if (eventId == 2) { // EVENT_TYPE_CARCOMPONENT
+        SampWorldPools::AddVehicleComponent((uint16_t)p1, (int)p2);
+    } else if (eventId == 3) { // EVENT_TYPE_CARCOLOR
+        SampWorldPools::SetVehicleColor((uint16_t)p1, (int)p2, (int)p3);
+    }
+}
+
+void RPC_OnRemoveComponent(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0, compId = 0;
+    bs.Read(vehId);
+    bs.Read(compId);
+    SampWorldPools::RemoveVehicleComponent(vehId, (int)compId);
+}
+
+void RPC_OnRespawnVehicle(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    bs.Read(vehId);
+    SampWorldPools::RespawnVehicle(vehId);
+}
+
+void RPC_OnNumberPlate(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t vehId = 0;
+    uint8_t len = 0;
+    char plate[36] = {};
+    bs.Read(vehId);
+    bs.Read(len);
+    if (len > 32) len = 32;
+    if (len > 0) bs.Read(plate, len);
+    plate[len] = '\0';
+    RW_LOGI("RPC_ScrNumberPlate: vehId=%u plate='%s'", vehId, plate);
+}
+
 // ---------------- Chat bubbles ----------------
 
 uint32_t g_bubbleExpire[SampWorldPools::kMaxPlayers];
@@ -477,6 +654,177 @@ void RPC_OnSetPlayerAttachedObject(RPCParameters *params) {
     SampWorldPools::SetPedAttachedObject(ped, slot, true, (int)modelId, (int)boneId, offset, rot, scale);
 }
 
+// ---------------- Actors / GangZones / Object Attach & Material / AudioStream ----------------
+
+void RPC_OnShowActor(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    int32_t skin = 0;
+    float x = 0, y = 0, z = 0, rotZ = 0, health = 100.0f;
+    uint8_t invuln = 1;
+    bool is03DL = (bs.GetNumberOfUnreadBits() >= 31 * 8);
+    bs.Read(actorId);
+    bs.Read(skin);
+    if (is03DL) {
+        uint32_t customSkin = 0;
+        bs.Read(customSkin);
+    }
+    bs.Read(x); bs.Read(y); bs.Read(z);
+    bs.Read(rotZ);
+    bs.Read(health);
+    bs.Read(invuln);
+    SampWorldPools::CreateActor(actorId, skin, x, y, z, rotZ, health, invuln != 0);
+}
+
+void RPC_OnHideActor(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    bs.Read(actorId);
+    SampWorldPools::DestroyActor(actorId);
+}
+
+void RPC_OnSetActorPos(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    float x = 0, y = 0, z = 0;
+    bs.Read(actorId); bs.Read(x); bs.Read(y); bs.Read(z);
+    SampWorldPools::SetActorPos(actorId, x, y, z);
+}
+
+void RPC_OnSetActorFacingAngle(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    float rotZ = 0;
+    bs.Read(actorId); bs.Read(rotZ);
+    SampWorldPools::SetActorFacingAngle(actorId, rotZ);
+}
+
+void RPC_OnSetActorHealth(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    float hp = 100.0f;
+    bs.Read(actorId); bs.Read(hp);
+    SampWorldPools::SetActorHealth(actorId, hp);
+}
+
+void RPC_OnApplyActorAnimation(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    uint8_t libLen = 0, nameLen = 0;
+    char lib[64] = {}, name[64] = {};
+    float fDelta = 4.0f;
+    bool loop = false, lockX = false, lockY = false, freeze = false;
+    uint32_t timeMs = 0;
+    bs.Read(actorId);
+    bs.Read(libLen);
+    if (libLen > 0) {
+        uint8_t r = libLen < sizeof(lib) - 1 ? libLen : (uint8_t)(sizeof(lib) - 1);
+        bs.Read(lib, r);
+        if (libLen > r) bs.IgnoreBits((int)(libLen - r) * 8);
+        lib[r] = '\0';
+    }
+    bs.Read(nameLen);
+    if (nameLen > 0) {
+        uint8_t r = nameLen < sizeof(name) - 1 ? nameLen : (uint8_t)(sizeof(name) - 1);
+        bs.Read(name, r);
+        if (nameLen > r) bs.IgnoreBits((int)(nameLen - r) * 8);
+        name[r] = '\0';
+    }
+    bs.Read(fDelta); bs.Read(loop); bs.Read(lockX); bs.Read(lockY); bs.Read(freeze); bs.Read(timeMs);
+    SampWorldPools::ApplyActorAnimation(actorId, lib, name, fDelta, loop, lockX, lockY, freeze, timeMs);
+}
+
+void RPC_OnClearActorAnimations(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t actorId = 0;
+    bs.Read(actorId);
+    SampWorldPools::ClearActorAnimations(actorId);
+}
+
+void RPC_OnAddGangZone(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t zoneId = 0;
+    float minX = 0, minY = 0, maxX = 0, maxY = 0;
+    uint32_t color = 0;
+    bs.Read(zoneId); bs.Read(minX); bs.Read(minY); bs.Read(maxX); bs.Read(maxY); bs.Read(color);
+    SampWorldPools::AddGangZone(zoneId, minX, minY, maxX, maxY, color);
+}
+
+void RPC_OnRemoveGangZone(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t zoneId = 0;
+    bs.Read(zoneId);
+    SampWorldPools::RemoveGangZone(zoneId);
+}
+
+void RPC_OnFlashGangZone(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t zoneId = 0;
+    uint32_t color = 0;
+    bs.Read(zoneId); bs.Read(color);
+    SampWorldPools::FlashGangZone(zoneId, color);
+}
+
+void RPC_OnStopFlashGangZone(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t zoneId = 0;
+    bs.Read(zoneId);
+    SampWorldPools::StopFlashGangZone(zoneId);
+}
+
+void RPC_OnAttachObjectToPlayer(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t objectId = 0, playerId = 0xFFFF;
+    float ox = 0, oy = 0, oz = 0, rx = 0, ry = 0, rz = 0;
+    bs.Read(objectId); bs.Read(playerId);
+    bs.Read(ox); bs.Read(oy); bs.Read(oz);
+    bs.Read(rx); bs.Read(ry); bs.Read(rz);
+    bool isLocal = (playerId != 0xFFFF && SampWorldPools::GetRemotePlayerPed(playerId) == nullptr);
+    SampWorldPools::AttachObjectToPlayer(objectId, playerId, isLocal, ox, oy, oz, rx, ry, rz);
+}
+
+void RPC_OnSetObjectMaterial(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t objectId = 0;
+    uint8_t matType = 0, matIndex = 0;
+    bs.Read(objectId);
+    bs.Read(matType);
+    bs.Read(matIndex);
+    RW_LOGI("RPC_ScrSetObjectMaterial: obj=%u type=%u idx=%u", objectId, matType, matIndex);
+}
+
+void RPC_OnPlayAudioStream(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t urlLen = 0;
+    char url[256] = {};
+    bs.Read(urlLen);
+    if (urlLen > 0) {
+        uint8_t r = urlLen < sizeof(url) - 1 ? urlLen : (uint8_t)(sizeof(url) - 1);
+        bs.Read(url, r);
+        if (urlLen > r) bs.IgnoreBits((int)(urlLen - r) * 8);
+        url[r] = '\0';
+    }
+    RW_LOGI("RPC_ScrPlayAudioStream: %s", url);
+}
+
+void RPC_OnStopAudioStream(RPCParameters *) {
+    RW_LOGI("RPC_ScrStopAudioStream");
+}
+
 // ---------------- Misc ----------------
 
 void RPC_OnConnectionRejected(RPCParameters *params) {
@@ -501,6 +849,10 @@ void RegisterWorldRpcs(RakClientInterface *rak) {
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerWantedLevel, RPC_OnSetWantedLevel);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetWeaponAmmo, RPC_OnSetWeaponAmmo);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetSpecialAction, RPC_OnSetSpecialAction);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetFightingStyle, RPC_OnSetFightingStyle);
+    rak->RegisterAsRemoteProcedureCall(&RPC_SetPlayerSkillLevel, RPC_OnSetPlayerSkillLevel);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerTeam, RPC_OnSetPlayerTeam);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrShowNameTag, RPC_OnShowNameTag);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerName, RPC_OnSetPlayerName);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrCreateExplosion, RPC_OnCreateExplosion);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrPlaySound, RPC_OnPlaySound);
@@ -510,11 +862,35 @@ void RegisterWorldRpcs(RakClientInterface *rak) {
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrMoveObject, RPC_OnMoveObject);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrStopObject, RPC_OnStopObject);
     rak->RegisterAsRemoteProcedureCall(&RPC_VehicleParamsEx, RPC_OnVehicleParamsEx);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrVehicleParams, RPC_OnVehicleParamsOld);
+    rak->RegisterAsRemoteProcedureCall(&RPC_DamageVehicle, RPC_OnDamageVehicle);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetVehicleTireStatus, RPC_OnSetVehicleTireStatus);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrAttachTrailerToVehicle, RPC_OnAttachTrailer);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrDetachTrailerFromVehicle, RPC_OnDetachTrailer);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrLinkVehicle, RPC_OnLinkVehicle);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScmEvent, RPC_OnScmEvent);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrRemoveComponent, RPC_OnRemoveComponent);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrNumberPlate, RPC_OnNumberPlate);
     rak->RegisterAsRemoteProcedureCall(&RPC_EnterVehicle, RPC_OnRemoteEnterVehicle);
     rak->RegisterAsRemoteProcedureCall(&RPC_ExitVehicle, RPC_OnRemoteExitVehicle);
     rak->RegisterAsRemoteProcedureCall(&RPC_ChatBubble, RPC_OnChatBubble);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetWorldBounds, RPC_OnSetWorldBounds);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerAttachedObject, RPC_OnSetPlayerAttachedObject);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ShowActor, RPC_OnShowActor);
+    rak->RegisterAsRemoteProcedureCall(&RPC_HideActor, RPC_OnHideActor);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetActorPos, RPC_OnSetActorPos);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetActorFacingAngle, RPC_OnSetActorFacingAngle);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetActorHealth, RPC_OnSetActorHealth);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrApplyActorAnimation, RPC_OnApplyActorAnimation);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrClearActorAnimations, RPC_OnClearActorAnimations);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrAddGangZone, RPC_OnAddGangZone);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrRemoveGangZone, RPC_OnRemoveGangZone);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrFlashGangZone, RPC_OnFlashGangZone);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrStopFlashGangZone, RPC_OnStopFlashGangZone);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrAttachObjectToPlayer, RPC_OnAttachObjectToPlayer);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetObjectMaterial, RPC_OnSetObjectMaterial);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrPlayAudioStream, RPC_OnPlayAudioStream);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrStopAudioStream, RPC_OnStopAudioStream);
     rak->RegisterAsRemoteProcedureCall(&RPC_ConnectionRejected, RPC_OnConnectionRejected);
 }
 
@@ -534,8 +910,16 @@ void ResetWorldRpcs() {
     for (int i = 0; i < SampWorldPools::kMaxObjects; ++i) g_moving[i].active = false;
     for (int i = 0; i < SampWorldPools::kMaxPlayers; ++i) g_bubbleExpire[i] = 0;
     g_boundsActive = false;
-    g_handsUp = false;
+    g_localSpecialAction = 0;
     g_removedCount = 0;
+}
+
+uint8_t GetLocalSpecialAction() {
+    return g_localSpecialAction;
+}
+
+void SetLocalSpecialActionState(uint8_t action) {
+    g_localSpecialAction = action;
 }
 
 }  // namespace samp

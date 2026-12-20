@@ -52,3 +52,5 @@ bool SampHook_OnRenderPed(void *ped);
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
 bool SampHook_UseCJWalk();
 void SampHook_SetUseCJWalk(bool useCJWalk);
+float SampHook_GetGravity();
+void SampHook_SetGravity(float gravity);

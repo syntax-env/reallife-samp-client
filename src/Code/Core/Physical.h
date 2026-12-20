@@ -9,7 +9,12 @@
 #include "../../RWMBR/SDK/include/mbr/rtquat.h"
 
 // names ours, not the original's (unconfirmed):
+#ifdef SAMP_BUILD
+extern float SampHook_GetGravity();
+#define GRAVITY (SampHook_GetGravity())
+#else
 #define GRAVITY 0.008f  // the speed gravity adds per time step
+#endif
 #define MAX_COLLISION_RECORDS 6  // m_aCollisionRecordPtrs
 
 class CColPoint;
