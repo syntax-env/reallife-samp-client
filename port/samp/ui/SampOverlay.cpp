@@ -12,6 +12,7 @@
 
 #include "imgui.h"
 
+#include "Code/Core/fileMgr.h"
 #include "Code/Renderer/Sprite2d.h"
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"
@@ -423,33 +424,119 @@ static inline float ClampHudVal(float v, float lo, float hi) {
 }
 
 // Floating Voice Mic HUD button (icon-only, no circle, default/active/muted states)
+// Supports real-time drag positioning & live resizing via long-press (~0.45s) or /micedit,
+// persisted automatically to SAMP/mic_hud.ini.
 struct VoiceMicHudState {
     float cx = 0.0f;
     float cy = 0.0f;
     float iconSize = 52.0f;
+    float normX = -1.0f;      // < 0 means default right-edge anchor
+    float normY = 0.56f;
+    float sizeScale = 1.0f;   // 0.50 .. 2.20
+    bool configLoaded = false;
+    bool editMode = false;
+    bool dragging = false;
+    float dragOffX = 0.0f;
+    float dragOffY = 0.0f;
+    float holdTime = 0.0f;
     bool pressed = false;
     int activePointer = -1;
     float pressAnim = 0.0f;
+    float editPulse = 0.0f;
 };
 static VoiceMicHudState g_voiceMicHud;
 
+static void LoadVoiceMicHudConfig() {
+    if (g_voiceMicHud.configLoaded) return;
+    g_voiceMicHud.configLoaded = true;
+
+    CFileMgr::SetDir("SAMP");
+    u_native fd = CFileMgr::OpenFile("mic_hud.ini", "r");
+    CFileMgr::SetDir("");
+    if (fd == 0) return;
+
+    char buf[256];
+    int32 sz = CFileMgr::GetTotalSize(fd);
+    if (sz <= 0) {
+        CFileMgr::CloseFile(fd);
+        return;
+    }
+    if (sz > (int32)(sizeof(buf) - 1)) sz = (int32)(sizeof(buf) - 1);
+    CFileMgr::ReadBytes(fd, buf, sz);
+    CFileMgr::CloseFile(fd);
+    buf[sz] = '\0';
+
+    float nx = g_voiceMicHud.normX;
+    float ny = g_voiceMicHud.normY;
+    float sc = g_voiceMicHud.sizeScale;
+    const char *p = buf;
+    while (*p) {
+        if (strncmp(p, "normX=", 6) == 0) {
+            nx = (float)atof(p + 6);
+        } else if (strncmp(p, "normY=", 6) == 0) {
+            ny = (float)atof(p + 6);
+        } else if (strncmp(p, "sizeScale=", 10) == 0) {
+            sc = (float)atof(p + 10);
+        }
+        while (*p && *p != '\n' && *p != '\r') p++;
+        while (*p == '\n' || *p == '\r') p++;
+    }
+    if (nx >= 0.0f) g_voiceMicHud.normX = ClampHudVal(nx, 0.03f, 0.97f);
+    g_voiceMicHud.normY = ClampHudVal(ny, 0.05f, 0.95f);
+    g_voiceMicHud.sizeScale = ClampHudVal(sc, 0.50f, 2.20f);
+}
+
+static void SaveVoiceMicHudConfig() {
+    char buf[160];
+    int len = snprintf(buf, sizeof(buf), "normX=%.4f\nnormY=%.4f\nsizeScale=%.3f\n",
+                       g_voiceMicHud.normX, g_voiceMicHud.normY, g_voiceMicHud.sizeScale);
+    if (len <= 0) return;
+    CFileMgr::SetDir("SAMP");
+    u_native fd = CFileMgr::OpenFileForWriting("mic_hud.ini");
+    CFileMgr::SetDir("");
+    if (fd == 0) return;
+    CFileMgr::Write(fd, buf, len);
+    CFileMgr::CloseFile(fd);
+}
+
+static void ResetVoiceMicHudLayout() {
+    g_voiceMicHud.normX = -1.0f;
+    g_voiceMicHud.normY = 0.56f;
+    g_voiceMicHud.sizeScale = 1.0f;
+    SaveVoiceMicHudConfig();
+}
+
 static void LayoutVoiceMicHud(float sw, float sh) {
-    float size = ClampHudVal(sh * 0.072f, 44.0f, 68.0f);
-    float marginX = ClampHudVal(sw * 0.026f, 22.0f, 56.0f);
+    LoadVoiceMicHudConfig();
+    float baseSize = ClampHudVal(sh * 0.072f, 44.0f, 68.0f);
+    float size = ClampHudVal(baseSize * g_voiceMicHud.sizeScale, 24.0f, 160.0f);
+    float half = size * 0.5f;
     g_voiceMicHud.iconSize = size;
-    g_voiceMicHud.cx = sw - marginX - size * 0.5f;
-    g_voiceMicHud.cy = sh * 0.56f;
+
+    if (g_voiceMicHud.normX < 0.0f) {
+        float marginX = ClampHudVal(sw * 0.026f, 22.0f, 56.0f);
+        g_voiceMicHud.cx = sw - marginX - half;
+    } else {
+        g_voiceMicHud.cx = ClampHudVal(g_voiceMicHud.normX * sw, half + 6.0f, sw - half - 6.0f);
+    }
+    g_voiceMicHud.cy = ClampHudVal(g_voiceMicHud.normY * sh, half + 6.0f, sh - half - 6.0f);
 }
 
 static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
-    if (!SampVoiceClient::IsConnected() || g_hideHudHeld || g_dialog.active || g_chatInputOpen) {
+    const bool visible = g_voiceMicHud.editMode ||
+                         (SampVoiceClient::IsConnected() && !g_hideHudHeld && !g_dialog.active && !g_chatInputOpen);
+    if (!visible) {
         g_voiceMicHud.pressed = false;
+        g_voiceMicHud.dragging = false;
+        g_voiceMicHud.holdTime = 0.0f;
         g_voiceMicHud.activePointer = -1;
         return false;
     }
 
-    LayoutVoiceMicHud((float)g_screenW, (float)g_screenH);
-    const float hitR = g_voiceMicHud.iconSize * 0.68f;
+    const float sw = (float)g_screenW;
+    const float sh = (float)g_screenH;
+    LayoutVoiceMicHud(sw, sh);
+    const float hitR = g_voiceMicHud.iconSize * (g_voiceMicHud.editMode ? 0.85f : 0.68f);
     const float dx = (float)x - g_voiceMicHud.cx;
     const float dy = (float)y - g_voiceMicHud.cy;
     const bool inside = (dx * dx + dy * dy) <= (hitR * hitR);
@@ -458,19 +545,40 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
         if (inside && g_voiceMicHud.activePointer < 0) {
             g_voiceMicHud.pressed = true;
             g_voiceMicHud.activePointer = pointerId;
+            g_voiceMicHud.holdTime = 0.0f;
+            if (g_voiceMicHud.editMode) {
+                g_voiceMicHud.dragging = true;
+                g_voiceMicHud.dragOffX = g_voiceMicHud.cx - (float)x;
+                g_voiceMicHud.dragOffY = g_voiceMicHud.cy - (float)y;
+            }
             return true;
         }
     } else if (actionType == 3) { // move
         if (g_voiceMicHud.activePointer == pointerId) {
+            if (g_voiceMicHud.editMode && g_voiceMicHud.dragging && sw > 1.0f && sh > 1.0f) {
+                float half = g_voiceMicHud.iconSize * 0.5f;
+                float nx = ClampHudVal((float)x + g_voiceMicHud.dragOffX, half + 6.0f, sw - half - 6.0f);
+                float ny = ClampHudVal((float)y + g_voiceMicHud.dragOffY, half + 6.0f, sh - half - 6.0f);
+                g_voiceMicHud.cx = nx;
+                g_voiceMicHud.cy = ny;
+                g_voiceMicHud.normX = nx / sw;
+                g_voiceMicHud.normY = ny / sh;
+                return true;
+            }
             g_voiceMicHud.pressed = inside;
             return true;
         }
     } else if (actionType == 1 || actionType == 4) { // up / cancel
         if (g_voiceMicHud.activePointer == pointerId) {
-            const bool fire = (actionType == 1 && inside);
+            const bool wasDragging = g_voiceMicHud.dragging;
+            const bool fire = (actionType == 1 && inside && !g_voiceMicHud.editMode && !wasDragging);
             g_voiceMicHud.pressed = false;
+            g_voiceMicHud.dragging = false;
+            g_voiceMicHud.holdTime = 0.0f;
             g_voiceMicHud.activePointer = -1;
-            if (fire && !SampVoiceClient::IsServerMuted()) {
+            if (wasDragging) {
+                SaveVoiceMicHudConfig();
+            } else if (fire && !SampVoiceClient::IsServerMuted()) {
                 SampVoiceClient::SetTalking(!SampVoiceClient::IsTalking());
             }
             return true;
@@ -480,14 +588,31 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
 }
 
 static void DrawVoiceMicHud(float sw, float sh) {
-    if (!SampVoiceClient::IsConnected() || g_dialog.active || g_chatInputOpen) return;
+    const bool showIcon = g_voiceMicHud.editMode ||
+                          (SampVoiceClient::IsConnected() && !g_dialog.active && !g_chatInputOpen);
+    if (!showIcon) return;
 
     LayoutVoiceMicHud(sw, sh);
 
     float dt = ImGui::GetIO().DeltaTime;
     if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
-    float targetPress = g_voiceMicHud.pressed ? 1.0f : 0.0f;
-    float pLerp = 1.0f - expf((g_voiceMicHud.pressed ? -34.0f : -20.0f) * dt);
+
+    // Long-press (~0.45s) enters real-time edit/drag mode automatically
+    if (g_voiceMicHud.pressed && !g_voiceMicHud.editMode) {
+        g_voiceMicHud.holdTime += dt;
+        if (g_voiceMicHud.holdTime >= 0.45f) {
+            g_voiceMicHud.editMode = true;
+            g_voiceMicHud.dragging = true;
+            g_voiceMicHud.dragOffX = 0.0f;
+            g_voiceMicHud.dragOffY = 0.0f;
+            if (g_voiceMicHud.normX < 0.0f && sw > 1.0f) {
+                g_voiceMicHud.normX = g_voiceMicHud.cx / sw;
+            }
+        }
+    }
+
+    float targetPress = (g_voiceMicHud.pressed && !g_voiceMicHud.dragging) ? 1.0f : 0.0f;
+    float pLerp = 1.0f - expf((targetPress > 0.5f ? -34.0f : -20.0f) * dt);
     g_voiceMicHud.pressAnim += (targetPress - g_voiceMicHud.pressAnim) * pLerp;
 
     const bool muted = SampVoiceClient::IsServerMuted();
@@ -516,6 +641,84 @@ static void DrawVoiceMicHud(float sw, float sh) {
                  pMin, pMax,
                  ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
                  IM_COL32(255, 255, 255, 255));
+
+    // Real-time Edit Mode overlay: selection guide around icon + live Size / X / Y panel
+    if (g_voiceMicHud.editMode) {
+        g_voiceMicHud.editPulse += dt * 4.0f;
+        uint8_t pulseA = (uint8_t)(165.0f + 75.0f * sinf(g_voiceMicHud.editPulse));
+        const float pad = 6.0f;
+        dl->AddRect(ImVec2(pMin.x - pad, pMin.y - pad),
+                    ImVec2(pMax.x + pad, pMax.y + pad),
+                    IM_COL32(56, 189, 248, pulseA), 8.0f, 0, 2.0f);
+
+        float panelW = ClampHudVal(sw * 0.28f, 260.0f, 340.0f);
+        float panelY = (g_voiceMicHud.cy > sh * 0.5f) ? 24.0f : (sh - 168.0f);
+        ImGui::SetNextWindowPos(ImVec2(sw * 0.5f, panelY), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(panelW, 0.0f), ImGuiCond_Always);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.22f, 0.74f, 0.97f, 0.65f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
+
+        ImGuiWindowFlags eFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                  ImGuiWindowFlags_NoSavedSettings;
+        if (ImGui::Begin("##VoiceMicEditor", nullptr, eFlags)) {
+            ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "Mic HUD Editor (Drag icon)");
+            ImGui::Separator();
+
+            bool changed = false;
+            if (ImGui::Button("-", ImVec2(28.0f, 0.0f))) {
+                g_voiceMicHud.sizeScale = ClampHudVal(g_voiceMicHud.sizeScale - 0.10f, 0.50f, 2.20f);
+                changed = true;
+            }
+            ImGui::SameLine();
+            float sizePct = g_voiceMicHud.sizeScale * 100.0f;
+            ImGui::SetNextItemWidth(-40.0f);
+            if (ImGui::SliderFloat("##MicSize", &sizePct, 50.0f, 220.0f, "Size %.0f%%")) {
+                g_voiceMicHud.sizeScale = ClampHudVal(sizePct * 0.01f, 0.50f, 2.20f);
+                changed = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+", ImVec2(28.0f, 0.0f))) {
+                g_voiceMicHud.sizeScale = ClampHudVal(g_voiceMicHud.sizeScale + 0.10f, 0.50f, 2.20f);
+                changed = true;
+            }
+
+            float pctX = (g_voiceMicHud.normX < 0.0f ? (g_voiceMicHud.cx / sw) : g_voiceMicHud.normX) * 100.0f;
+            float pctY = g_voiceMicHud.normY * 100.0f;
+            ImGui::SetNextItemWidth(panelW * 0.43f);
+            if (ImGui::SliderFloat("##MicX", &pctX, 3.0f, 97.0f, "X %.0f%%")) {
+                g_voiceMicHud.normX = ClampHudVal(pctX * 0.01f, 0.03f, 0.97f);
+                changed = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(panelW * 0.43f);
+            if (ImGui::SliderFloat("##MicY", &pctY, 5.0f, 95.0f, "Y %.0f%%")) {
+                g_voiceMicHud.normY = ClampHudVal(pctY * 0.01f, 0.05f, 0.95f);
+                changed = true;
+            }
+
+            if (changed) {
+                SaveVoiceMicHudConfig();
+            }
+
+            if (ImGui::Button("Reset", ImVec2(panelW * 0.44f, 0.0f))) {
+                ResetVoiceMicHudLayout();
+            }
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.65f, 0.34f, 0.92f));
+            if (ImGui::Button("Done", ImVec2(panelW * 0.44f, 0.0f))) {
+                SaveVoiceMicHudConfig();
+                g_voiceMicHud.editMode = false;
+                g_voiceMicHud.dragging = false;
+            }
+            ImGui::PopStyleColor();
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+    }
 }
 
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -1003,7 +1206,12 @@ static void DrawChatWindow(float sw, float sh) {
                 submitted = true;
             }
             if (submitted) {
-                if (g_chatInputBuf[0] != '\0' && g_onChatSubmit) {
+                if (strcmp(g_chatInputBuf, "/micedit") == 0 || strcmp(g_chatInputBuf, "/michud") == 0) {
+                    g_voiceMicHud.editMode = !g_voiceMicHud.editMode;
+                    if (!g_voiceMicHud.editMode) {
+                        SaveVoiceMicHudConfig();
+                    }
+                } else if (g_chatInputBuf[0] != '\0' && g_onChatSubmit) {
                     g_onChatSubmit(g_chatInputBuf);
                 }
                 g_chatInputBuf[0] = '\0';
@@ -1729,7 +1937,7 @@ bool IsChatInputOpen() {
 }
 
 bool IsInputCaptured() {
-    return g_dialog.active || g_chatInputOpen;
+    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode;
 }
 
 void UpdateStats(const SampOverlayStats &stats) {
@@ -2044,8 +2252,8 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
         g_pendingClickUp = true;
     }
 
-    if (g_dialog.active) {
-        return true; // Modal dialog captures all touches
+    if (g_dialog.active || g_voiceMicHud.editMode) {
+        return true; // Modal dialog or Mic HUD editor captures touches
     }
 
     // Check if touch is inside the top-left chat control area
@@ -2083,6 +2291,12 @@ bool OnKeyEvent(int sampKey, bool pressed) {
         if (sampKey == SAMP_KEY_ESCAPE && g_tdSelectActive) {
             g_tdSelectActive = false;
             if (g_onTextDrawClick) g_onTextDrawClick(0xFFFF);
+            return true;
+        }
+        if (sampKey == SAMP_KEY_ESCAPE && g_voiceMicHud.editMode) {
+            SaveVoiceMicHudConfig();
+            g_voiceMicHud.editMode = false;
+            g_voiceMicHud.dragging = false;
             return true;
         }
         if (sampKey == SAMP_KEY_ESCAPE && g_scoreboardOpen) {
