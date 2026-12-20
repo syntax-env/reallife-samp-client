@@ -857,13 +857,20 @@ static void DrawStatusPill(float sw) {
         ImGui::TextColored(ImVec4(0.75f, 0.85f, 0.95f, 1.0f),
                            "Pos: %.1f, %.1f, %.1f", g_stats.posX, g_stats.posY, g_stats.posZ);
         if (!g_stats.spawned) {
+            int vfsCount = OmpCefHandshake::GetVfsResourceCount();
             ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.65f, 1.0f),
                                "CEF: c=%d r=%d f=%d v=%d p=%u",
                                OmpCefHandshake::IsConnected() ? 1 : 0,
                                OmpCefHandshake::IsResourcesReady() ? 1 : 0,
                                OmpCefHandshake::HasFocusedBrowser() ? 1 : 0,
-                               OmpCefHandshake::GetVfsResourceCount(),
+                               vfsCount,
                                (unsigned)OmpCefHandshake::GetHttpPort());
+            if (OmpCefHandshake::IsResourcesReady() && vfsCount == 0) {
+                std::string verr = OmpCefHandshake::GetLastVfsError();
+                if (!verr.empty()) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "VFS: %s", verr.c_str());
+                }
+            }
         }
     }
     ImGui::End();

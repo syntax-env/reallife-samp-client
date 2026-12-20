@@ -20,7 +20,11 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <compression.h>
+#else
 #include "zlib.h"
+#endif
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -237,9 +241,16 @@ static inline uint32_t ZipU32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static std::mutex g_vfsErrMutex;
+static std::string g_lastVfsErr;
+static void SetLastVfsErr(const std::string &err) {
+    std::lock_guard<std::mutex> lk(g_vfsErrMutex);
+    g_lastVfsErr = err;
+}
+
 static bool UnpackZip(const uint8_t *pak, size_t len,
                       std::unordered_map<std::string, std::vector<uint8_t>> &entries) {
-    if (!pak || len < 22) return false;
+    if (!pak || len < 22) { SetLastVfsErr("zip_short"); return false; }
     size_t scanStart = (len > 22 + 65536) ? (len - 22 - 65536) : 0;
     size_t eocd = len;
     for (size_t i = len - 22; ; --i) {
@@ -249,16 +260,19 @@ static bool UnpackZip(const uint8_t *pak, size_t len,
         }
         if (i == scanStart) break;
     }
-    if (eocd == len) return false;
+    if (eocd == len) { SetLastVfsErr("zip_eocd"); return false; }
 
     uint16_t cdCount = ZipU16(pak + eocd + 10);
     uint32_t cdOffset = ZipU32(pak + eocd + 16);
-    if (cdOffset >= len) return false;
+    if (cdOffset >= len) { SetLastVfsErr("zip_cdoff"); return false; }
 
     size_t p = cdOffset;
     for (uint16_t n = 0; n < cdCount; ++n) {
-        if (p + 46 > len) return false;
-        if (!(pak[p] == 0x50 && pak[p + 1] == 0x4B && pak[p + 2] == 0x01 && pak[p + 3] == 0x02)) return false;
+        if (p + 46 > len) { SetLastVfsErr("zip_cdhdr"); return false; }
+        if (!(pak[p] == 0x50 && pak[p + 1] == 0x4B && pak[p + 2] == 0x01 && pak[p + 3] == 0x02)) {
+            SetLastVfsErr("zip_cdsig");
+            return false;
+        }
         uint16_t method = ZipU16(pak + p + 10);
         uint32_t compSize = ZipU32(pak + p + 20);
         uint32_t uncompSize = ZipU32(pak + p + 24);
@@ -266,34 +280,56 @@ static bool UnpackZip(const uint8_t *pak, size_t len,
         uint16_t extraLen = ZipU16(pak + p + 30);
         uint16_t commentLen = ZipU16(pak + p + 32);
         uint32_t localOffset = ZipU32(pak + p + 42);
-        if (p + 46 + nameLen + extraLen + commentLen > len) return false;
+        if (p + 46 + nameLen + extraLen + commentLen > len) { SetLastVfsErr("zip_cdlen"); return false; }
 
         std::string name((const char *)(pak + p + 46), nameLen);
         p += 46 + nameLen + extraLen + commentLen;
         if (!name.empty() && name.back() == '/') continue;
 
-        if (localOffset + 30 > len) return false;
+        if (localOffset + 30 > len) { SetLastVfsErr("zip_lochoff"); return false; }
         if (!(pak[localOffset] == 0x50 && pak[localOffset + 1] == 0x4B &&
-              pak[localOffset + 2] == 0x03 && pak[localOffset + 3] == 0x04)) return false;
+              pak[localOffset + 2] == 0x03 && pak[localOffset + 3] == 0x04)) {
+            SetLastVfsErr("zip_locsig");
+            return false;
+        }
         uint16_t lNameLen = ZipU16(pak + localOffset + 26);
         uint16_t lExtraLen = ZipU16(pak + localOffset + 28);
         size_t dataStart = (size_t)localOffset + 30 + lNameLen + lExtraLen;
-        if (dataStart + compSize > len) return false;
+        if (dataStart + compSize > len) { SetLastVfsErr("zip_datalen"); return false; }
 
         if (method == 0) {
             entries[name] = std::vector<uint8_t>(pak + dataStart, pak + dataStart + compSize);
         } else if (method == 8) {
-            if (uncompSize > 64u * 1024u * 1024u) return false;
+            if (uncompSize > 64u * 1024u * 1024u) { SetLastVfsErr("zip_big"); return false; }
+            if (uncompSize == 0) {
+                entries[name].clear();
+                continue;
+            }
             std::vector<uint8_t> inflated(uncompSize);
+#if defined(__APPLE__)
+            size_t dec = compression_decode_buffer(
+                inflated.data(), uncompSize,
+                pak + dataStart, compSize,
+                nullptr, COMPRESSION_ZLIB);
+            if (dec != uncompSize) {
+                SetLastVfsErr("zip_apple_dec=" + std::to_string(dec) + "/" + std::to_string(uncompSize));
+                return false;
+            }
+#else
             z_stream zs{};
             zs.next_in = (Bytef *)(pak + dataStart);
             zs.avail_in = compSize;
             zs.next_out = inflated.data();
             zs.avail_out = uncompSize;
-            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return false;
+            int initRc = inflateInit2(&zs, -MAX_WBITS);
+            if (initRc != Z_OK) { SetLastVfsErr("zip_init=" + std::to_string(initRc)); return false; }
             int rc = inflate(&zs, Z_FINISH);
             inflateEnd(&zs);
-            if (rc != Z_STREAM_END || zs.total_out != uncompSize) return false;
+            if (rc != Z_STREAM_END || zs.total_out != uncompSize) {
+                SetLastVfsErr("zip_inf=" + std::to_string(rc));
+                return false;
+            }
+#endif
             entries[name] = std::move(inflated);
         }
     }
@@ -540,7 +576,7 @@ static std::vector<uint8_t> EncodeClientEmit(int32_t browserId, const std::strin
 }
 
 static bool LoadPakIntoVfsLocked(const std::string &resource, const uint8_t *bytes, size_t len) {
-    if (g_sess.masterKey.empty()) return false;
+    if (g_sess.masterKey.empty()) { SetLastVfsErr("no_mkey"); return false; }
     std::unordered_map<std::string, std::vector<uint8_t>> rawEntries;
     if (!UnpackZip(bytes, len, rawEntries)) return false;
 
@@ -551,7 +587,10 @@ static bool LoadPakIntoVfsLocked(const std::string &resource, const uint8_t *byt
             decoded[kv.first] = std::move(plain);
         }
     }
-    if (decoded.empty()) return false;
+    if (decoded.empty()) {
+        SetLastVfsErr("dec_0/" + std::to_string(rawEntries.size()) + " mk=" + std::to_string(g_sess.masterKey.size()));
+        return false;
+    }
     {
         std::lock_guard<std::mutex> vl(g_sess.vfsMutex);
         g_sess.vfs[resource] = std::move(decoded);
@@ -1531,6 +1570,10 @@ uint16_t GetHttpPort() { return g_sess.httpPort.load(); }
 int GetVfsResourceCount() {
     std::lock_guard<std::mutex> vl(g_sess.vfsMutex);
     return (int)g_sess.vfs.size();
+}
+std::string GetLastVfsError() {
+    std::lock_guard<std::mutex> lk(g_vfsErrMutex);
+    return g_lastVfsErr;
 }
 
 bool OnKeyEvent(int32_t vkCode, int32_t scancode, bool isDown, int32_t modifiers) {

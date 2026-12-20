@@ -176,6 +176,7 @@ target_link_libraries(RealLifeSA PRIVATE
   pthread
   m
   dl
+  compression
 )
 
 # Optional shared Flutter pre-boot launcher UI (Flutter.framework + App.framework)
