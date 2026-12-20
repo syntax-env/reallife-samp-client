@@ -167,6 +167,13 @@ public:
             ctrl2->put_DefaultBackgroundColor(transparent);
             ctrl2->Release();
         }
+        ICoreWebView2Controller3 *ctrl3 = nullptr;
+        if (SUCCEEDED(g_controller->QueryInterface(IID_ICoreWebView2Controller3, (void **)&ctrl3)) && ctrl3) {
+            // Render CEF at 1:1 native PC pixel scale (matching SA-MP PC CEF regardless of Windows DPI scaling)
+            ctrl3->put_ShouldDetectMonitorScaleChanges(FALSE);
+            ctrl3->put_RasterizationScale(1.0);
+            ctrl3->Release();
+        }
 
         if (g_webview) {
             ICoreWebView2Settings *settings = nullptr;

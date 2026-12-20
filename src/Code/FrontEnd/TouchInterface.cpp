@@ -242,11 +242,16 @@ void CTouchInterface::LoadDefaultConfigFile()
     int nConfig;
 
     float fAspectRatio = SCREEN_WIDTH / SCREEN_HEIGHT;
+#ifdef GTASA_WINDOWS
+    // Use console/PC widescreen HUD layout (classic bottom-left radar + compact top-right HUD)
+    nConfig = fAspectRatio >= 1.5f ? 4 : 5;
+#else
     OSDeviceForm DeviceForm = OS_SystemForm();
     if (DeviceForm == OSDF_Phone)
         nConfig = fAspectRatio >= 1.5f ? 3 : 2;
     else
         nConfig = fAspectRatio >= 1.5f ? 1 : 0;
+#endif
 
     LoadFromFile(pszDefaultFiles[nConfig], true);
 }
@@ -256,7 +261,9 @@ void CTouchInterface::LoadTouchControls()
     m_nMaxTouches = CMaths::Min(OS_PointerGetNumber(), 4.0f);
 
     LoadDefaultConfigFile();
+#ifndef GTASA_WINDOWS
     LoadFromFile("Adjustable.cfg", false);
+#endif
 
     strcpy(m_pszWidgetTextures[WIDGET_ENTER_CAR], "hud_car");
     strcpy(m_pszWidgetTextures[WIDGET_ATTACK], "punch");

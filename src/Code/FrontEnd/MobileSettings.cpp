@@ -224,6 +224,16 @@ void MobileSettings::Initialize()
         settings[MS_Resolution].value = resPercent;
     }
 
+#ifdef GTASA_WINDOWS
+    // Native PC SA-MP scale & graphics: 100% native resolution, full draw distance, free-aim
+    settings[MS_Visuals].value = 3;
+    settings[MS_Resolution].value = 100;
+    settings[MS_DrawDistance].value = 100;
+    settings[MS_Shadows].value = 2;
+    settings[MS_CarReflections].value = 3;
+    settings[MS_Targeting].value = TM_FREE_AIM;
+#endif
+
     for (int32 i = 0; i < MS_MAX; i++)
         settings[i].defaultValue = settings[i].value;
 }
@@ -275,6 +285,11 @@ void MobileSettings::LoadFromFile(u_native fid)
         Menu_ReadSetting(fid, &curValue, 1);
         settings[i].value = setupValues[i].forceDefault ? settings[i].defaultValue : curValue;
     }
+#ifdef GTASA_WINDOWS
+    settings[MS_Resolution].value = 100;
+    settings[MS_DrawDistance].value = 100;
+    settings[MS_Targeting].value = TM_FREE_AIM;
+#endif
 }
 
 int MobileSettings::GetMaxResWidth()
