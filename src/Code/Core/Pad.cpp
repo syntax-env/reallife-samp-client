@@ -1835,6 +1835,11 @@ bool CPad::CycleWeaponLeftJustDown()
     if (DisablePlayerControls || bDisablePlayerCycleWeapon || CTimer::m_UserPause || CTimer::m_CodePause)
         return false;
 
+#ifdef GTASA_WINDOWS
+    if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD && CHID::IsJustPressed(HID_MAPPING_PREV_WEAPON))
+        return true;
+#endif
+
     // a swipe across the weapon icon, unless it's being held down for the stats
     if (CWidgetPlayerInfo *pWidgetPlayerInfo =
             (CWidgetPlayerInfo *)CTouchInterface::GetWidget(CTouchInterface::WIDGET_PLAYER_INFO))
@@ -1852,6 +1857,11 @@ bool CPad::CycleWeaponRightJustDown()
 {
     if (DisablePlayerControls || bDisablePlayerCycleWeapon || CTimer::m_UserPause || CTimer::m_CodePause)
         return false;
+
+#ifdef GTASA_WINDOWS
+    if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD && CHID::IsJustPressed(HID_MAPPING_NEXT_WEAPON))
+        return true;
+#endif
 
     // a swipe across the weapon icon, unless it's being held down for the stats
     if (CWidgetPlayerInfo *pWidgetPlayerInfo =
@@ -2102,6 +2112,21 @@ bool CPad::GetExitTargeting()
 
         if (MobileSettings::IsFreeAimMode() != true)
             return false;
+
+#ifdef GTASA_WINDOWS
+        // On PC, aiming is hold-to-aim (RMB). Never leave m_bFreeAiming stuck true after
+        // a quick RMB tap (<0.25s) or after releasing RMB, otherwise CPlayerPed::ProcessWeaponSwitch
+        // blocks cycling back to fist or other weapons.
+        if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD)
+        {
+            if (CHID::IsPressed(HID_MAPPING_ENTER_AND_EXIT_TARGETING, NULL) ||
+                CHID::IsPressed(HID_MAPPING_ATTACK, NULL))
+                return false;
+            pPlayer->ClearWeaponTarget();
+            pPlayer->GetPlayerData()->m_bFreeAiming = false;
+            return true;
+        }
+#endif
 
         if (CHID::GetInputType() != HID_INPUT_TYPE_KEYBOARD ||
             CTouchInterface::IsTouched(CTouchInterface::WIDGET_ATTACK, NULL, 1) ||
