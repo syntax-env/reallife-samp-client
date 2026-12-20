@@ -74,6 +74,20 @@ static void SyncOverlayGeometry(bool force = false) {
     }
 }
 
+static void ReclaimFocusToGame() {
+    if (!g_parentHwnd) return;
+    HWND fg = GetForegroundWindow();
+    DWORD curTid = GetCurrentThreadId();
+    DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    if (fgTid && fgTid != curTid) AttachThreadInput(fgTid, curTid, TRUE);
+    SetForegroundWindow(g_parentHwnd);
+    SetActiveWindow(g_parentHwnd);
+    SetFocus(g_parentHwnd);
+    if (fgTid && fgTid != curTid) AttachThreadInput(fgTid, curTid, FALSE);
+    printf("[GTASA-Win] Reclaimed focus to SDL HWND: %s\n",
+           (GetFocus() == g_parentHwnd) ? "OK" : "FAILED");
+}
+
 static void SetWebViewInputEnabled(bool enabled) {
     if (!g_overlayHwnd || enabled == g_inputEnabled) return;
     g_inputEnabled = enabled;
@@ -98,18 +112,7 @@ static void SetWebViewInputEnabled(bool enabled) {
     } else {
         SetWindowPos(g_overlayHwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        if (g_parentHwnd) {
-            HWND fg = GetForegroundWindow();
-            DWORD curTid = GetCurrentThreadId();
-            DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
-            if (fgTid && fgTid != curTid) AttachThreadInput(fgTid, curTid, TRUE);
-            SetForegroundWindow(g_parentHwnd);
-            SetActiveWindow(g_parentHwnd);
-            SetFocus(g_parentHwnd);
-            if (fgTid && fgTid != curTid) AttachThreadInput(fgTid, curTid, FALSE);
-            printf("[GTASA-Win] Reclaimed focus to SDL HWND: %s\n",
-                   (GetFocus() == g_parentHwnd) ? "OK" : "FAILED");
-        }
+        ReclaimFocusToGame();
     }
 }
 
@@ -290,6 +293,16 @@ void Tick() {
             SyncOverlayGeometry(false);
             bool wantFocus = OmpCefHandshake::HasFocusedBrowser();
             SetWebViewInputEnabled(wantFocus);
+            // Guard against WebView2 stealing keyboard focus asynchronously when a
+            // hidden/passive CEF iframe loads (e.g. inventory/HUD right after spawn).
+            if (!wantFocus && g_overlayHwnd && g_parentHwnd) {
+                HWND fg = GetForegroundWindow();
+                HWND foc = GetFocus();
+                if (fg == g_overlayHwnd || foc == g_overlayHwnd ||
+                    (foc && IsChild(g_overlayHwnd, foc))) {
+                    ReclaimFocusToGame();
+                }
+            }
         }
     }
 }
