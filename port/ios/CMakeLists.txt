@@ -134,6 +134,7 @@ target_compile_definitions(RealLifeSA PRIVATE
   SAMP_BUILD=1
   GTASA_IOS=1
   GLES_SILENCE_DEPRECATION=1
+  PNG_ARM_NEON_OPT=0
 )
 
 target_compile_options(RealLifeSA PRIVATE
