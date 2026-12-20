@@ -461,10 +461,10 @@ static void LayoutQuickKeys(float sw, float sh) {
     float marginX = ClampQk(sw * 0.026f, 22.0f, 56.0f);
     float marginY = ClampQk(sh * 0.028f, 18.0f, 36.0f);
 
-    // Easy-to-touch 46-58px diameter circles in one straight line
-    float radius = ClampQk(sh * 0.030f, 23.0f, 29.0f);
-    float innerGap = radius * 0.30f;
-    float groupGap = radius * 0.68f;
+    // Big, easy-to-touch 64-88px diameter circles in one straight line
+    float radius = ClampQk(sh * 0.044f, 32.0f, 44.0f);
+    float innerGap = radius * 0.24f;
+    float groupGap = radius * 0.56f;
 
     float maxRowW = sw - (marginX - framePad) * 2.0f;
     float rawW = kQuickKeyCount * (radius * 2.0f) + 6.0f * innerGap + 3.0f * groupGap;
@@ -475,7 +475,7 @@ static void LayoutQuickKeys(float sw, float sh) {
         groupGap *= shrink;
     }
 
-    float rowY = marginY + mapH + barGap + barH + framePad + 12.0f + radius;
+    float rowY = marginY + mapH + barGap + barH + framePad + 14.0f + radius;
     float cursorX = (marginX - framePad) + radius;
     int sepIdx = 0;
 
@@ -529,9 +529,9 @@ static void DrawQuickKeysBar(float sw, float sh) {
 
     // Minimal floating group separator dots (transparent background — no box or bar)
     if (g_quickKeysAnim > 0.35f) {
-        uint8_t sepA = (uint8_t)(ClampQk((g_quickKeysAnim - 0.35f) / 0.65f, 0.0f, 1.0f) * 95.0f);
+        uint8_t sepA = (uint8_t)(ClampQk((g_quickKeysAnim - 0.35f) / 0.65f, 0.0f, 1.0f) * 105.0f);
         for (int s = 0; s < 3; ++s) {
-            dl->AddCircleFilled(ImVec2(g_sepDotX[s], g_sepDotY), 2.0f, IM_COL32(255, 255, 255, sepA), 10);
+            dl->AddCircleFilled(ImVec2(g_sepDotX[s], g_sepDotY), 2.8f, IM_COL32(255, 255, 255, sepA), 12);
         }
     }
 
@@ -611,49 +611,49 @@ static void DrawQuickKeysBar(float sw, float sh) {
 
         // Layer 5: Crisp outer metallic hairline rim
         ImU32 borderCol;
-        float borderThick = isActive ? 1.85f : 1.35f;
+        float borderThick = isActive ? 2.2f : 1.6f;
         if (b.isEscape) {
             borderCol = isActive ? IM_COL32(246, 124, 124, (uint8_t)(250.0f * alphaF))
-                                 : IM_COL32(228, 98, 98, (uint8_t)(175.0f * alphaF));
+                                 : IM_COL32(228, 98, 98, (uint8_t)(185.0f * alphaF));
         } else if (isActive) {
             borderCol = IM_COL32(232, 154, 60, (uint8_t)(250.0f * alphaF));
         } else if (b.isToggle && g_quickKeysExpanded) {
-            borderCol = IM_COL32(232, 154, 60, (uint8_t)(178.0f * alphaF));
+            borderCol = IM_COL32(232, 154, 60, (uint8_t)(185.0f * alphaF));
         } else {
-            borderCol = IM_COL32(255, 255, 255, (uint8_t)(92.0f * alphaF));
+            borderCol = IM_COL32(255, 255, 255, (uint8_t)(102.0f * alphaF));
         }
-        dl->AddCircle(center, drawR, borderCol, 36, borderThick);
+        dl->AddCircle(center, drawR, borderCol, 40, borderThick);
 
         // Glyph / Label
         if (b.isToggle) {
             if (g_quickKeysAnim > 0.55f) {
                 // Crisp minimal chevron "<" pointing left to collapse row
                 float chev = drawR * 0.28f;
-                ImU32 chevCol = IM_COL32(246, 249, 254, (uint8_t)(242.0f * alphaF));
+                ImU32 chevCol = IM_COL32(246, 249, 254, (uint8_t)(245.0f * alphaF));
                 ImVec2 pTop(center.x + chev * 0.40f, center.y - chev);
                 ImVec2 pMid(center.x - chev * 0.55f, center.y);
                 ImVec2 pBot(center.x + chev * 0.40f, center.y + chev);
-                dl->AddLine(pTop, pMid, chevCol, 2.1f);
-                dl->AddLine(pMid, pBot, chevCol, 2.1f);
+                dl->AddLine(pTop, pMid, chevCol, 2.6f);
+                dl->AddLine(pMid, pBot, chevCol, 2.6f);
             } else {
                 // Clean 2x2 circular dot-grid glyph when collapsed
                 float d = drawR * 0.21f;
-                float dotR = ClampQk(drawR * 0.11f, 2.3f, 3.3f);
-                ImU32 dotCol = IM_COL32(246, 249, 254, (uint8_t)(242.0f * alphaF));
-                dl->AddCircleFilled(ImVec2(center.x - d, center.y - d), dotR, dotCol, 12);
-                dl->AddCircleFilled(ImVec2(center.x + d, center.y - d), dotR, dotCol, 12);
-                dl->AddCircleFilled(ImVec2(center.x - d, center.y + d), dotR, dotCol, 12);
-                dl->AddCircleFilled(ImVec2(center.x + d, center.y + d), dotR, dotCol, 12);
+                float dotR = ClampQk(drawR * 0.11f, 3.2f, 4.6f);
+                ImU32 dotCol = IM_COL32(246, 249, 254, (uint8_t)(245.0f * alphaF));
+                dl->AddCircleFilled(ImVec2(center.x - d, center.y - d), dotR, dotCol, 14);
+                dl->AddCircleFilled(ImVec2(center.x + d, center.y - d), dotR, dotCol, 14);
+                dl->AddCircleFilled(ImVec2(center.x - d, center.y + d), dotR, dotCol, 14);
+                dl->AddCircleFilled(ImVec2(center.x + d, center.y + d), dotR, dotCol, 14);
                 if (g_scoreboardOpen) {
                     dl->AddCircleFilled(ImVec2(center.x + drawR * 0.64f, center.y - drawR * 0.64f),
-                                        3.4f, IM_COL32(232, 154, 60, 248), 12);
+                                        4.2f, IM_COL32(232, 154, 60, 248), 12);
                 }
             }
         } else if (font) {
             size_t len = strlen(b.label);
-            float fontSz = drawR * (len >= 3 ? 0.54f : 0.72f);
-            fontSz = ClampQk(fontSz, 13.0f, 20.5f);
-            if (fontSz > baseFontSz * 1.45f) fontSz = baseFontSz * 1.45f;
+            float fontSz = drawR * (len >= 3 ? 0.54f : 0.74f);
+            fontSz = ClampQk(fontSz, 17.0f, 30.0f);
+            if (fontSz > baseFontSz * 2.0f) fontSz = baseFontSz * 2.0f;
             ImVec2 sz = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, b.label);
             ImVec2 pos(center.x - sz.x * 0.5f, center.y - sz.y * 0.5f);
 
@@ -667,14 +667,14 @@ static void DrawQuickKeysBar(float sw, float sh) {
                 textCol = IM_COL32(248, 250, 255, (uint8_t)(248.0f * alphaF));
             }
 
-            dl->AddText(font, fontSz, ImVec2(pos.x, pos.y + 1.2f),
-                        IM_COL32(4, 7, 14, (uint8_t)(205.0f * alphaF)), b.label);
+            dl->AddText(font, fontSz, ImVec2(pos.x, pos.y + 1.4f),
+                        IM_COL32(4, 7, 14, (uint8_t)(210.0f * alphaF)), b.label);
             dl->AddText(font, fontSz, pos, textCol, b.label);
         }
 
         // Active status dot at bottom of TAB when scoreboard is open
         if (b.isScoreboard && g_scoreboardOpen) {
-            dl->AddCircleFilled(ImVec2(center.x, center.y + drawR * 0.66f), 2.5f,
+            dl->AddCircleFilled(ImVec2(center.x, center.y + drawR * 0.68f), 3.2f,
                                 IM_COL32(232, 154, 60, (uint8_t)(250.0f * alphaF)), 12);
         }
     }
@@ -725,7 +725,7 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
             const QuickKeyBtn &b = g_quickKeys[i];
             float dx = fx - b.cx;
             float dy = fy - b.cy;
-            float hitR = b.radius + 5.0f;
+            float hitR = b.radius + 6.0f;
             float d2 = dx * dx + dy * dy;
             if (d2 <= hitR * hitR && d2 < bestDistSq) {
                 bestDistSq = d2;
