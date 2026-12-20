@@ -333,6 +333,21 @@ RwTexture *CTxdStore::TxdStoreFindCB(const char *pTexname)
             return tryTex;
     }
 
+#ifdef SAMP_BUILD
+    if (TextureDatabaseRuntime *sampDB = TextureDatabaseRuntime::GetDatabase("samp"))
+    {
+        if (!TextureDatabaseRuntime::IsRegistered(sampDB))
+        {
+            TextureDatabaseRuntime::Register(sampDB);
+            tryTex = TextureDatabaseRuntime::GetTexture(pTexname);
+            TextureDatabaseRuntime::Unregister(sampDB);
+
+            if (tryTex)
+                return tryTex;
+        }
+    }
+#endif
+
     RwTexDictionary *pCurrent = RwTexDictionaryGetCurrent();
 
     while (pCurrent)

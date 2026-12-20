@@ -84,6 +84,11 @@ struct VehicleSlot {
     float targetPos[3] = {};
     float targetQuat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // w, x, y, z (SA-MP wire order)
     float moveSpeed[3] = {};
+    float steerAngle = 0.0f;
+    float gasPedal = 0.0f;
+    float brakePedal = 0.0f;
+    float lastSyncTime = 0.0f;
+    float lastSectorPos[3] = {};
 };
 
 struct ObjectSlot {
@@ -520,8 +525,9 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
     VehicleSlot &vSlot = g_vehicles[sync.vehicleId];
     if (!IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
 
-    if (vSlot.active && vSlot.veh) {
+    if (vSlot.active && GetValidVehicle(vSlot)) {
         vSlot.hasSync = true;
+        vSlot.lastSyncTime = g_worldAnimTime;
         vSlot.targetPos[0] = sync.pos[0];
         vSlot.targetPos[1] = sync.pos[1];
         vSlot.targetPos[2] = sync.pos[2];
@@ -532,6 +538,10 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
         vSlot.moveSpeed[0] = sync.moveSpeed[0];
         vSlot.moveSpeed[1] = sync.moveSpeed[1];
         vSlot.moveSpeed[2] = sync.moveSpeed[2];
+        int16_t lr = (int16_t)sync.lrAnalog;
+        vSlot.steerAngle = -(float)lr / 128.0f * 0.55f;
+        vSlot.gasPedal = (sync.keys & 8) ? 1.0f : 0.0f;
+        vSlot.brakePedal = (sync.keys & 32) ? 1.0f : 0.0f;
         if (sync.carHealth > 0.0f && sync.carHealth <= 10000.0f) {
             vSlot.veh->m_nHealth = sync.carHealth;
         }
@@ -813,11 +823,40 @@ void UpdateAll(float dt) {
     if (alpha > 1.0f) alpha = 1.0f;
     if (alpha < 0.05f) alpha = 0.05f;
 
-    // 1. Update synced vehicles first
+    // 1. Update synced vehicles first (smooth dead-reckoning + slerp, zero per-frame Teleport stutter)
+    CPlayerPed *myPed = CWorld::Players[0].pPed;
+    CVehicle *localVeh = (myPed && myPed->m_nPedFlags.bInVehicle) ? myPed->m_pMyVehicle : nullptr;
+    float posAlpha = 1.0f - expf(-dt * 14.0f);
+    float rotAlpha = 1.0f - expf(-dt * 16.0f);
+    if (posAlpha > 1.0f) posAlpha = 1.0f;
+    if (rotAlpha > 1.0f) rotAlpha = 1.0f;
+    float gtaTickStep = dt * 50.0f;
+    if (gtaTickStep > 2.5f) gtaTickStep = 2.5f;
+
     for (int i = 0; i < kMaxVehicles; ++i) {
         VehicleSlot &slot = g_vehicles[i];
         if (!slot.active || !slot.hasSync) continue;
         if (!GetValidVehicle(slot)) { slot.active = false; continue; }
+
+        // Never fight the local player's own vehicle
+        if (slot.veh == localVeh) {
+            slot.hasSync = false;
+            continue;
+        }
+
+        // Expire stale sync cleanly when remote driver exits or stops syncing
+        float sinceSync = g_worldAnimTime - slot.lastSyncTime;
+        if (sinceSync > 1.5f) {
+            slot.hasSync = false;
+            continue;
+        }
+
+        // Dead-reckoning: advance targetPos smoothly by synced velocity between 30Hz packets
+        if (sinceSync < 0.25f) {
+            slot.targetPos[0] += slot.moveSpeed[0] * gtaTickStep;
+            slot.targetPos[1] += slot.moveSpeed[1] * gtaTickStep;
+            slot.targetPos[2] += slot.moveSpeed[2] * gtaTickStep;
+        }
 
         CVector cur = slot.veh->GetPosition();
         float dx = slot.targetPos[0] - cur.x;
@@ -825,16 +864,58 @@ void UpdateAll(float dt) {
         float dz = slot.targetPos[2] - cur.z;
         float distSq = dx * dx + dy * dy + dz * dz;
 
-        if (distSq > 25.0f) {
+        if (distSq > 36.0f) {
+            // Large teleport/warp (> 6m): snap cleanly
             slot.veh->Teleport(CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]), false);
-        } else if (distSq > 0.0004f) {
-            slot.veh->Teleport(CVector(cur.x + dx * alpha, cur.y + dy * alpha, cur.z + dz * alpha), false);
+            ApplySampQuatToMatrix(slot.veh->GetMatrix(), slot.targetQuat);
+            slot.lastSectorPos[0] = slot.targetPos[0];
+            slot.lastSectorPos[1] = slot.targetPos[1];
+            slot.lastSectorPos[2] = slot.targetPos[2];
+        } else {
+            // Smooth position blend directly on matrix (no Teleport physics reset!)
+            CVector newPos(cur.x + dx * posAlpha, cur.y + dy * posAlpha, cur.z + dz * posAlpha);
+            slot.veh->SetPosition(newPos);
+
+            // Smooth Slerp orientation from current matrix to targetQuat
+            RwMatrix curRwMat;
+            slot.veh->GetMatrix().CopyToRwMatrix(&curRwMat);
+            CQuaternion curQ;
+            curQ.Set(curRwMat);
+            curQ.Normalise();
+
+            CQuaternion tgtQ(-slot.targetQuat[1], -slot.targetQuat[2], -slot.targetQuat[3], slot.targetQuat[0]);
+            if (tgtQ.GetLengthSquared() > 0.0001f) {
+                tgtQ.Normalise();
+                CQuaternion blended;
+                blended.Slerp(curQ, tgtQ, rotAlpha);
+                blended.Normalise();
+                RwMatrix outMat;
+                blended.Get(&outMat);
+                CMatrix &m = slot.veh->GetMatrix();
+                m.xx = outMat.right.x; m.yx = outMat.right.y; m.zx = outMat.right.z;
+                m.xy = outMat.up.x;    m.yy = outMat.up.y;    m.zy = outMat.up.z;
+                m.xz = outMat.at.x;    m.yz = outMat.at.y;    m.zz = outMat.at.z;
+            }
+
+            // Refresh CWorld sector lists when vehicle moves > 2m so collisions & culling stay accurate
+            float sdx = newPos.x - slot.lastSectorPos[0];
+            float sdy = newPos.y - slot.lastSectorPos[1];
+            if (sdx * sdx + sdy * sdy > 4.0f) {
+                CWorld::Remove(slot.veh);
+                CWorld::Add(slot.veh);
+                slot.lastSectorPos[0] = newPos.x;
+                slot.lastSectorPos[1] = newPos.y;
+                slot.lastSectorPos[2] = newPos.z;
+            }
         }
 
-        ApplySampQuatToMatrix(slot.veh->GetMatrix(), slot.targetQuat);
+        slot.veh->m_vecMoveSpeed = CVector(slot.moveSpeed[0], slot.moveSpeed[1], slot.moveSpeed[2]);
+        slot.veh->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+        slot.veh->m_fSteerAngle = slot.steerAngle;
+        slot.veh->m_fGasPedal = slot.gasPedal;
+        slot.veh->m_fBrakePedal = slot.brakePedal;
         slot.veh->UpdateRwMatrix();
         slot.veh->UpdateRwFrame();
-        slot.veh->m_vecMoveSpeed = CVector(slot.moveSpeed[0], slot.moveSpeed[1], slot.moveSpeed[2]);
     }
 
     // 2. Update synced remote players
