@@ -546,7 +546,8 @@ void CHud::DrawVitalStats()
 void CHud::DrawRadar()
 {
 #ifdef SAMP_BUILD
-    if (!gMobileMenu.DisplayingMap && !CTouchInterface::GetWidget(CTouchInterface::WIDGET_RADAR))
+    // Replaced by the cross-platform 3D Perspective Minimap (Minimap3D); keep full-screen Pause Map intact.
+    if (!gMobileMenu.DisplayingMap)
         return;
 #endif
     if (CEntryExitManager::GetEnterState() == EE_ENTERING || CEntryExitManager::GetEnterState() == EE_CAMERA_FADE)

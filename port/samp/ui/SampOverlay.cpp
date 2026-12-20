@@ -1,4 +1,5 @@
 #include "SampOverlay.h"
+#include "Minimap3D.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/RealLifeProtocols.h"
@@ -1498,6 +1499,10 @@ void Render(int screenWidth, int screenHeight) {
     DrawScoreboard((float)screenWidth, (float)screenHeight);
     DrawDialogModal((float)screenWidth, (float)screenHeight);
     DrawCefDownloadCard((float)screenWidth, (float)screenHeight);
+
+    if (!g_hideHudHeld) {
+        Minimap3D::Render(screenWidth, screenHeight);
+    }
 
     ImGui::Render();
     g_wantCaptureMouse = io.WantCaptureMouse || g_dialog.active || g_chatInputOpen;
