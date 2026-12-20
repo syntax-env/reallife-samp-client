@@ -12,13 +12,6 @@ on:
         type: string
         default: ""
   push:
-    branches: [main]
-    paths:
-      - "port/ios/**"
-      - "port/samp/**"
-      - "thirdparty/raknet/**"
-      - "thirdparty/imgui/**"
-      - ".github/workflows/ios-ipa.yml"
     tags:
       - "ios-v*"
       - "v*"
