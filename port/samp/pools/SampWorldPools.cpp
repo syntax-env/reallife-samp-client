@@ -1,4 +1,5 @@
 #include "SampWorldPools.h"
+#include "samp_engine_hooks.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -342,6 +343,9 @@ void AddRemotePlayer(uint16_t playerId, uint8_t /*team*/, uint32_t skin,
 
     CPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, skin);
     if (!ped) return;
+    if (SampHook_UseCJWalk()) {
+        ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+    }
 
     ped->SetCharCreatedBy(2); // MISSION_CHAR (prevent GTA traffic AI from despawning)
     ped->Teleport(CVector(x, y, z), false);
@@ -459,6 +463,9 @@ void SetRemotePlayerSkin(uint16_t playerId, uint32_t skin) {
         CBaseModelInfo *mi = CModelInfo::GetModelInfo((int)skin);
         if (mi && mi->GetModelType() == 7 && mi->GetRwObject() != nullptr) {
             slot.ped->SetModelIndex(skin);
+            if (SampHook_UseCJWalk()) {
+                slot.ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+            }
         }
     }
 }

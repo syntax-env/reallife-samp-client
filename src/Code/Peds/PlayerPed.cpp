@@ -1,4 +1,7 @@
 #include "PlayerPed.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include <float.h>
 #include <string.h>
 #include "PedGroup.h"
@@ -1452,10 +1455,16 @@ void CPlayerPed::ProcessAnimGroups()
 
     if (bMotionHasFatAnims)
     {
-        if (nGroupChoice == ANIM_PLAYER_PED && GetPedType() == PEDTYPE_PLAYER2 &&
-            ((CPedModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))->GetMotionAnimGroup() != ANIM_PLAYER_PED)
+        bool bUsePedModelAnimGroup = (GetPedType() == PEDTYPE_PLAYER2);
+#ifdef SAMP_BUILD
+        if (!SampHook_UseCJWalk())
+            bUsePedModelAnimGroup = true;
+#endif
+        CPedModelInfo *pPedMI = (CPedModelInfo *)CModelInfo::GetModelInfo(GetModelIndex());
+        if (nGroupChoice == ANIM_PLAYER_PED && bUsePedModelAnimGroup && pPedMI &&
+            pPedMI->GetMotionAnimGroup() != ANIM_PLAYER_PED)
         {
-            requiredMotionGroup = ((CPedModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))->GetMotionAnimGroup();
+            requiredMotionGroup = pPedMI->GetMotionAnimGroup();
         }
         else
         {

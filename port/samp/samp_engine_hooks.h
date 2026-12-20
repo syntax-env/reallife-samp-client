@@ -50,3 +50,5 @@ void SampHook_OnRenderWorld();
 void SampHook_OnRender2D();
 bool SampHook_OnRenderPed(void *ped);
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
+bool SampHook_UseCJWalk();
+void SampHook_SetUseCJWalk(bool useCJWalk);

@@ -112,3 +112,13 @@ bool SampHook_OnRenderPed(void *ped) {
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y) {
     return g_hooks.on_touch_event ? g_hooks.on_touch_event(type, pointer_id, x, y) : false;
 }
+
+static bool g_sampUseCJWalk = false;
+
+bool SampHook_UseCJWalk() {
+    return g_sampUseCJWalk;
+}
+
+void SampHook_SetUseCJWalk(bool useCJWalk) {
+    g_sampUseCJWalk = useCJWalk;
+}

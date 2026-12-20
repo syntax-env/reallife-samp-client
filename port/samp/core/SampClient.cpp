@@ -813,6 +813,7 @@ static void RPC_OnInitGame(RPCParameters *params) {
     g_localPlayerId = playerId;
     g_inited = true;
     g_spawnsAvailable = iSpawnsAvailable;
+    SampHook_SetUseCJWalk(bUseCJWalk);
     strncpy(g_hostName, hostName, sizeof(g_hostName) - 1);
     g_hostName[sizeof(g_hostName) - 1] = '\0';
 
