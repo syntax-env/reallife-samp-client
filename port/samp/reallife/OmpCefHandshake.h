@@ -25,6 +25,7 @@ struct DownloadProgress {
 };
 
 void SetReadyCallback(ReadyCallback cb);
+void SetCacheDir(const char *dir);
 void Start(const char *host, uint16_t gamePort, int32_t playerId);
 void Stop();
 bool IsConnected();

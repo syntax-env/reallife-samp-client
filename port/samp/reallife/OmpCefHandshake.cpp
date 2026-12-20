@@ -26,12 +26,15 @@
 #include "zlib.h"
 #endif
 
+#include <sys/stat.h>
 #if defined(_WIN32)
+#include <direct.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using SocketHandle = SOCKET;
 static constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
 static void CloseSock(SocketHandle s) { if (s != INVALID_SOCKET) closesocket(s); }
+static void MakeDirSingle(const char *p) { _mkdir(p); }
 #else
 #include <arpa/inet.h>
 #include <errno.h>
@@ -43,6 +46,7 @@ static void CloseSock(SocketHandle s) { if (s != INVALID_SOCKET) closesocket(s);
 using SocketHandle = int;
 static constexpr SocketHandle kInvalidSocket = -1;
 static void CloseSock(SocketHandle s) { if (s >= 0) close(s); }
+static void MakeDirSingle(const char *p) { mkdir(p, 0755); }
 #endif
 
 #if defined(__ANDROID__)
@@ -515,11 +519,60 @@ static void PushServerEventJson(int32_t browserId, const std::string &eventName,
     g_sess.eventQueue.push_back(std::move(j));
 }
 
+static std::mutex g_cacheDirMutex;
+static std::string g_cacheDir = "cef_cache";
+
+static std::string GetCacheFilePath(const std::string &hash) {
+    if (hash.empty()) return "";
+    std::lock_guard<std::mutex> lk(g_cacheDirMutex);
+    if (g_cacheDir.empty()) return "";
+    std::string dir = g_cacheDir;
+    while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+    return dir + "/" + hash + ".pak";
+}
+
+static bool ReadCachedPak(const std::string &hash, uint64_t expectedSize, std::vector<uint8_t> &out) {
+    std::string path = GetCacheFilePath(hash);
+    if (path.empty()) return false;
+    FILE *fp = fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    if (sz <= 0 || (uint64_t)sz != expectedSize) {
+        fclose(fp);
+        return false;
+    }
+    fseek(fp, 0, SEEK_SET);
+    out.resize((size_t)sz);
+    size_t got = fread(out.data(), 1, (size_t)sz, fp);
+    fclose(fp);
+    return got == (size_t)sz;
+}
+
+static void WriteCachedPak(const std::string &hash, const uint8_t *data, size_t len) {
+    if (!data || len == 0 || hash.empty()) return;
+    std::string dir;
+    {
+        std::lock_guard<std::mutex> lk(g_cacheDirMutex);
+        dir = g_cacheDir;
+    }
+    if (dir.empty()) return;
+    MakeDirSingle(dir.c_str());
+    std::string path = GetCacheFilePath(hash);
+    if (path.empty()) return;
+    FILE *fp = fopen(path.c_str(), "wb");
+    if (!fp) return;
+    fwrite(data, 1, len, fp);
+    fclose(fp);
+}
+
 static SocketHandle CreateNonBlockingUdp() {
     SocketHandle s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == kInvalidSocket) return kInvalidSocket;
-    int rcvBuf = 2 * 1024 * 1024;
-    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&rcvBuf, sizeof(rcvBuf));
+    static const int kBufSizes[] = {2 * 1024 * 1024, 1024 * 1024, 512 * 1024, 256 * 1024};
+    for (int sz : kBufSizes) {
+        if (setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&sz, sizeof(sz)) == 0) break;
+    }
 #if defined(_WIN32)
     u_long mode = 1;
     ioctlsocket(s, FIONBIO, &mode);
@@ -679,17 +732,30 @@ static void DrainKcpLocked() {
             g_sess.activeFileName.clear();
             g_sess.activeFileReceived = 0;
             g_sess.activeFileTotal = 0;
+            size_t cachedHits = 0;
             for (const auto &kv : g_sess.manifest) {
-                g_sess.expectedFiles[kv.first] = kv.second;
                 g_sess.totalManifestBytes += kv.second.size;
+                std::vector<uint8_t> cachedBytes;
+                if (ReadCachedPak(kv.second.hash, kv.second.size, cachedBytes) &&
+                    LoadPakIntoVfsLocked(kv.second.resource, cachedBytes.data(), cachedBytes.size())) {
+                    g_sess.completed.insert(kv.first);
+                    g_sess.completedBytes += kv.second.size;
+                    cachedHits++;
+                    continue;
+                }
+                g_sess.expectedFiles[kv.first] = kv.second;
                 toReq.emplace_back(kv.second.resource, kv.second.path);
                 if (g_sess.activeFileName.empty()) {
                     g_sess.activeFileName = kv.second.path.empty() ? kv.second.resource : kv.second.path;
                     g_sess.activeFileTotal = kv.second.size;
                 }
             }
+            if (cachedHits > 0) {
+                CEF_LOGI("Loaded %zu/%zu CEF UI pack(s) from disk cache!", cachedHits, g_sess.manifest.size());
+            }
 
             if (toReq.empty()) {
+                if (g_sess.manifest.empty()) SetLastVfsErr("manifest_0");
                 FinishResourcesLocked();
             } else {
                 g_sess.downloadStarted = true;
@@ -766,7 +832,9 @@ static void DrainKcpLocked() {
 
             if (complete.size() == metaSize &&
                 EqualsIgnoreCase(sha256Hex(complete.data(), complete.size()), af.meta.hash)) {
-                LoadPakIntoVfsLocked(resName, complete.data(), complete.size());
+                if (LoadPakIntoVfsLocked(resName, complete.data(), complete.size())) {
+                    WriteCachedPak(af.meta.hash, complete.data(), complete.size());
+                }
                 g_sess.completed.insert(key);
                 g_sess.completedBytes += metaSize;
                 g_sess.expectedFiles.erase(key);
@@ -774,6 +842,8 @@ static void DrainKcpLocked() {
                 if (g_sess.completed.size() >= g_sess.manifest.size()) {
                     FinishResourcesLocked();
                 }
+            } else {
+                SetLastVfsErr("hash_" + std::to_string(complete.size()) + "/" + std::to_string(metaSize));
             }
         } else if (type == kTypeEmitEvent || type == kTypeEmitBrowserEvent) {
             int32_t browserId = 0;
@@ -1017,12 +1087,13 @@ static void WorkerLoop() {
                     } else if (idleMs > 12000) {
                         CEF_LOGW("CEF download stall timeout (%zu/%zu loaded) -> proceeding",
                                  g_sess.completed.size(), g_sess.manifest.size());
+                        SetLastVfsErr("stall_" + std::to_string(g_sess.completed.size()) + "/" + std::to_string(g_sess.manifest.size()));
                         FinishResourcesLocked();
                     }
                 }
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(g_sess.downloadStarted ? 2 : 10));
     }
 }
 
@@ -1467,6 +1538,11 @@ static void StartHttpBridge() {
 
 void SetReadyCallback(ReadyCallback cb) {
     g_sess.readyCb = cb;
+}
+
+void SetCacheDir(const char *dir) {
+    std::lock_guard<std::mutex> lk(g_cacheDirMutex);
+    g_cacheDir = (dir && dir[0]) ? std::string(dir) : std::string();
 }
 
 void Start(const char *host, uint16_t gamePort, int32_t playerId) {

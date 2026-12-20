@@ -853,6 +853,16 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     InitIosFileLogging();
+#ifdef SAMP_BUILD
+    {
+        NSString *cacheBase = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        if (cacheBase) {
+            NSString *cefCacheDir = [cacheBase stringByAppendingPathComponent:@"cef_cache"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:cefCacheDir withIntermediateDirectories:YES attributes:nil error:nil];
+            OmpCefHandshake::SetCacheDir(cefCacheDir.UTF8String);
+        }
+    }
+#endif
 
     // Configure AVAudioSession for OpenAL playback + SampVoice microphone capture
     AVAudioSession *session = [AVAudioSession sharedInstance];
