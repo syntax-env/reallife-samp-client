@@ -742,6 +742,22 @@ static LONG WINAPI GtasaWinCrashFilter(EXCEPTION_POINTERS *ep)
 }
 #endif
 
+static LONG WINAPI GtasaWinVectoredFilter(EXCEPTION_POINTERS *ep)
+{
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    // Ignore benign debugger/RPC/C++ EH notifications; log all fatal NTSTATUS errors (0xC000xxxx)
+    if ((code & 0xF0000000u) != 0xC0000000u)
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    static volatile LONG logged = 0;
+    if (InterlockedCompareExchange(&logged, 1, 0) == 0)
+    {
+        GtasaWinCrashFilter(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -750,6 +766,7 @@ int main(int argc, char **argv)
     timeBeginPeriod(1);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetUnhandledExceptionFilter(GtasaWinCrashFilter);
+    AddVectoredExceptionHandler(1, GtasaWinVectoredFilter);
 #endif
 
     const char *root = getenv("GTASA_DATA");

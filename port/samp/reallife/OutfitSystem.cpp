@@ -406,6 +406,38 @@ RwTexture* CreateRwTextureFromRGBA(const uint8_t* rgba, int width, int height, c
         return nullptr;
     }
 
+    // RenderWare's _rwOpenGLImageFindRasterFormat rounds non-power-of-two dimensions DOWN to POT,
+    // and OpenGLRasterNormalSetImage writes image->width * image->height bytes into raster->cpPixels
+    // without clamping. Ensure width & height are power-of-two <= 512 BEFORE creating the RwImage/RwRaster
+    // so image and raster dimensions always match 1:1 (zero heap buffer overflow).
+    auto toPotDown = [](int v) -> int {
+        int p = 1;
+        while ((p << 1) <= v && (p << 1) <= 512) p <<= 1;
+        return p;
+    };
+    int potW = toPotDown(width);
+    int potH = toPotDown(height);
+
+    std::vector<uint8_t> resized;
+    const uint8_t* uploadSrc = rgba;
+    if (potW != width || potH != height) {
+        resized.resize((size_t)potW * (size_t)potH * 4u);
+        for (int y = 0; y < potH; ++y) {
+            int sy = (y * height) / potH;
+            if (sy >= height) sy = height - 1;
+            const uint8_t* srcRow = rgba + (size_t)sy * (size_t)width * 4u;
+            uint8_t* dstRow = resized.data() + (size_t)y * (size_t)potW * 4u;
+            for (int x = 0; x < potW; ++x) {
+                int sx = (x * width) / potW;
+                if (sx >= width) sx = width - 1;
+                memcpy(dstRow + (size_t)x * 4u, srcRow + (size_t)sx * 4u, 4);
+            }
+        }
+        uploadSrc = resized.data();
+        width = potW;
+        height = potH;
+    }
+
     RwImage* img = RwImageCreate(width, height, 32);
     if (!img) return nullptr;
     if (!RwImageAllocatePixels(img)) {
@@ -415,11 +447,15 @@ RwTexture* CreateRwTextureFromRGBA(const uint8_t* rgba, int width, int height, c
 
     const int rowBytes = width * 4;
     for (int y = 0; y < height; ++y) {
-        memcpy(img->cpPixels + y * img->stride, rgba + y * rowBytes, (size_t)rowBytes);
+        memcpy(img->cpPixels + y * img->stride, uploadSrc + y * rowBytes, (size_t)rowBytes);
     }
 
     RwInt32 rwW = width, rwH = height, rwD = 32, rwFlags = 0;
     RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rwW, &rwH, &rwD, &rwFlags);
+    if (rwW != width || rwH != height) {
+        RwImageDestroy(img);
+        return nullptr;
+    }
     RwRaster* raster = RwRasterCreate(rwW, rwH, rwD, rwFlags);
     if (!raster) {
         RwImageDestroy(img);
