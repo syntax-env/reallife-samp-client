@@ -243,6 +243,18 @@ static void *GameThreadMain(void *arg)
     if (@available(iOS 10.0, *)) {
         cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
+    // Match Android WebView 1:1 viewport so CEF pages never shrink to iOS's 980px default or auto-zoom on input focus.
+    NSString *viewportJS =
+        @"(function(){var head=document.head||document.documentElement;if(!head)return;"
+        @"var vp=document.querySelector('meta[name=\"viewport\"]');"
+        @"if(!vp){vp=document.createElement('meta');vp.name='viewport';head.appendChild(vp);}"
+        @"vp.content='width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';"
+        @"})();";
+    WKUserScript *vpScript = [[WKUserScript alloc] initWithSource:viewportJS
+                                                    injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                                 forMainFrameOnly:NO];
+    [cfg.userContentController addUserScript:vpScript];
+
     self.cefWebView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:cfg];
     self.cefWebView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.cefWebView.navigationDelegate = self;
@@ -251,6 +263,11 @@ static void *GameThreadMain(void *arg)
     self.cefWebView.scrollView.backgroundColor = [UIColor clearColor];
     self.cefWebView.scrollView.bounces = NO;
     self.cefWebView.scrollView.scrollEnabled = NO;
+    self.cefWebView.scrollView.minimumZoomScale = 1.0;
+    self.cefWebView.scrollView.maximumZoomScale = 1.0;
+    self.cefWebView.scrollView.zoomScale = 1.0;
+    self.cefWebView.scrollView.showsHorizontalScrollIndicator = NO;
+    self.cefWebView.scrollView.showsVerticalScrollIndicator = NO;
     if (@available(iOS 11.0, *)) {
         self.cefWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     }
@@ -301,26 +318,6 @@ static void *GameThreadMain(void *arg)
            webView.URL.absoluteString.UTF8String ?: "",
            webView.frame.size.width, webView.frame.size.height);
     if (self.cefStatusLabel) self.cefStatusLabel.hidden = YES;
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        NSString *js = @"(function(){try{"
-            @"var fs=document.querySelectorAll('iframe');"
-            @"if(fs.length===0){return 'iframes=0 body='+document.body.innerHTML.length;}"
-            @"var f=fs[0];var d=f.contentDocument;var bl=d&&d.body?d.body.innerHTML.length:-1;"
-            @"var rs=d?d.readyState:'?';var du=d?d.URL:'?';"
-            @"return 'if='+fs.length+' rs='+rs+' bl='+bl+' du='+du;"
-            @"}catch(e){return 'jsErr='+e.message;}})()";
-        [webView evaluateJavaScript:js completionHandler:^(id res, NSError *err) {
-            NSString *msg = err ? [NSString stringWithFormat:@"evalErr=%@", err.localizedDescription]
-                                : [NSString stringWithFormat:@"DOM: %@", res ?: @"nil"];
-            printf("[GTASA-iOS] %s\n", msg.UTF8String);
-            if (![msg containsString:@"bl=0"] && ![msg containsString:@"bl=-1"] && !err && ![msg containsString:@"iframes=0"]) {
-                if (self.cefStatusLabel) self.cefStatusLabel.hidden = YES;
-            } else {
-                [self showCefDebugBanner:msg];
-            }
-        }];
-    });
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
