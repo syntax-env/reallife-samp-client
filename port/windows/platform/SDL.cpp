@@ -143,8 +143,18 @@ static int32_t SdlScancodeToWinVk(SDL_Scancode sc)
     case SDL_SCANCODE_DOWN: return 0x28;
     case SDL_SCANCODE_GRAVE: return 0xC0;
     case SDL_SCANCODE_SLASH: return 0xBF;
+    case SDL_SCANCODE_LSHIFT:
+    case SDL_SCANCODE_RSHIFT: return 0x10;
+    case SDL_SCANCODE_LCTRL:
+    case SDL_SCANCODE_RCTRL: return 0x11;
     case SDL_SCANCODE_LALT:
     case SDL_SCANCODE_RALT: return 0x12;
+    case SDL_SCANCODE_CAPSLOCK: return 0x14;
+    case SDL_SCANCODE_KP_PLUS: return 0x6B;
+    case SDL_SCANCODE_KP_2: return 0x62;
+    case SDL_SCANCODE_KP_4: return 0x64;
+    case SDL_SCANCODE_KP_6: return 0x66;
+    case SDL_SCANCODE_KP_8: return 0x68;
     default: return 0;
     }
 }
@@ -225,6 +235,10 @@ static void SendMouseWheel(int amount)
 void AND_TouchInitialize() {}
 int OS_PointerGetNumber() { return 1; }
 
+#ifdef GTASA_WINDOWS
+extern void LIB_PointerSyncImmediate(int deviceIndex, int x, int y);
+#endif
+
 void OS_PointerLock(bool bLock)
 {
 #ifdef SAMP_BUILD
@@ -236,7 +250,15 @@ void OS_PointerLock(bool bLock)
     {
         int x = __sync_lock_test_and_set(&LockedMoveX, 0);
         int y = __sync_lock_test_and_set(&LockedMoveY, 0);
-        SendMouseMove(OS_ScreenGetWidth() / 2 + x, OS_ScreenGetHeight() / 2 + y);
+        int targetX = OS_ScreenGetWidth() / 2 + x;
+        int targetY = OS_ScreenGetHeight() / 2 + y;
+        MouseX = targetX;
+        MouseY = targetY;
+#ifdef GTASA_WINDOWS
+        LIB_PointerSyncImmediate(0, targetX, targetY);
+#else
+        SendMouseMove(targetX, targetY);
+#endif
     }
 }
 
@@ -446,7 +468,7 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                 break;
             }
 #if defined(_WIN32) && defined(SAMP_BUILD)
-            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_F8)
+            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_F11)
             {
                 CefWebView2Win::ToggleVisible();
                 break;
@@ -488,7 +510,11 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             case SDL_SCANCODE_END: sk = SAMP_KEY_END; break;
             case SDL_SCANCODE_TAB: sk = SAMP_KEY_TAB; break;
             case SDL_SCANCODE_F6: sk = SAMP_KEY_F6; break;
-            case SDL_SCANCODE_T: sk = SAMP_KEY_T; break;
+            case SDL_SCANCODE_F7: sk = SAMP_KEY_F7; break;
+            case SDL_SCANCODE_F9: sk = SAMP_KEY_F9; break;
+            case SDL_SCANCODE_F10: sk = SAMP_KEY_F10; break;
+            case SDL_SCANCODE_T:
+            case SDL_SCANCODE_GRAVE: sk = SAMP_KEY_T; break;
             case SDL_SCANCODE_SLASH: sk = SAMP_KEY_SLASH; break;
             default: break;
             }
@@ -681,6 +707,7 @@ void nvGetSystemCapabilities(NvSysCaps *syscaps, bool getGLESFeatures)
 
 #ifdef _WIN32
 #include <windows.h>
+#include <mmsystem.h>
 static LONG WINAPI GtasaWinCrashFilter(EXCEPTION_POINTERS *ep)
 {
     uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
@@ -719,6 +746,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 #ifdef _WIN32
+    timeBeginPeriod(1);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetUnhandledExceptionFilter(GtasaWinCrashFilter);
 #endif
@@ -783,5 +811,8 @@ int main(int argc, char **argv)
     NVEventAppMain(1, argv);
 
     SDL_Quit();
+#ifdef _WIN32
+    timeEndPeriod(1);
+#endif
     return 0;
 }

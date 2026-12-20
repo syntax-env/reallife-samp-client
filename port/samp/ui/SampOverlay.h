@@ -89,6 +89,9 @@ enum SampKey {
     SAMP_KEY_END,
     SAMP_KEY_TAB,
     SAMP_KEY_F6,
+    SAMP_KEY_F7,
+    SAMP_KEY_F9,
+    SAMP_KEY_F10,
     SAMP_KEY_T,
     SAMP_KEY_SLASH,
 };

@@ -10,11 +10,21 @@
 #define AND_TIME_BAD_USEC_STEP 0.00033
 #define AND_TIME_PRINT_INTERVAL 5.0
 
+#ifdef GTASA_WINDOWS
+#include <windows.h>
+static LARGE_INTEGER g_qpcFreq;
+static LARGE_INTEGER g_qpcBase;
+#endif
+
 double base_time;
 timeval last_tv;
 
 void AND_TimeInitialize()
 {
+#ifdef GTASA_WINDOWS
+    QueryPerformanceFrequency(&g_qpcFreq);
+    QueryPerformanceCounter(&g_qpcBase);
+#endif
     timeval tv;
     gettimeofday(&tv, NULL);
     base_time = tv.tv_sec + tv.tv_usec / 1000000.0;
@@ -28,6 +38,16 @@ unsigned int OS_TimeMS()
 
 double OS_TimeAccurate()
 {
+#ifdef GTASA_WINDOWS
+    if (g_qpcFreq.QuadPart == 0)
+    {
+        QueryPerformanceFrequency(&g_qpcFreq);
+        QueryPerformanceCounter(&g_qpcBase);
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (double)(now.QuadPart - g_qpcBase.QuadPart) / (double)g_qpcFreq.QuadPart;
+#else
     timeval tv;
     gettimeofday(&tv, NULL);
     double current_time = tv.tv_sec;
@@ -48,6 +68,7 @@ double OS_TimeAccurate()
         lastPrint = current_time;
     }
     return current_time - base_time;
+#endif
 }
 
 void OS_GetDateTime(DateTime *ret)
@@ -68,5 +89,12 @@ void OS_GetDateTime(DateTime *ret)
 
 void OS_ThreadSleep(int uS)
 {
+#ifdef GTASA_WINDOWS
+    if (uS <= 0)
+        SwitchToThread();
+    else
+        Sleep((DWORD)((uS + 999) / 1000));
+#else
     usleep(uS);
+#endif
 }

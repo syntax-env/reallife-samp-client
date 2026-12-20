@@ -211,8 +211,9 @@ void DoGameState()
 #endif
 
         float microsecondsPassed = CTimer::GetCurrentTimeInCycles() / (CTimer::GetCyclesPerMillisecond() * 0.001f);
+        float targetUs = 1000000.0f / RsGlobal.maxFPS;
 
-        if (RwInitialized && microsecondsPassed > 1000000.0f / RsGlobal.maxFPS)
+        if (RwInitialized && microsecondsPassed >= targetUs)
         {
             UpdateInput();
 
@@ -220,7 +221,15 @@ void DoGameState()
         }
         else
         {
+#ifdef GTASA_WINDOWS
+            float remainUs = targetUs - microsecondsPassed;
+            if (remainUs > 2000.0f)
+                OS_ThreadSleep(1000);
+            else
+                OS_ThreadSleep(0);
+#else
             OS_ThreadSleep(100);
+#endif
         }
 
         break;

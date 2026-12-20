@@ -526,7 +526,11 @@ bool OS_ApplicationTick(float delta)
         return false;
     }
 
+#ifdef GTASA_WINDOWS
+    OS_ThreadSleep(1000);
+#else
     OS_ThreadSleep(5000);
+#endif
 
     return true;
 }

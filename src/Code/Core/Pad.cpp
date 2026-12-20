@@ -1249,6 +1249,10 @@ int16 CPad::GetPedWalkLeftRight()
     {
         if (ABS(vecTouch.x) > PAD_TOUCH_STICK_DEADZONE)
             CWidgetHelpText::ConditionSatisfied(CWidgetHelpText::CONDITION_FLAG_MOVE_CARL);
+#ifdef GTASA_WINDOWS
+        if (LIB_KeyboardIsDown(KK_LEFTALT))
+            return (int16)(vecTouch.x * 0.45f);
+#endif
         return vecTouch.x;
     }
 
@@ -1271,6 +1275,10 @@ int16 CPad::GetPedWalkUpDown()
     {
         if (ABS(vecTouch.y) > PAD_TOUCH_STICK_DEADZONE)
             CWidgetHelpText::ConditionSatisfied(CWidgetHelpText::CONDITION_FLAG_MOVE_CARL);
+#ifdef GTASA_WINDOWS
+        if (LIB_KeyboardIsDown(KK_LEFTALT))
+            return (int16)(vecTouch.y * 0.45f);
+#endif
         return vecTouch.y;
     }
 

@@ -441,9 +441,11 @@ static void PackInCarKeys(uint16_t &lr, uint16_t &ud, uint16_t &keys) {
 
     lr = (uint16_t)pad->GetSteeringLeftRight();
     ud = (uint16_t)pad->GetSteeringUpDown();
+    if (pad->GetCarGunFired(false, false)) keys |= 4;   // KEY_FIRE (vehicle attack / nitro)
     if (pad->GetAccelerate() > 0) keys |= 8;            // KEY_SPRINT (accelerate)
     if (pad->GetExitVehicle()) keys |= 16;              // KEY_SECONDARY_ATTACK
     if (pad->GetBrake() > 0) keys |= 32;                // KEY_JUMP (brake/reverse)
+    if (pad->GetHandBrake()) keys |= 128;               // KEY_HANDBRAKE
     if (pad->GetHorn(false)) keys |= 2;                 // KEY_CROUCH (horn)
     keys |= (g_rawHeldKeys | g_rawLatchedKeys);
     g_rawLatchedKeys = 0;
@@ -2282,9 +2284,9 @@ static void OnGameProcess() {
     }
     SampOverlay::UpdateStats(stats);
 
-    // Send On-Foot / In-Car / Passenger sync every 2 frames (~30 Hz at 60 FPS) once spawned
+    // Send On-Foot / In-Car / Passenger sync every 2 frames (~30 Hz at 60 FPS) or immediately on discrete key tap
     if (g_spawned) {
-        if ((g_frameCount % 2) == 0) {
+        if ((g_frameCount % 2) == 0 || g_rawLatchedKeys != 0 || g_pendingExKey != 0) {
             SendLocalSync();
         }
         if ((g_frameCount % 6) == 0) {
@@ -2344,14 +2346,21 @@ void RegisterClientHooks() {
 void OnRawKey(int vkCode, bool pressed) {
     uint16_t mask = 0;
     switch (vkCode) {
-    case 0x09: mask = 1; break;    // TAB -> KEY_ACTION
-    case 'C':  mask = 2; break;    // C -> KEY_CROUCH
+    case 0x09: mask = 1; break;     // TAB -> KEY_ACTION
+    case 'C':
+    case 0x14: mask = 2; break;     // C / CapsLock -> KEY_CROUCH / KEY_HORN
+    case 0x11: mask = 4; break;     // Ctrl -> KEY_FIRE
     case 'F':
-    case 0x0D: mask = 16; break;   // F / Enter -> KEY_SECONDARY_ATTACK
-    case 'E':  mask = 64; break;   // E -> KEY_LOOK_RIGHT
-    case 'Q':  mask = 256; break;  // Q -> KEY_LOOK_LEFT
-    case '2':  mask = 512; break;  // 2 -> KEY_SUBMISSION
-    case 0x12: mask = 1024; break; // Alt -> KEY_WALK
+    case 0x0D: mask = 16; break;    // F / Enter -> KEY_SECONDARY_ATTACK
+    case 'E':  mask = 64; break;    // E -> KEY_LOOK_RIGHT
+    case 'Q':  mask = 256; break;   // Q -> KEY_LOOK_LEFT
+    case '2':
+    case 0x6B: mask = 512; break;   // 2 / Num+ -> KEY_SUBMISSION
+    case 0x12: mask = 1024; break;  // Alt -> KEY_WALK
+    case 0x68: mask = 2048; break;  // Num8 -> KEY_ANALOG_UP
+    case 0x62: mask = 4096; break;  // Num2 -> KEY_ANALOG_DOWN
+    case 0x64: mask = 8192; break;  // Num4 -> KEY_ANALOG_LEFT
+    case 0x66: mask = 16384; break; // Num6 -> KEY_ANALOG_RIGHT
     default: break;
     }
     if (mask != 0) {

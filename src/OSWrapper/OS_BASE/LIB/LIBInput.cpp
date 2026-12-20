@@ -8,6 +8,17 @@
 #include "OSWrapper/OS_BASE/OS/OSTime.h"
 #include "OSWrapper/OS_BASE/LIB/LIBInput.h"
 #include <stdlib.h>
+#ifdef GTASA_WINDOWS
+#include <pthread.h>
+static pthread_mutex_t g_libInputMutex = PTHREAD_MUTEX_INITIALIZER;
+struct LibInputLock {
+    LibInputLock() { pthread_mutex_lock(&g_libInputMutex); }
+    ~LibInputLock() { pthread_mutex_unlock(&g_libInputMutex); }
+};
+#define LIB_INPUT_LOCK() LibInputLock _libInputLockGuard
+#else
+#define LIB_INPUT_LOCK() ((void)0)
+#endif
 
 inline bool IsDownState(OSPointerState state)
 {
@@ -199,6 +210,7 @@ extern bool resetPointer;
 // Once a frame: from the app (fromApp), or from the OS wrapper until the app has called it
 void LIB_InputUpdate(int fromApp)
 {
+    LIB_INPUT_LOCK();
     if (!fromApp && inputUpdateFromApp)
         return;
     inputUpdateFromApp = fromApp != 0;
@@ -220,59 +232,76 @@ void LIB_InputUpdate(int fromApp)
 
 void LIB_InputEvent(OSEventType type, void *data)
 {
-    switch (type)
     {
-    case OSET_PointerButton:
-    {
-        const OS_PointerButtonEventInfo *info = (const OS_PointerButtonEventInfo *)data;
-        ButtonContainer<3> &pointer = pointers[info->deviceId];
-        pointer.HandleButton(info->state, info->buttonId, info->time, info->force);
-        pointer.HandleMove(info->x, info->y, info->force);
-        break;
-    }
-    case OSET_PointerMove:
-    {
-        const OS_PointerMoveEventInfo *info = (const OS_PointerMoveEventInfo *)data;
-        ButtonContainer<3> &pointer = pointers[info->deviceId];
-        pointer.HandleMove(info->x, info->y, info->force);
-        break;
-    }
-    case OSET_PointerWheel:
-    {
-        const OS_PointerWheelInfo *info = (const OS_PointerWheelInfo *)data;
-        ButtonContainer<3> &pointer = pointers[info->deviceId];
-        pointer.AccumulatedWheelDelta += info->fWheelDelta;
-        break;
-    }
-    case OSET_KeyboardDown:
-    {
-        const OS_KeyboardEventInfo *info = (const OS_KeyboardEventInfo *)data;
-        keys.HandleButton(OSPS_ButtonPressed, info->key, OS_TimeAccurate(), 0.0f);
-        break;
-    }
-    case OSET_KeyboardUp:
-    {
-        const OS_KeyboardEventInfo *info = (const OS_KeyboardEventInfo *)data;
-        keys.HandleButton(OSPS_ButtonReleased, info->key, OS_TimeAccurate(), 0.0f);
-        break;
-    }
-    case OSET_GamepadButtonDown:
-    {
-        const OS_GamepadButtonEventInfo *info = (const OS_GamepadButtonEventInfo *)data;
-        gamepads[info->padId].HandleButton(OSPS_ButtonPressed, info->buttonId, OS_TimeAccurate(), 0.0f);
-        break;
-    }
-    case OSET_GamepadButtonUp:
-    {
-        const OS_GamepadButtonEventInfo *info = (const OS_GamepadButtonEventInfo *)data;
-        gamepads[info->padId].HandleButton(OSPS_ButtonReleased, info->buttonId, OS_TimeAccurate(), 0.0f);
-        break;
-    }
-    default:
-        break;
+        LIB_INPUT_LOCK();
+        switch (type)
+        {
+        case OSET_PointerButton:
+        {
+            const OS_PointerButtonEventInfo *info = (const OS_PointerButtonEventInfo *)data;
+            ButtonContainer<3> &pointer = pointers[info->deviceId];
+            pointer.HandleButton(info->state, info->buttonId, info->time, info->force);
+            pointer.HandleMove(info->x, info->y, info->force);
+            break;
+        }
+        case OSET_PointerMove:
+        {
+            const OS_PointerMoveEventInfo *info = (const OS_PointerMoveEventInfo *)data;
+            ButtonContainer<3> &pointer = pointers[info->deviceId];
+            pointer.HandleMove(info->x, info->y, info->force);
+            break;
+        }
+        case OSET_PointerWheel:
+        {
+            const OS_PointerWheelInfo *info = (const OS_PointerWheelInfo *)data;
+            ButtonContainer<3> &pointer = pointers[info->deviceId];
+            pointer.AccumulatedWheelDelta += info->fWheelDelta;
+            break;
+        }
+        case OSET_KeyboardDown:
+        {
+            const OS_KeyboardEventInfo *info = (const OS_KeyboardEventInfo *)data;
+            keys.HandleButton(OSPS_ButtonPressed, info->key, OS_TimeAccurate(), 0.0f);
+            break;
+        }
+        case OSET_KeyboardUp:
+        {
+            const OS_KeyboardEventInfo *info = (const OS_KeyboardEventInfo *)data;
+            keys.HandleButton(OSPS_ButtonReleased, info->key, OS_TimeAccurate(), 0.0f);
+            break;
+        }
+        case OSET_GamepadButtonDown:
+        {
+            const OS_GamepadButtonEventInfo *info = (const OS_GamepadButtonEventInfo *)data;
+            gamepads[info->padId].HandleButton(OSPS_ButtonPressed, info->buttonId, OS_TimeAccurate(), 0.0f);
+            break;
+        }
+        case OSET_GamepadButtonUp:
+        {
+            const OS_GamepadButtonEventInfo *info = (const OS_GamepadButtonEventInfo *)data;
+            gamepads[info->padId].HandleButton(OSPS_ButtonReleased, info->buttonId, OS_TimeAccurate(), 0.0f);
+            break;
+        }
+        default:
+            break;
+        }
     }
     OS_ApplicationEvent(type, data);
 }
+
+#ifdef GTASA_WINDOWS
+void LIB_PointerSyncImmediate(int deviceIndex, int x, int y)
+{
+    if (deviceIndex >= 0 && deviceIndex < 4)
+    {
+        LIB_INPUT_LOCK();
+        pointers[deviceIndex].systemX = x;
+        pointers[deviceIndex].systemY = y;
+        pointers[deviceIndex].curX = x;
+        pointers[deviceIndex].curY = y;
+    }
+}
+#endif
 
 // Only the first two of the four pointers can be read (here and below)
 int LIB_PointerGetCoordinates(int deviceIndex, int *x, int *y, float *force)

@@ -381,9 +381,16 @@ static void SendDialogResp(uint8_t response) {
     }
 }
 
+static int g_chatVisMode = 0; // 0 = full, 1 = no background, 2 = hidden (SA-MP F7)
+static bool g_killFeedVisible = true; // SA-MP F9 toggle
+static bool g_hideHudHeld = false; // SA-MP F10 hold to hide HUD
+
 static void DrawChatWindow(float sw, float sh) {
     // When Aurora CEF UI is active, hide fallback ImGui chat unless chat input is open
     if (OmpCefHandshake::IsResourcesReady() && !g_chatInputOpen) {
+        return;
+    }
+    if ((g_chatVisMode == 2 || g_hideHudHeld) && !g_chatInputOpen) {
         return;
     }
     float chatW = sw * 0.44f;
@@ -394,8 +401,10 @@ static void DrawChatWindow(float sw, float sh) {
 
     ImGui::SetNextWindowPos(ImVec2(14.0f, 12.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(chatW, chatH), ImGuiCond_Always);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.04f, 0.06f, 0.48f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.12f));
+    float bgAlpha = (g_chatVisMode == 1 && !g_chatInputOpen) ? 0.0f : 0.48f;
+    float borderAlpha = (g_chatVisMode == 1 && !g_chatInputOpen) ? 0.0f : 0.12f;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.04f, 0.06f, bgAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, borderAlpha));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
 
@@ -1429,7 +1438,7 @@ void Render(int screenWidth, int screenHeight) {
                         g_selectedListItem++;
                     }
                 } else if (g_chatInputOpen) {
-                    if (k == SAMP_KEY_ESCAPE) {
+                    if (k == SAMP_KEY_ESCAPE || k == SAMP_KEY_F6) {
                         g_chatInputOpen = false;
                         g_chatInputBuf[0] = '\0';
                         io.KeysDown[SAMP_KEY_ESCAPE] = false;
@@ -1448,10 +1457,12 @@ void Render(int screenWidth, int screenHeight) {
 
     ImGui::NewFrame();
 
-    DrawNametags();
-    DrawTextLabels3D();
-    DrawTextDraws((float)screenWidth, (float)screenHeight);
-    DrawGameText((float)screenWidth, (float)screenHeight);
+    if (!g_hideHudHeld) {
+        DrawNametags();
+        DrawTextLabels3D();
+        DrawTextDraws((float)screenWidth, (float)screenHeight);
+        DrawGameText((float)screenWidth, (float)screenHeight);
+    }
     {
         KillFxHudBanner kb = RealLifeProtocols::GetKillFxBanner();
         if (kb.active && kb.alpha > 0.01f) {
@@ -1478,8 +1489,12 @@ void Render(int screenWidth, int screenHeight) {
         }
     }
     DrawChatWindow((float)screenWidth, (float)screenHeight);
-    DrawStatusPill((float)screenWidth);
-    DrawKillFeed((float)screenWidth);
+    if (!g_hideHudHeld) {
+        DrawStatusPill((float)screenWidth);
+        if (g_killFeedVisible) {
+            DrawKillFeed((float)screenWidth);
+        }
+    }
     DrawScoreboard((float)screenWidth, (float)screenHeight);
     DrawDialogModal((float)screenWidth, (float)screenHeight);
     DrawCefDownloadCard((float)screenWidth, (float)screenHeight);
@@ -1519,10 +1534,26 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
 bool OnKeyEvent(int sampKey, bool pressed) {
     if (sampKey == SAMP_KEY_NONE) return false;
 
-    // Hotkeys to open chat or toggle scoreboard when not already in a dialog or typing
+    // F10: hide HUD while held (SA-MP PC)
+    if (sampKey == SAMP_KEY_F10) {
+        g_hideHudHeld = pressed;
+        return true;
+    }
+
+    // TAB: hold-to-view scoreboard (SA-MP PC) when not in dialog/chat
+    if (sampKey == SAMP_KEY_TAB && !g_dialog.active && !g_chatInputOpen) {
+        g_scoreboardOpen = pressed;
+        return true;
+    }
+
+    // Hotkeys to open chat or toggle HUD elements when not already in a dialog or typing
     if (pressed && !g_dialog.active && !g_chatInputOpen) {
-        if (sampKey == SAMP_KEY_TAB) {
-            g_scoreboardOpen = !g_scoreboardOpen;
+        if (sampKey == SAMP_KEY_F7) {
+            g_chatVisMode = (g_chatVisMode + 1) % 3;
+            return true;
+        }
+        if (sampKey == SAMP_KEY_F9) {
+            g_killFeedVisible = !g_killFeedVisible;
             return true;
         }
         if (sampKey == SAMP_KEY_ESCAPE && g_tdSelectActive) {

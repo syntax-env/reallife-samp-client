@@ -296,7 +296,34 @@ bool CHIDKeyboard::InternalIsDoubleTapped(HIDMapping Mapping)
 
 bool CHIDKeyboard::InternalIsJustPressed(HIDMapping Mapping)
 {
+#ifdef GTASA_WINDOWS
+    for (int i = 0; i < m_Mappings.n(); i++)
+    {
+        if (m_Mappings[i].mapping == Mapping)
+        {
+            if (m_Mappings[i].key < KK_MAX)
+            {
+                if (LIB_KeyboardState(m_Mappings[i].key) == OSPS_ButtonPressed)
+                    return true;
+            }
+            else if (m_Mappings[i].MouseButton == LEFT_MOUSE_BUTTON ||
+                     m_Mappings[i].MouseButton == RIGHT_MOUSE_BUTTON ||
+                     m_Mappings[i].MouseButton == MIDDLE_MOUSE_BUTTON)
+            {
+                if (LIB_PointerGetButton(0, m_Mappings[i].MouseButton) == OSPS_ButtonPressed)
+                    return true;
+            }
+            else if ((m_Mappings[i].MouseButton == MOUSE_WHEEL_FORWARD && LIB_PointerGetWheel(0) > 0.0f) ||
+                     (m_Mappings[i].MouseButton == MOUSE_WHEEL_BACKWARD && LIB_PointerGetWheel(0) < 0.0f))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+#else
     return InternalIsReleased(Mapping);
+#endif
 }
 
 bool CHIDKeyboard::InternalIsPressed(HIDMapping Mapping, float *pfValueOut)
@@ -335,20 +362,29 @@ bool CHIDKeyboard::InternalIsPressed(HIDMapping Mapping, float *pfValueOut)
 
 bool CHIDKeyboard::InternalIsReleased(HIDMapping Mapping)
 {
+#ifdef GTASA_WINDOWS
+    // On PC, discrete actions (Jump, Enter Car, Crouch, Camera, Radio, Menu, etc.) must fire
+    // immediately on key-down (OSPS_ButtonPressed), not on key-release like mobile touch taps.
+    // Only targeting exit (releasing RMB) genuinely checks OSPS_ButtonReleased.
+    OSPointerState triggerState =
+        (Mapping == HID_MAPPING_ENTER_AND_EXIT_TARGETING) ? OSPS_ButtonReleased : OSPS_ButtonPressed;
+#else
+    OSPointerState triggerState = OSPS_ButtonReleased;
+#endif
     for (int i = 0; i < m_Mappings.n(); i++)
     {
         if (m_Mappings[i].mapping == Mapping)
         {
             if (m_Mappings[i].key < KK_MAX)
             {
-                if (LIB_KeyboardState(m_Mappings[i].key) == OSPS_ButtonReleased)
+                if (LIB_KeyboardState(m_Mappings[i].key) == triggerState)
                     return true;
             }
             else if (m_Mappings[i].MouseButton == LEFT_MOUSE_BUTTON ||
                      m_Mappings[i].MouseButton == RIGHT_MOUSE_BUTTON ||
                      m_Mappings[i].MouseButton == MIDDLE_MOUSE_BUTTON)
             {
-                if (LIB_PointerGetButton(0, m_Mappings[i].MouseButton) == OSPS_ButtonReleased)
+                if (LIB_PointerGetButton(0, m_Mappings[i].MouseButton) == triggerState)
                     return true;
             }
             else if ((m_Mappings[i].MouseButton == MOUSE_WHEEL_FORWARD && LIB_PointerGetWheel(0) > 0.0f) ||

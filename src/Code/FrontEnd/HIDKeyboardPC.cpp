@@ -32,6 +32,16 @@ void CHIDKeyboardPC::DoDefaultMappings()
     AddMapping(KK_D, HID_MAPPING_VEHICLE_STEER_X, false, (MouseButtons)-1);
     AddMapping(KK_A, HID_MAPPING_VEHICLE_STEER_LEFT, false, (MouseButtons)-1);
     AddMapping(KK_D, HID_MAPPING_VEHICLE_STEER_RIGHT, false, (MouseButtons)-1);
+    AddMapping(KK_ARROWLEFT, HID_MAPPING_VEHICLE_STEER_X, true, (MouseButtons)-1);
+    AddMapping(KK_ARROWRIGHT, HID_MAPPING_VEHICLE_STEER_X, false, (MouseButtons)-1);
+    AddMapping(KK_ARROWLEFT, HID_MAPPING_VEHICLE_STEER_LEFT, false, (MouseButtons)-1);
+    AddMapping(KK_ARROWRIGHT, HID_MAPPING_VEHICLE_STEER_RIGHT, false, (MouseButtons)-1);
+    AddMapping(KK_ARROWUP, HID_MAPPING_VEHICLE_STEER_Y, true, (MouseButtons)-1);
+    AddMapping(KK_ARROWDOWN, HID_MAPPING_VEHICLE_STEER_Y, false, (MouseButtons)-1);
+    AddMapping(KK_NP8, HID_MAPPING_VEHICLE_STEER_Y, true, (MouseButtons)-1);
+    AddMapping(KK_NP2, HID_MAPPING_VEHICLE_STEER_Y, false, (MouseButtons)-1);
+    AddMapping(KK_NP4, HID_MAPPING_TURRET_LEFT, false, (MouseButtons)-1);
+    AddMapping(KK_NP6, HID_MAPPING_TURRET_RIGHT, false, (MouseButtons)-1);
 
     // Core on-foot & combat (Space=Sprint, Shift=Jump, LMB/LCtrl=Fire, RMB=Aim, Q/E/Wheel=Weapons, C=Crouch)
     AddMapping(KK_SPACE, HID_MAPPING_SPRINT, false, (MouseButtons)-1);
@@ -41,6 +51,7 @@ void CHIDKeyboardPC::DoDefaultMappings()
     AddMapping(KK_MAX, HID_MAPPING_ATTACK, false, LEFT_MOUSE_BUTTON);
     AddMapping(KK_LEFTCONTROL, HID_MAPPING_ATTACK, false, (MouseButtons)-1);
     AddMapping(KK_MAX, HID_MAPPING_ENTER_AND_EXIT_TARGETING, false, RIGHT_MOUSE_BUTTON);
+    AddMapping(KK_DELETE, HID_MAPPING_ENTER_AND_EXIT_TARGETING, false, (MouseButtons)-1);
     AddMapping(KK_Q, HID_MAPPING_PREV_WEAPON, false, (MouseButtons)-1);
     AddMapping(KK_E, HID_MAPPING_NEXT_WEAPON, false, (MouseButtons)-1);
     AddMapping(KK_MAX, HID_MAPPING_NEXT_WEAPON, false, MOUSE_WHEEL_FORWARD);
@@ -63,6 +74,7 @@ void CHIDKeyboardPC::DoDefaultMappings()
     AddMapping(KK_MAX, HID_MAPPING_VEHICLE_LOOK_BACK, false, MIDDLE_MOUSE_BUTTON);
     AddMapping(KK_MAX, HID_MAPPING_NITRO, false, LEFT_MOUSE_BUTTON);
     AddMapping(KK_LEFTCONTROL, HID_MAPPING_NITRO, false, (MouseButtons)-1);
+    AddMapping(KK_LEFTALT, HID_MAPPING_NITRO, false, (MouseButtons)-1);
     AddMapping(KK_2, HID_MAPPING_MISSION_START_AND_CANCEL, false, (MouseButtons)-1);
     AddMapping(KK_2, HID_MAPPING_MISSION_START_AND_CANCEL_VIGILANTE, false, (MouseButtons)-1);
     AddMapping(KK_PLUS, HID_MAPPING_MISSION_START_AND_CANCEL, false, (MouseButtons)-1);
