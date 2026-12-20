@@ -3004,6 +3004,7 @@ void OnRawKey(int vkCode, bool pressed) {
     case 'C':
     case 0x14: mask = 2; break;     // C / CapsLock -> KEY_CROUCH / KEY_HORN
     case 0x11: mask = 4; break;     // Ctrl -> KEY_FIRE
+    case 0x20: mask = 8; break;     // Space -> KEY_SPRINT
     case 'F':
     case 0x0D: mask = 16; break;    // F / Enter -> KEY_SECONDARY_ATTACK
     case 'E':  mask = 64; break;    // E -> KEY_LOOK_RIGHT

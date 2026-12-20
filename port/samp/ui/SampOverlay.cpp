@@ -1,5 +1,6 @@
 #include "SampOverlay.h"
 #include "Minimap3D.h"
+#include "../core/SampClient.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/RealLifeProtocols.h"
@@ -385,6 +386,162 @@ static void SendDialogResp(uint8_t response) {
 static int g_chatVisMode = 0; // 0 = full, 1 = no background, 2 = hidden (SA-MP F7)
 static bool g_killFeedVisible = true; // SA-MP F9 toggle
 static bool g_hideHudHeld = false; // SA-MP F10 hold to hide HUD
+
+#if !defined(_WIN32)
+// Collapsible circular SA-MP extra-keys bar (Android & iOS touch HUD, matching
+// the circular translucent strip below the top-left minimap).
+struct QuickKeyBtn {
+    const char *label;
+    int vkCode;       // passed to samp::OnRawKey (0 for toggle/ESC)
+    bool isToggle;    // "..." collapse/expand button
+    bool isScoreboard;// TAB scoreboard toggle
+    bool isEscape;    // ESC overlay/dialog cancel
+    bool pressed;
+    int activePointer;
+    float cx, cy, radius;
+};
+
+static bool g_quickKeysExpanded = true;
+static QuickKeyBtn g_quickKeys[] = {
+    { "...", 0,    true,  false, false, false, -1, 0, 0, 0 },
+    { "TAB", 0x09, false, true,  false, false, -1, 0, 0, 0 },
+    { "ALT", 0x12, false, false, false, false, -1, 0, 0, 0 },
+    { "F",   'F',  false, false, false, false, -1, 0, 0, 0 },
+    { "H",   'H',  false, false, false, false, -1, 0, 0, 0 },
+    { "Y",   'Y',  false, false, false, false, -1, 0, 0, 0 },
+    { "N",   'N',  false, false, false, false, -1, 0, 0, 0 },
+    { "C",   'C',  false, false, false, false, -1, 0, 0, 0 },
+    { "SPC", 0x20, false, false, false, false, -1, 0, 0, 0 },
+    { "ESC", 0x1B, false, false, true,  false, -1, 0, 0, 0 },
+};
+static constexpr int kQuickKeyCount = (int)(sizeof(g_quickKeys) / sizeof(g_quickKeys[0]));
+
+static void LayoutQuickKeys(float sw, float sh) {
+    auto clampF = [](float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); };
+    // Match Minimap3D top-left anchor so the strip sits cleanly right below the minimap + HP bars
+    float mapW = clampF(sw * 0.155f, 190.0f, 340.0f);
+    float mapH = clampF(mapW * 0.62f, 118.0f, 210.0f);
+    float barH = clampF(sh * 0.011f, 8.0f, 13.0f);
+    float marginX = clampF(sw * 0.026f, 22.0f, 56.0f);
+    float marginY = clampF(sh * 0.028f, 18.0f, 36.0f);
+
+    float radius = clampF(sh * 0.033f, 18.0f, 32.0f);
+    float gap = radius * 0.36f;
+    float step = radius * 2.0f + gap;
+    float startX = marginX + radius;
+    float rowY = marginY + mapH + 4.0f + barH + 14.0f + radius;
+
+    for (int i = 0; i < kQuickKeyCount; ++i) {
+        g_quickKeys[i].cx = startX + i * step;
+        g_quickKeys[i].cy = rowY;
+        g_quickKeys[i].radius = radius;
+    }
+}
+
+static void DrawQuickKeysBar(float sw, float sh) {
+    if (g_dialog.active || g_chatInputOpen) return;
+    LayoutQuickKeys(sw, sh);
+
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+    ImFont *font = ImGui::GetFont();
+    float baseFontSz = ImGui::GetFontSize();
+
+    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 1;
+    for (int i = 0; i < visibleCount; ++i) {
+        const QuickKeyBtn &b = g_quickKeys[i];
+        ImVec2 center(b.cx, b.cy);
+        ImU32 fillCol = b.pressed ? IM_COL32(255, 255, 255, 76) : IM_COL32(10, 14, 20, 112);
+        ImU32 borderCol = b.pressed ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 255, 255, 195);
+
+        dl->AddCircleFilled(center, b.radius, fillCol, 32);
+        dl->AddCircle(center, b.radius, borderCol, 32, 1.5f);
+
+        if (b.isToggle) {
+            float dotR = b.radius * 0.11f;
+            if (dotR < 2.0f) dotR = 2.0f;
+            float dotSpacing = b.radius * 0.34f;
+            ImU32 dotCol = IM_COL32(255, 255, 255, 240);
+            dl->AddCircleFilled(ImVec2(b.cx - dotSpacing, b.cy), dotR, dotCol, 12);
+            dl->AddCircleFilled(ImVec2(b.cx, b.cy), dotR, dotCol, 12);
+            dl->AddCircleFilled(ImVec2(b.cx + dotSpacing, b.cy), dotR, dotCol, 12);
+        } else if (font) {
+            size_t len = strlen(b.label);
+            float fontSz = b.radius * (len >= 3 ? 0.68f : (len == 2 ? 0.80f : 0.96f));
+            if (fontSz < 11.0f) fontSz = 11.0f;
+            if (fontSz > baseFontSz * 1.4f) fontSz = baseFontSz * 1.4f;
+            ImVec2 sz = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, b.label);
+            ImVec2 pos(b.cx - sz.x * 0.5f, b.cy - sz.y * 0.5f);
+            dl->AddText(font, fontSz, ImVec2(pos.x + 1.0f, pos.y + 1.0f), IM_COL32(0, 0, 0, 160), b.label);
+            dl->AddText(font, fontSz, pos, IM_COL32(255, 255, 255, 245), b.label);
+        }
+    }
+}
+
+static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
+    if (g_dialog.active || g_chatInputOpen || g_hideHudHeld) return false;
+    if (g_screenW <= 0 || g_screenH <= 0) return false;
+    LayoutQuickKeys((float)g_screenW, (float)g_screenH);
+
+    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 1;
+    float fx = (float)x;
+    float fy = (float)y;
+
+    // Release / cancel any button owned by this pointer
+    if (actionType == 1 || actionType == 4) {
+        for (int i = 0; i < kQuickKeyCount; ++i) {
+            QuickKeyBtn &b = g_quickKeys[i];
+            if (b.activePointer == pointerId) {
+                b.activePointer = -1;
+                b.pressed = false;
+                if (b.isEscape) {
+                    SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, false);
+                } else if (!b.isToggle && b.vkCode != 0) {
+                    samp::OnRawKey(b.vkCode, false);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Move: keep consuming touches owned by an active quick key button
+    if (actionType == 3) {
+        for (int i = 0; i < kQuickKeyCount; ++i) {
+            if (g_quickKeys[i].activePointer == pointerId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Down: hit-test visible circular buttons (generous +4px touch slop)
+    if (actionType == 2) {
+        for (int i = 0; i < visibleCount; ++i) {
+            QuickKeyBtn &b = g_quickKeys[i];
+            float dx = fx - b.cx;
+            float dy = fy - b.cy;
+            float hitR = b.radius + 4.0f;
+            if (dx * dx + dy * dy <= hitR * hitR) {
+                b.activePointer = pointerId;
+                b.pressed = true;
+                if (b.isToggle) {
+                    g_quickKeysExpanded = !g_quickKeysExpanded;
+                } else if (b.isScoreboard) {
+                    g_scoreboardOpen = !g_scoreboardOpen;
+                    samp::OnRawKey(b.vkCode, true);
+                } else if (b.isEscape) {
+                    SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, true);
+                } else if (b.vkCode != 0) {
+                    samp::OnRawKey(b.vkCode, true);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+#endif
 
 static void DrawChatWindow(float sw, float sh) {
     // When Aurora CEF UI is active, hide fallback ImGui chat unless chat input is open
@@ -1502,6 +1659,9 @@ void Render(int screenWidth, int screenHeight) {
 
     if (!g_hideHudHeld) {
         Minimap3D::Render(screenWidth, screenHeight);
+#if !defined(_WIN32)
+        DrawQuickKeysBar((float)screenWidth, (float)screenHeight);
+#endif
     }
 
     ImGui::Render();
@@ -1511,6 +1671,11 @@ void Render(int screenWidth, int screenHeight) {
 }
 
 bool OnTouch(int actionType, int pointerId, int x, int y) {
+#if !defined(_WIN32)
+    if (HandleQuickKeysTouch(actionType, pointerId, x, y)) {
+        return true;
+    }
+#endif
     if (pointerId != 0) return g_dialog.active;
 
     g_touchX = (float)x;
