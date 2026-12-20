@@ -388,14 +388,14 @@ static bool g_killFeedVisible = true; // SA-MP F9 toggle
 static bool g_hideHudHeld = false; // SA-MP F10 hold to hide HUD
 
 #if defined(__ANDROID__) || defined(__APPLE__)
-// Modern Floating Circular Quick-Keys (Android & iOS only, pure RenderWare RwIm2D).
-// Zero background container — sleek translucent circular glass buttons floating directly
-// over the game world beneath the top-left minimap in a compact 2x5 cluster:
-//   Row 0: [Toggle] [Y]   [N]   [F]   [H]
-//   Row 1: [ALT]    [C]   [SPC] [TAB] [ESC]
-// - Generous 48-62px diameter touch targets with nearest-center hit resolution
-// - Smooth spring-like staggered radial scale reveal when toggling expand/collapse
-// - Single desaturated warm amber accent (#E89A3C) + muted crimson ESC ring
+// Modern Single-Line Floating Circular Glass Quick-Keys (Android & iOS only, pure RenderWare RwIm2D).
+// Zero outer background container — straight horizontal line of tactile multi-layer glass circles
+// floating directly beneath the top-left minimap:
+//   [Toggle] · [Y] [N] [F] [H] · [ALT] [C] [SPC] · [TAB] [ESC]
+// - Multi-layer glass lens materiality (ambient shadow, frosted body, inner lens sheen,
+//   top specular refraction arc, subtle bottom group bounce light, crisp metallic hairline rim)
+// - Generous 46-58px circular touch targets with +5px slop & nearest-center resolution
+// - Smooth spring-like horizontal slide/scale cascade + dual concentric tap ripple
 enum QuickKeyGroup : uint8_t {
     QKG_TOGGLE = 0,
     QKG_INTERACT = 1,
@@ -407,42 +407,52 @@ struct QuickKeyBtn {
     const char *label;
     int vkCode;          // passed to samp::OnRawKey (0 for toggle)
     QuickKeyGroup group;
-    bool isToggle;       // collapse/expand circular cluster
+    bool isToggle;       // collapse/expand single-line row
     bool isScoreboard;   // TAB scoreboard toggle
     bool isEscape;       // ESC overlay/dialog cancel
     bool pressed;
     int activePointer;
     float cx, cy, radius;
     float pressAnim;     // 0..1 smooth push-down state
-    float rippleAnim;    // 0..1 expanding circular tap wave (0 = inactive)
+    float rippleAnim;    // 0..1 expanding concentric tap wave (0 = inactive)
 };
 
 static bool g_quickKeysExpanded = true;
 static float g_quickKeysAnim = 1.0f; // 0 = collapsed, 1 = expanded
+static float g_sepDotX[3] = { 0.0f, 0.0f, 0.0f };
+static float g_sepDotY = 0.0f;
 
 static QuickKeyBtn g_quickKeys[] = {
-    // Row 0 — Toggle + Core interaction
     { "",    0,    QKG_TOGGLE,   true,  false, false, false, -1, 0, 0, 0, 0, 0 },
     { "Y",   'Y',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "N",   'N',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "F",   'F',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "H",   'H',  QKG_INTERACT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    // Row 1 — Movement modifiers & system
     { "ALT", 0x12, QKG_MOVEMENT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "C",   'C',  QKG_MOVEMENT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "SPC", 0x20, QKG_MOVEMENT, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "TAB", 0x09, QKG_SYSTEM,   false, true,  false, false, -1, 0, 0, 0, 0, 0 },
     { "ESC", 0x1B, QKG_SYSTEM,   false, false, true,  false, -1, 0, 0, 0, 0, 0 },
 };
-static constexpr int kQuickKeyCols = 5;
 static constexpr int kQuickKeyCount = (int)(sizeof(g_quickKeys) / sizeof(g_quickKeys[0]));
 
 static inline float ClampQk(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+static void DrawCircleArc(ImDrawList *dl, ImVec2 center, float r, float a0, float a1,
+                          ImU32 col, float thickness, int segs = 14) {
+    for (int s = 0; s < segs; ++s) {
+        float t0 = a0 + (a1 - a0) * ((float)s / (float)segs);
+        float t1 = a0 + (a1 - a0) * ((float)(s + 1) / (float)segs);
+        dl->AddLine(ImVec2(center.x + cosf(t0) * r, center.y + sinf(t0) * r),
+                    ImVec2(center.x + cosf(t1) * r, center.y + sinf(t1) * r),
+                    col, thickness);
+    }
+}
+
 static void LayoutQuickKeys(float sw, float sh) {
-    // Align left edge with Minimap3D's top-left anchor, sitting cleanly below the HP/Armour bar
+    // Align left edge with Minimap3D's top-left anchor, single straight horizontal row below HP bar
     float mapW = ClampQk(sw * 0.155f, 190.0f, 340.0f);
     float mapH = ClampQk(mapW * 0.62f, 118.0f, 210.0f);
     float barH = ClampQk(sh * 0.011f, 8.0f, 13.0f);
@@ -451,27 +461,47 @@ static void LayoutQuickKeys(float sw, float sh) {
     float marginX = ClampQk(sw * 0.026f, 22.0f, 56.0f);
     float marginY = ClampQk(sh * 0.028f, 18.0f, 36.0f);
 
-    // Generous 48-62px diameter floating circles
-    float radius = ClampQk(sh * 0.031f, 24.0f, 31.0f);
-    float gap = radius * 0.36f;
-    float step = radius * 2.0f + gap;
+    // Easy-to-touch 46-58px diameter circles in one straight line
+    float radius = ClampQk(sh * 0.030f, 23.0f, 29.0f);
+    float innerGap = radius * 0.30f;
+    float groupGap = radius * 0.68f;
 
-    float startX = (marginX - framePad) + radius;
-    float startY = marginY + mapH + barGap + barH + framePad + 12.0f + radius;
+    float maxRowW = sw - (marginX - framePad) * 2.0f;
+    float rawW = kQuickKeyCount * (radius * 2.0f) + 6.0f * innerGap + 3.0f * groupGap;
+    if (rawW > maxRowW && maxRowW > 240.0f) {
+        float shrink = maxRowW / rawW;
+        radius *= shrink;
+        innerGap *= shrink;
+        groupGap *= shrink;
+    }
+
+    float rowY = marginY + mapH + barGap + barH + framePad + 12.0f + radius;
+    float cursorX = (marginX - framePad) + radius;
+    int sepIdx = 0;
 
     for (int i = 0; i < kQuickKeyCount; ++i) {
-        int row = i / kQuickKeyCols;
-        int col = i % kQuickKeyCols;
-        g_quickKeys[i].cx = startX + (float)col * step;
-        g_quickKeys[i].cy = startY + (float)row * step;
+        if (i > 0) {
+            if (g_quickKeys[i].group != g_quickKeys[i - 1].group) {
+                if (sepIdx < 3) {
+                    g_sepDotX[sepIdx++] = cursorX - radius + groupGap * 0.5f;
+                }
+                cursorX += groupGap;
+            } else {
+                cursorX += innerGap;
+            }
+        }
+        g_quickKeys[i].cx = cursorX;
+        g_quickKeys[i].cy = rowY;
         g_quickKeys[i].radius = radius;
+        cursorX += radius * 2.0f;
     }
+    g_sepDotY = rowY;
 }
 
 static void DrawQuickKeysBar(float sw, float sh) {
     if (g_dialog.active || g_chatInputOpen) return;
 
-    // Smooth ~170ms spring-like easing for expand/collapse & tactile press physics
+    // Smooth ~170ms spring-like easing for horizontal cascade & tactile press physics
     float dt = ImGui::GetIO().DeltaTime;
     if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
     float targetExp = g_quickKeysExpanded ? 1.0f : 0.0f;
@@ -485,7 +515,7 @@ static void DrawQuickKeysBar(float sw, float sh) {
         float pLerp = 1.0f - expf((b.pressed ? -34.0f : -20.0f) * dt);
         b.pressAnim += (targetPress - b.pressAnim) * pLerp;
         if (b.rippleAnim > 0.0f) {
-            b.rippleAnim += dt * 4.4f;
+            b.rippleAnim += dt * 4.2f;
             if (b.rippleAnim >= 1.0f) b.rippleAnim = 0.0f;
         }
     }
@@ -497,123 +527,155 @@ static void DrawQuickKeysBar(float sw, float sh) {
     ImFont *font = ImGui::GetFont();
     float baseFontSz = ImGui::GetFontSize();
 
-    const float originX = g_quickKeys[0].cx;
-    const float originY = g_quickKeys[0].cy;
+    // Minimal floating group separator dots (transparent background — no box or bar)
+    if (g_quickKeysAnim > 0.35f) {
+        uint8_t sepA = (uint8_t)(ClampQk((g_quickKeysAnim - 0.35f) / 0.65f, 0.0f, 1.0f) * 95.0f);
+        for (int s = 0; s < 3; ++s) {
+            dl->AddCircleFilled(ImVec2(g_sepDotX[s], g_sepDotY), 2.0f, IM_COL32(255, 255, 255, sepA), 10);
+        }
+    }
 
-    // Transparent background: draw only the floating circular buttons directly over the scene
+    // Draw modern multi-layer circular glass buttons in a single straight line
     for (int i = 0; i < kQuickKeyCount; ++i) {
         const QuickKeyBtn &b = g_quickKeys[i];
 
         float reveal = 1.0f;
         if (!b.isToggle) {
-            int row = i / kQuickKeyCols;
-            int col = i % kQuickKeyCols;
-            float delay = (float)(col + row) * 0.065f;
-            reveal = ClampQk((g_quickKeysAnim - delay) / (1.0f - delay * 0.6f), 0.0f, 1.0f);
+            float delay = (float)(i - 1) * 0.048f;
+            reveal = ClampQk((g_quickKeysAnim - delay) / (1.0f - delay * 0.55f), 0.0f, 1.0f);
             if (reveal <= 0.02f) continue;
         }
 
-        // Smooth radial glide from toggle anchor + tactile press compression (1.0 -> 0.88)
+        // Smooth horizontal slide-in + tactile compression (1.0 -> 0.87)
         float ease = 1.0f - (1.0f - reveal) * (1.0f - reveal);
-        float px = b.isToggle ? b.cx : (originX + (b.cx - originX) * ease);
-        float py = b.isToggle ? b.cy : (originY + (b.cy - originY) * ease);
-        float drawR = b.radius * (0.65f + 0.35f * ease) * (1.0f - 0.12f * b.pressAnim);
-        ImVec2 center(px, py + b.pressAnim * 1.4f);
+        float slideX = b.isToggle ? 0.0f : (1.0f - ease) * (-b.radius * 1.1f);
+        float drawR = b.radius * (0.72f + 0.28f * ease) * (1.0f - 0.13f * b.pressAnim);
+        ImVec2 center(b.cx + slideX, b.cy + b.pressAnim * 1.8f);
 
         bool isActive = b.pressed || (b.isScoreboard && g_scoreboardOpen);
         float alphaF = reveal;
 
-        // Expanding circular tap ripple
+        // Dual concentric tap ripple wave
         if (b.rippleAnim > 0.0f && b.rippleAnim < 1.0f) {
-            float ripR = drawR * (1.0f + 0.40f * b.rippleAnim);
-            uint8_t ripA = (uint8_t)((1.0f - b.rippleAnim) * 130.0f * alphaF);
-            ImU32 ripCol = b.isEscape ? IM_COL32(224, 96, 96, ripA) : IM_COL32(232, 154, 60, ripA);
-            dl->AddCircle(center, ripR, ripCol, 36, 1.6f);
+            float ripR1 = drawR * (1.0f + 0.44f * b.rippleAnim);
+            uint8_t ripA1 = (uint8_t)((1.0f - b.rippleAnim) * 145.0f * alphaF);
+            ImU32 ripCol1 = b.isEscape ? IM_COL32(235, 96, 96, ripA1) : IM_COL32(232, 154, 60, ripA1);
+            dl->AddCircle(center, ripR1, ripCol1, 36, 1.7f);
+
+            if (b.rippleAnim > 0.14f) {
+                float t2 = (b.rippleAnim - 0.14f) / 0.86f;
+                float ripR2 = drawR * (1.0f + 0.28f * t2);
+                uint8_t ripA2 = (uint8_t)((1.0f - t2) * 85.0f * alphaF);
+                ImU32 ripCol2 = b.isEscape ? IM_COL32(235, 96, 96, ripA2) : IM_COL32(232, 154, 60, ripA2);
+                dl->AddCircle(center, ripR2, ripCol2, 36, 1.1f);
+            }
         }
 
-        // Subtle ambient contact shadow for legibility on bright skies/roads (zero box/card)
-        dl->AddCircleFilled(ImVec2(center.x, center.y + 2.0f), drawR + 0.5f,
-                            IM_COL32(4, 7, 12, (uint8_t)(72.0f * alphaF)), 36);
+        // Layer 1: Soft floating drop shadow (tinted dark slate, never pure black)
+        dl->AddCircleFilled(ImVec2(center.x, center.y + 2.5f), drawR + 0.6f,
+                            IM_COL32(4, 7, 14, (uint8_t)(95.0f * alphaF)), 36);
 
-        // Translucent smoked-glass circle fill (transparent background aesthetic)
+        // Layer 2: Outer contrast micro-ring + translucent smoked-glass body
+        dl->AddCircle(center, drawR + 0.8f, IM_COL32(6, 10, 18, (uint8_t)(120.0f * alphaF)), 36, 1.2f);
+
         ImU32 fillCol;
         if (b.isEscape) {
-            fillCol = isActive ? IM_COL32(198, 68, 68, (uint8_t)(168.0f * alphaF))
-                               : IM_COL32(48, 22, 26, (uint8_t)(132.0f * alphaF));
+            fillCol = isActive ? IM_COL32(204, 66, 66, (uint8_t)(185.0f * alphaF))
+                               : IM_COL32(52, 22, 28, (uint8_t)(152.0f * alphaF));
         } else if (isActive) {
-            fillCol = IM_COL32(232, 154, 60, (uint8_t)(92.0f * alphaF));
+            fillCol = IM_COL32(232, 154, 60, (uint8_t)(108.0f * alphaF));
         } else if (b.isToggle) {
-            fillCol = IM_COL32(18, 24, 34, (uint8_t)(142.0f * alphaF));
+            fillCol = IM_COL32(20, 27, 40, (uint8_t)(164.0f * alphaF));
         } else {
-            fillCol = IM_COL32(14, 19, 28, (uint8_t)(124.0f * alphaF));
+            fillCol = IM_COL32(16, 22, 34, (uint8_t)(148.0f * alphaF));
         }
         dl->AddCircleFilled(center, drawR, fillCol, 36);
 
-        // Crisp hairline outer circle ring
-        ImU32 borderCol;
-        float borderThick = isActive ? 1.85f : 1.25f;
+        // Layer 3: Subtle inner glass lens depth (top-shifted glossy sheen)
+        dl->AddCircleFilled(ImVec2(center.x, center.y - drawR * 0.14f), drawR * 0.78f,
+                            IM_COL32(255, 255, 255, (uint8_t)((isActive ? 22.0f : 12.0f) * alphaF)), 32);
+
+        // Layer 4: Curved top specular refraction arc + subtle bottom group rim bounce light
+        DrawCircleArc(dl, center, drawR - 1.5f, -2.50f, -0.64f,
+                      IM_COL32(255, 255, 255, (uint8_t)((isActive ? 135.0f : 86.0f) * alphaF)), 1.2f, 14);
+
+        ImU32 bottomBounceCol;
         if (b.isEscape) {
-            borderCol = isActive ? IM_COL32(242, 118, 118, (uint8_t)(248.0f * alphaF))
-                                 : IM_COL32(224, 96, 96, (uint8_t)(158.0f * alphaF));
-        } else if (isActive) {
-            borderCol = IM_COL32(232, 154, 60, (uint8_t)(248.0f * alphaF));
-        } else if (b.isToggle && g_quickKeysExpanded) {
-            borderCol = IM_COL32(232, 154, 60, (uint8_t)(165.0f * alphaF));
+            bottomBounceCol = IM_COL32(238, 102, 102, (uint8_t)((isActive ? 150.0f : 88.0f) * alphaF));
+        } else if (isActive || b.group == QKG_INTERACT || b.isToggle) {
+            bottomBounceCol = IM_COL32(232, 154, 60, (uint8_t)((isActive ? 165.0f : 68.0f) * alphaF));
         } else {
-            borderCol = IM_COL32(255, 255, 255, (uint8_t)(78.0f * alphaF));
+            bottomBounceCol = IM_COL32(158, 196, 255, (uint8_t)(58.0f * alphaF));
+        }
+        DrawCircleArc(dl, center, drawR - 1.5f, 0.85f, 2.29f, bottomBounceCol, 1.2f, 12);
+
+        // Layer 5: Crisp outer metallic hairline rim
+        ImU32 borderCol;
+        float borderThick = isActive ? 1.85f : 1.35f;
+        if (b.isEscape) {
+            borderCol = isActive ? IM_COL32(246, 124, 124, (uint8_t)(250.0f * alphaF))
+                                 : IM_COL32(228, 98, 98, (uint8_t)(175.0f * alphaF));
+        } else if (isActive) {
+            borderCol = IM_COL32(232, 154, 60, (uint8_t)(250.0f * alphaF));
+        } else if (b.isToggle && g_quickKeysExpanded) {
+            borderCol = IM_COL32(232, 154, 60, (uint8_t)(178.0f * alphaF));
+        } else {
+            borderCol = IM_COL32(255, 255, 255, (uint8_t)(92.0f * alphaF));
         }
         dl->AddCircle(center, drawR, borderCol, 36, borderThick);
 
         // Glyph / Label
         if (b.isToggle) {
             if (g_quickKeysAnim > 0.55f) {
-                // Clean minimal close cross "x" when expanded
-                float s = drawR * 0.27f;
-                ImU32 xCol = IM_COL32(244, 247, 252, (uint8_t)(235.0f * alphaF));
-                dl->AddLine(ImVec2(center.x - s, center.y - s), ImVec2(center.x + s, center.y + s), xCol, 2.0f);
-                dl->AddLine(ImVec2(center.x + s, center.y - s), ImVec2(center.x - s, center.y + s), xCol, 2.0f);
+                // Crisp minimal chevron "<" pointing left to collapse row
+                float chev = drawR * 0.28f;
+                ImU32 chevCol = IM_COL32(246, 249, 254, (uint8_t)(242.0f * alphaF));
+                ImVec2 pTop(center.x + chev * 0.40f, center.y - chev);
+                ImVec2 pMid(center.x - chev * 0.55f, center.y);
+                ImVec2 pBot(center.x + chev * 0.40f, center.y + chev);
+                dl->AddLine(pTop, pMid, chevCol, 2.1f);
+                dl->AddLine(pMid, pBot, chevCol, 2.1f);
             } else {
                 // Clean 2x2 circular dot-grid glyph when collapsed
-                float d = drawR * 0.22f;
-                float dotR = ClampQk(drawR * 0.11f, 2.4f, 3.4f);
-                ImU32 dotCol = IM_COL32(244, 247, 252, (uint8_t)(235.0f * alphaF));
+                float d = drawR * 0.21f;
+                float dotR = ClampQk(drawR * 0.11f, 2.3f, 3.3f);
+                ImU32 dotCol = IM_COL32(246, 249, 254, (uint8_t)(242.0f * alphaF));
                 dl->AddCircleFilled(ImVec2(center.x - d, center.y - d), dotR, dotCol, 12);
                 dl->AddCircleFilled(ImVec2(center.x + d, center.y - d), dotR, dotCol, 12);
                 dl->AddCircleFilled(ImVec2(center.x - d, center.y + d), dotR, dotCol, 12);
                 dl->AddCircleFilled(ImVec2(center.x + d, center.y + d), dotR, dotCol, 12);
-                // Active TAB indicator dot on toggle rim if scoreboard is open while collapsed
                 if (g_scoreboardOpen) {
-                    dl->AddCircleFilled(ImVec2(center.x + drawR * 0.62f, center.y - drawR * 0.62f),
+                    dl->AddCircleFilled(ImVec2(center.x + drawR * 0.64f, center.y - drawR * 0.64f),
                                         3.4f, IM_COL32(232, 154, 60, 248), 12);
                 }
             }
         } else if (font) {
             size_t len = strlen(b.label);
             float fontSz = drawR * (len >= 3 ? 0.54f : 0.72f);
-            fontSz = ClampQk(fontSz, 13.0f, 21.0f);
+            fontSz = ClampQk(fontSz, 13.0f, 20.5f);
             if (fontSz > baseFontSz * 1.45f) fontSz = baseFontSz * 1.45f;
             ImVec2 sz = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, b.label);
             ImVec2 pos(center.x - sz.x * 0.5f, center.y - sz.y * 0.5f);
 
             ImU32 textCol;
             if (isActive) {
-                textCol = b.isEscape ? IM_COL32(255, 238, 238, (uint8_t)(255.0f * alphaF))
-                                     : IM_COL32(255, 230, 190, (uint8_t)(255.0f * alphaF));
+                textCol = b.isEscape ? IM_COL32(255, 240, 240, (uint8_t)(255.0f * alphaF))
+                                     : IM_COL32(255, 232, 194, (uint8_t)(255.0f * alphaF));
             } else if (b.isEscape) {
-                textCol = IM_COL32(250, 190, 190, (uint8_t)(245.0f * alphaF));
+                textCol = IM_COL32(252, 196, 196, (uint8_t)(248.0f * alphaF));
             } else {
-                textCol = IM_COL32(246, 249, 254, (uint8_t)(246.0f * alphaF));
+                textCol = IM_COL32(248, 250, 255, (uint8_t)(248.0f * alphaF));
             }
 
-            dl->AddText(font, fontSz, ImVec2(pos.x, pos.y + 1.1f),
-                        IM_COL32(4, 7, 12, (uint8_t)(195.0f * alphaF)), b.label);
+            dl->AddText(font, fontSz, ImVec2(pos.x, pos.y + 1.2f),
+                        IM_COL32(4, 7, 14, (uint8_t)(205.0f * alphaF)), b.label);
             dl->AddText(font, fontSz, pos, textCol, b.label);
         }
 
-        // Subtle active dot at bottom of TAB when scoreboard is open
+        // Active status dot at bottom of TAB when scoreboard is open
         if (b.isScoreboard && g_scoreboardOpen) {
-            dl->AddCircleFilled(ImVec2(center.x, center.y + drawR * 0.66f), 2.6f,
-                                IM_COL32(232, 154, 60, (uint8_t)(248.0f * alphaF)), 12);
+            dl->AddCircleFilled(ImVec2(center.x, center.y + drawR * 0.66f), 2.5f,
+                                IM_COL32(232, 154, 60, (uint8_t)(250.0f * alphaF)), 12);
         }
     }
 }
