@@ -301,6 +301,21 @@ static void *GameThreadMain(void *arg)
            webView.URL.absoluteString.UTF8String ?: "",
            webView.frame.size.width, webView.frame.size.height);
     if (self.cefStatusLabel) self.cefStatusLabel.hidden = YES;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSString *js = @"(function(){try{"
+            @"var fs=document.querySelectorAll('iframe');"
+            @"if(fs.length===0){return 'iframes=0 body='+document.body.innerHTML.length;}"
+            @"var f=fs[0];var d=f.contentDocument;var bl=d&&d.body?d.body.innerHTML.length:-1;"
+            @"return 'iframes='+fs.length+' src='+f.src+' disp='+f.style.display+' len='+bl;"
+            @"}catch(e){return 'jsErr='+e.message;}})()";
+        [webView evaluateJavaScript:js completionHandler:^(id res, NSError *err) {
+            NSString *msg = err ? [NSString stringWithFormat:@"evalErr=%@", err.localizedDescription]
+                                : [NSString stringWithFormat:@"DOM: %@", res ?: @"nil"];
+            printf("[GTASA-iOS] %s\n", msg.UTF8String);
+            [self showCefDebugBanner:msg];
+        }];
+    });
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
