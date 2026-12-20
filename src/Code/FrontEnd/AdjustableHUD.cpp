@@ -1,4 +1,7 @@
 #include "AdjustableHUD.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include "Frontend.h"
 #include "Widget.h"
 #include "MobileSettings.h"
@@ -811,6 +814,9 @@ void CAdjustableHUD::RestoreDefaults()
                                                           fOriginY * SCREEN_SCALE_Y + fScaleY * SCREEN_SCALE_SIZE);
         }
     }
+#ifdef SAMP_BUILD
+    SampHook_OnAdjustableHudAction(2);
+#endif
 }
 
 void CAdjustableHUD::SaveToDisk()
@@ -889,12 +895,18 @@ void CAdjustableHUD::SaveToDisk()
     CTouchInterface::LoadFromFile("Adjustable.cfg", false);
     if (CTouchInterface::GetWidget(CTouchInterface::WIDGET_ENTER_CAR))
         CTouchInterface::RepositionAdjustableWidgets();
+#ifdef SAMP_BUILD
+    SampHook_OnAdjustableHudAction(0);
+#endif
 }
 
 void CAdjustableHUD::RestoreButtonPositions()
 {
     for (int ndx = 0; ndx < NUM_ADJUSTABLE_BUTTONS; ndx++)
         m_AdjustableButtons[ndx].m_RectScreen = m_SavedButtonPositions[ndx];
+#ifdef SAMP_BUILD
+    SampHook_OnAdjustableHudAction(1);
+#endif
 }
 
 void CAdjustableHUD::ConstrainToDraggableRegion(CVector2D &vecOrigin, float fSize)

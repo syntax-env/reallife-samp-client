@@ -1,6 +1,7 @@
 #include "SampOverlay.h"
 #include "MicIconsData.h"
 #include "Minimap3D.h"
+#include "../samp_engine_hooks.h"
 #include "../core/SampClient.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/OmpCefHandshake.h"
@@ -13,6 +14,7 @@
 #include "imgui.h"
 
 #include "Code/Core/fileMgr.h"
+#include "Code/FrontEnd/AdjustableHUD.h"
 #include "Code/Renderer/Sprite2d.h"
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"
@@ -433,7 +435,11 @@ struct VoiceMicHudState {
     float normX = -1.0f;      // < 0 means default right-edge anchor
     float normY = 0.56f;
     float sizeScale = 1.0f;   // 0.50 .. 2.20
+    float savedNormX = -1.0f; // snapshot when GTA:SA AdjustableHUD opens (for Cancel)
+    float savedNormY = 0.56f;
+    float savedSizeScale = 1.0f;
     bool configLoaded = false;
+    bool inAdjustableHud = false;
     bool editMode = false;
     bool dragging = false;
     float dragOffX = 0.0f;
@@ -443,6 +449,11 @@ struct VoiceMicHudState {
     int activePointer = -1;
     float pressAnim = 0.0f;
     float editPulse = 0.0f;
+    bool panelOpen = false;
+    float panelMinX = 0.0f;
+    float panelMinY = 0.0f;
+    float panelMaxX = 0.0f;
+    float panelMaxY = 0.0f;
 };
 static VoiceMicHudState g_voiceMicHud;
 
@@ -506,6 +517,42 @@ static void ResetVoiceMicHudLayout() {
     SaveVoiceMicHudConfig();
 }
 
+static void SyncAdjustableHudState() {
+    const bool active = (CAdjustableHUD::GetInstance() != nullptr);
+    if (active && !g_voiceMicHud.inAdjustableHud) {
+        LoadVoiceMicHudConfig();
+        g_voiceMicHud.savedNormX = g_voiceMicHud.normX;
+        g_voiceMicHud.savedNormY = g_voiceMicHud.normY;
+        g_voiceMicHud.savedSizeScale = g_voiceMicHud.sizeScale;
+        g_voiceMicHud.inAdjustableHud = true;
+    } else if (!active && g_voiceMicHud.inAdjustableHud) {
+        g_voiceMicHud.inAdjustableHud = false;
+        g_voiceMicHud.dragging = false;
+        g_voiceMicHud.pressed = false;
+        g_voiceMicHud.activePointer = -1;
+        g_voiceMicHud.panelOpen = false;
+    }
+}
+
+static void OnAdjustableHudAction(int action) {
+    if (action == 0) {
+        // Save
+        SaveVoiceMicHudConfig();
+    } else if (action == 1) {
+        // Cancel -> restore snapshot from when AdjustableHUD opened
+        g_voiceMicHud.normX = g_voiceMicHud.savedNormX;
+        g_voiceMicHud.normY = g_voiceMicHud.savedNormY;
+        g_voiceMicHud.sizeScale = g_voiceMicHud.savedSizeScale;
+    } else if (action == 2) {
+        // Restore Defaults
+        ResetVoiceMicHudLayout();
+    }
+}
+
+static inline bool IsMicHudEditing() {
+    return g_voiceMicHud.editMode || (CAdjustableHUD::GetInstance() != nullptr);
+}
+
 static void LayoutVoiceMicHud(float sw, float sh) {
     LoadVoiceMicHudConfig();
     float baseSize = ClampHudVal(sh * 0.072f, 44.0f, 68.0f);
@@ -523,7 +570,9 @@ static void LayoutVoiceMicHud(float sw, float sh) {
 }
 
 static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
-    const bool visible = g_voiceMicHud.editMode ||
+    SyncAdjustableHudState();
+    const bool editing = IsMicHudEditing();
+    const bool visible = editing ||
                          (SampVoiceClient::IsConnected() && !g_hideHudHeld && !g_dialog.active && !g_chatInputOpen);
     if (!visible) {
         g_voiceMicHud.pressed = false;
@@ -536,7 +585,7 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
     const float sw = (float)g_screenW;
     const float sh = (float)g_screenH;
     LayoutVoiceMicHud(sw, sh);
-    const float hitR = g_voiceMicHud.iconSize * (g_voiceMicHud.editMode ? 0.85f : 0.68f);
+    const float hitR = g_voiceMicHud.iconSize * (editing ? 0.85f : 0.68f);
     const float dx = (float)x - g_voiceMicHud.cx;
     const float dy = (float)y - g_voiceMicHud.cy;
     const bool inside = (dx * dx + dy * dy) <= (hitR * hitR);
@@ -546,7 +595,7 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
             g_voiceMicHud.pressed = true;
             g_voiceMicHud.activePointer = pointerId;
             g_voiceMicHud.holdTime = 0.0f;
-            if (g_voiceMicHud.editMode) {
+            if (editing) {
                 g_voiceMicHud.dragging = true;
                 g_voiceMicHud.dragOffX = g_voiceMicHud.cx - (float)x;
                 g_voiceMicHud.dragOffY = g_voiceMicHud.cy - (float)y;
@@ -555,10 +604,13 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
         }
     } else if (actionType == 3) { // move
         if (g_voiceMicHud.activePointer == pointerId) {
-            if (g_voiceMicHud.editMode && g_voiceMicHud.dragging && sw > 1.0f && sh > 1.0f) {
+            if (editing && g_voiceMicHud.dragging && sw > 1.0f && sh > 1.0f) {
                 float half = g_voiceMicHud.iconSize * 0.5f;
+                float minY = g_voiceMicHud.inAdjustableHud
+                                 ? (CAdjustableHUD::GetTopAreaHeight() + half + 6.0f)
+                                 : (half + 6.0f);
                 float nx = ClampHudVal((float)x + g_voiceMicHud.dragOffX, half + 6.0f, sw - half - 6.0f);
-                float ny = ClampHudVal((float)y + g_voiceMicHud.dragOffY, half + 6.0f, sh - half - 6.0f);
+                float ny = ClampHudVal((float)y + g_voiceMicHud.dragOffY, minY, sh - half - 6.0f);
                 g_voiceMicHud.cx = nx;
                 g_voiceMicHud.cy = ny;
                 g_voiceMicHud.normX = nx / sw;
@@ -571,12 +623,12 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
     } else if (actionType == 1 || actionType == 4) { // up / cancel
         if (g_voiceMicHud.activePointer == pointerId) {
             const bool wasDragging = g_voiceMicHud.dragging;
-            const bool fire = (actionType == 1 && inside && !g_voiceMicHud.editMode && !wasDragging);
+            const bool fire = (actionType == 1 && inside && !editing && !wasDragging);
             g_voiceMicHud.pressed = false;
             g_voiceMicHud.dragging = false;
             g_voiceMicHud.holdTime = 0.0f;
             g_voiceMicHud.activePointer = -1;
-            if (wasDragging) {
+            if (wasDragging && !g_voiceMicHud.inAdjustableHud) {
                 SaveVoiceMicHudConfig();
             } else if (fire && !SampVoiceClient::IsServerMuted()) {
                 SampVoiceClient::SetTalking(!SampVoiceClient::IsTalking());
@@ -588,9 +640,14 @@ static bool HandleVoiceMicTouch(int actionType, int pointerId, int x, int y) {
 }
 
 static void DrawVoiceMicHud(float sw, float sh) {
-    const bool showIcon = g_voiceMicHud.editMode ||
+    SyncAdjustableHudState();
+    const bool editing = IsMicHudEditing();
+    const bool showIcon = editing ||
                           (SampVoiceClient::IsConnected() && !g_dialog.active && !g_chatInputOpen);
-    if (!showIcon) return;
+    if (!showIcon) {
+        g_voiceMicHud.panelOpen = false;
+        return;
+    }
 
     LayoutVoiceMicHud(sw, sh);
 
@@ -598,7 +655,7 @@ static void DrawVoiceMicHud(float sw, float sh) {
     if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
 
     // Long-press (~0.45s) enters real-time edit/drag mode automatically
-    if (g_voiceMicHud.pressed && !g_voiceMicHud.editMode) {
+    if (g_voiceMicHud.pressed && !editing) {
         g_voiceMicHud.holdTime += dt;
         if (g_voiceMicHud.holdTime >= 0.45f) {
             g_voiceMicHud.editMode = true;
@@ -643,7 +700,8 @@ static void DrawVoiceMicHud(float sw, float sh) {
                  IM_COL32(255, 255, 255, 255));
 
     // Real-time Edit Mode overlay: selection guide around icon + live Size / X / Y panel
-    if (g_voiceMicHud.editMode) {
+    g_voiceMicHud.panelOpen = false;
+    if (editing) {
         g_voiceMicHud.editPulse += dt * 4.0f;
         uint8_t pulseA = (uint8_t)(165.0f + 75.0f * sinf(g_voiceMicHud.editPulse));
         const float pad = 6.0f;
@@ -652,7 +710,10 @@ static void DrawVoiceMicHud(float sw, float sh) {
                     IM_COL32(56, 189, 248, pulseA), 8.0f, 0, 2.0f);
 
         float panelW = ClampHudVal(sw * 0.28f, 260.0f, 340.0f);
-        float panelY = (g_voiceMicHud.cy > sh * 0.5f) ? 24.0f : (sh - 168.0f);
+        float topSafeY = g_voiceMicHud.inAdjustableHud
+                             ? (CAdjustableHUD::GetTopAreaHeight() + 10.0f)
+                             : 24.0f;
+        float panelY = (g_voiceMicHud.cy > sh * 0.55f) ? topSafeY : (sh - 156.0f);
         ImGui::SetNextWindowPos(ImVec2(sw * 0.5f, panelY), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(panelW, 0.0f), ImGuiCond_Always);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.92f));
@@ -664,7 +725,15 @@ static void DrawVoiceMicHud(float sw, float sh) {
                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                                   ImGuiWindowFlags_NoSavedSettings;
         if (ImGui::Begin("##VoiceMicEditor", nullptr, eFlags)) {
-            ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "Mic HUD Editor (Drag icon)");
+            ImVec2 wPos = ImGui::GetWindowPos();
+            ImVec2 wSz = ImGui::GetWindowSize();
+            g_voiceMicHud.panelOpen = true;
+            g_voiceMicHud.panelMinX = wPos.x;
+            g_voiceMicHud.panelMinY = wPos.y;
+            g_voiceMicHud.panelMaxX = wPos.x + wSz.x;
+            g_voiceMicHud.panelMaxY = wPos.y + wSz.y;
+
+            ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "Mic HUD (Drag icon to move)");
             ImGui::Separator();
 
             bool changed = false;
@@ -699,21 +768,23 @@ static void DrawVoiceMicHud(float sw, float sh) {
                 changed = true;
             }
 
-            if (changed) {
+            if (changed && !g_voiceMicHud.inAdjustableHud) {
                 SaveVoiceMicHudConfig();
             }
 
-            if (ImGui::Button("Reset", ImVec2(panelW * 0.44f, 0.0f))) {
-                ResetVoiceMicHudLayout();
+            if (!g_voiceMicHud.inAdjustableHud) {
+                if (ImGui::Button("Reset", ImVec2(panelW * 0.44f, 0.0f))) {
+                    ResetVoiceMicHudLayout();
+                }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.65f, 0.34f, 0.92f));
+                if (ImGui::Button("Done", ImVec2(panelW * 0.44f, 0.0f))) {
+                    SaveVoiceMicHudConfig();
+                    g_voiceMicHud.editMode = false;
+                    g_voiceMicHud.dragging = false;
+                }
+                ImGui::PopStyleColor();
             }
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.65f, 0.34f, 0.92f));
-            if (ImGui::Button("Done", ImVec2(panelW * 0.44f, 0.0f))) {
-                SaveVoiceMicHudConfig();
-                g_voiceMicHud.editMode = false;
-                g_voiceMicHud.dragging = false;
-            }
-            ImGui::PopStyleColor();
         }
         ImGui::End();
         ImGui::PopStyleVar(2);
@@ -1700,6 +1771,7 @@ namespace SampOverlay {
 
 void Init() {
     if (g_imguiCreated) return;
+    SampGetEngineHooks().on_adjustable_hud_action = OnAdjustableHudAction;
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
@@ -2173,6 +2245,16 @@ void Render(int screenWidth, int screenHeight) {
 
     ImGui::NewFrame();
 
+    if (CAdjustableHUD::GetInstance() != nullptr) {
+        // Inside GTA:SA Pause -> Options -> Controls -> Change Button Position:
+        // render ONLY the Mic HUD icon & live size/position editor on top of AdjustableHUD.
+        DrawVoiceMicHud((float)screenWidth, (float)screenHeight);
+        ImGui::Render();
+        g_wantCaptureMouse = io.WantCaptureMouse;
+        RenderDrawDataRW(ImGui::GetDrawData());
+        return;
+    }
+
     if (!g_hideHudHeld) {
         DrawNametags();
         DrawTextLabels3D();
@@ -2250,6 +2332,14 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
     } else if (actionType == 1 || actionType == 4) {
         g_touchDown = false;
         g_pendingClickUp = true;
+    }
+
+    if (CAdjustableHUD::GetInstance() != nullptr) {
+        // Let GTA:SA's AdjustableHUD handle all touches outside our Mic Size/X/Y panel.
+        bool insidePanel = g_voiceMicHud.panelOpen &&
+                           (float)x >= g_voiceMicHud.panelMinX && (float)x <= g_voiceMicHud.panelMaxX &&
+                           (float)y >= g_voiceMicHud.panelMinY && (float)y <= g_voiceMicHud.panelMaxY;
+        return insidePanel || g_wantCaptureMouse;
     }
 
     if (g_dialog.active || g_voiceMicHud.editMode) {

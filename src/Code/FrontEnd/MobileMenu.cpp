@@ -2311,7 +2311,12 @@ public:
         : CharSelectScreen("FEC_RED", true)
     {
         if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD)
+        {
             AddItem(new ActionSelection("FEC_KEY", OnKeyboardControls, 0));
+#ifdef SAMP_BUILD
+            AddItem(new ActionSelection("FEC_ADJ", DoAdjustableHUD, 0));
+#endif
+        }
         else
             AddItem(new ActionSelection("FEC_ADJ", DoAdjustableHUD, 0));
         AddItem(new SettingSelection(MS_TouchLayout));

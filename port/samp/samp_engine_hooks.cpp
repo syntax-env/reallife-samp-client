@@ -113,6 +113,10 @@ bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y) {
     return g_hooks.on_touch_event ? g_hooks.on_touch_event(type, pointer_id, x, y) : false;
 }
 
+void SampHook_OnAdjustableHudAction(int action) {
+    if (g_hooks.on_adjustable_hud_action) g_hooks.on_adjustable_hud_action(action);
+}
+
 static bool g_sampUseCJWalk = false;
 static float g_sampGravity = 0.008f;
 

@@ -30,6 +30,10 @@ struct SampEngineHooks {
 
     // Input hook (return true to consume event so GTA:SA ignores it)
     bool (*on_touch_event)(int type, int pointer_id, int x, int y) = nullptr;
+
+    // Adjustable HUD (Pause -> Options -> Controls -> Change Button Position)
+    // action: 0 = Save, 1 = Cancel, 2 = Restore Defaults
+    void (*on_adjustable_hud_action)(int action) = nullptr;
 };
 
 // Returns mutable global hook table (SA-MP client registers its callbacks here).
@@ -50,6 +54,7 @@ void SampHook_OnRenderWorld();
 void SampHook_OnRender2D();
 bool SampHook_OnRenderPed(void *ped);
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
+void SampHook_OnAdjustableHudAction(int action);
 bool SampHook_UseCJWalk();
 void SampHook_SetUseCJWalk(bool useCJWalk);
 float SampHook_GetGravity();

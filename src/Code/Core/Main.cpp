@@ -619,6 +619,7 @@ void MemoryCardVersionCheck()
 }
 
 #ifdef SAMP_BUILD
+#include "../FrontEnd/AdjustableHUD.h"
 #include "samp_engine_hooks.h"
 #endif
 
@@ -1027,6 +1028,10 @@ void Idle(void *param, bool firstFrame)
         emu_GammaSet(true);
         CFont::RenderFontBuffer();
         CCredits::Render();
+#ifdef SAMP_BUILD
+        if (CAdjustableHUD::GetInstance() != nullptr)
+            SampHook_OnRender2D();
+#endif
         emu_GammaSet(false);
     }
 
