@@ -1,0 +1,18 @@
+// Force-included (-include) into every unit of the native iOS (arm64) build.
+#pragma once
+
+#include <float.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+#ifndef GLES_SILENCE_DEPRECATION
+#define GLES_SILENCE_DEPRECATION 1
+#endif
+#ifndef OPENAL_DEPRECATED
+#define OPENAL_DEPRECATED
+#endif

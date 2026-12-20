@@ -1025,6 +1025,16 @@ void Init() {
             "/system/fonts/NotoSansKhmer-Regular.ttf",
             "/system/fonts/NotoSansKhmerUI-Regular.ttf",
         };
+#elif defined(__APPLE__)
+        const char *baseCandidates[] = {
+            "/System/Library/Fonts/Core/SFUI.ttf",
+            "/System/Library/Fonts/CoreUI/SFUI.ttf",
+            "/System/Library/Fonts/Core/Helvetica.ttc",
+        };
+        const char *khmerCandidates[] = {
+            "/System/Library/Fonts/LanguageSupport/KhmerSangamMN.ttf",
+            "/System/Library/Fonts/CoreAddition/KhmerSangamMN.ttf",
+        };
 #else
         const char *baseCandidates[] = { "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" };
         const char *khmerCandidates[] = { "/usr/share/fonts/truetype/noto/NotoSansKhmer-Regular.ttf" };

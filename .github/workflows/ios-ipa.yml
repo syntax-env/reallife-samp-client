@@ -1,0 +1,120 @@
+name: iOS Sideload IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish a GitHub Release with the .ipa"
+        type: boolean
+        default: true
+      release_tag:
+        description: "Release tag (e.g. ios-v0.1.0; leave blank for auto)"
+        type: string
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "port/ios/**"
+      - "port/samp/**"
+      - "thirdparty/raknet/**"
+      - "thirdparty/imgui/**"
+      - ".github/workflows/ios-ipa.yml"
+    tags:
+      - "ios-v*"
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: |
+          brew install ninja
+          cmake --version
+          ninja --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Configure iOS (arm64) with CMake + Ninja
+        run: |
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cmake -S port/ios -B build/ios-arm64 -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Build RealLifeSA.app (arm64)
+        run: |
+          cmake --build build/ios-arm64 -j "$(sysctl -n hw.ncpu)"
+
+      - name: Package sideloadable .ipa
+        run: |
+          APP_PATH="build/ios-arm64/RealLifeSA.app"
+          test -d "${APP_PATH}"
+          test -f "${APP_PATH}/RealLifeSA"
+          file "${APP_PATH}/RealLifeSA"
+
+          # Ad-hoc sign (no Apple cert required; works with TrollStore and is re-signed by AltStore/Sideloadly/ESign)
+          codesign --force --deep --sign - --timestamp=none "${APP_PATH}" || true
+
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "${APP_PATH}" build/ipa/Payload/RealLifeSA.app
+          (cd build/ipa && zip -qry ../RealLifeSA-iOS-arm64.ipa Payload)
+          ls -lh build/RealLifeSA-iOS-arm64.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealLifeSA-iOS-arm64-ipa
+          path: build/RealLifeSA-iOS-arm64.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="ios-build-$(date -u +%Y%m%d-%H%M)"
+          fi
+
+          NOTES=$(cat <<'EOF'
+          ## RealLifeSA — Hookless iOS SA-MP 0.3.7 Client (`arm64`)
+
+          Unsigned/ad-hoc `.ipa` built directly from the 100% matching GTA:SA v2.10 C++ decompilation + shared `port/samp/` codebase (zero binary hooks).
+
+          ### Sideloading Instructions
+          1. Install `RealLifeSA-iOS-arm64.ipa` using **Sideloadly**, **AltStore**, **SideStore**, **ESign**, **Feather**, or **TrollStore**.
+          2. Copy your GTA:SA + SA-MP game data (`SAMP/`, `models/`, `data/`, `texdb/`, `anim/`, `audio/`, `text/`) into **Files app → On My iPhone → RealLifeSA** (or via Finder/iTunes File Sharing).
+          3. Edit `SAMP/settings.ini` for your nickname/server and launch **RealLifeSA**.
+          EOF
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" build/RealLifeSA-iOS-arm64.ipa --clobber
+          else
+            gh release create "${TAG}" build/RealLifeSA-iOS-arm64.ipa \
+              --title "RealLifeSA iOS (${TAG})" \
+              --notes "${NOTES}" \
+              --prerelease
+          fi
