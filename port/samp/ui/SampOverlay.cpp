@@ -856,6 +856,14 @@ static void DrawStatusPill(float sw) {
         ImGui::Text("Peds:%d  Vehs:%d  Objs:%d", g_stats.remotePlayers, g_stats.vehicles, g_stats.objects);
         ImGui::TextColored(ImVec4(0.75f, 0.85f, 0.95f, 1.0f),
                            "Pos: %.1f, %.1f, %.1f", g_stats.posX, g_stats.posY, g_stats.posZ);
+        if (!g_stats.spawned) {
+            ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.65f, 1.0f),
+                               "CEF: c=%d r=%d f=%d p=%u",
+                               OmpCefHandshake::IsConnected() ? 1 : 0,
+                               OmpCefHandshake::IsResourcesReady() ? 1 : 0,
+                               OmpCefHandshake::HasFocusedBrowser() ? 1 : 0,
+                               (unsigned)OmpCefHandshake::GetHttpPort());
+        }
     }
     ImGui::End();
 

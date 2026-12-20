@@ -186,6 +186,7 @@ enum {
 @interface RealLifeViewController : UIViewController <UITextFieldDelegate, WKNavigationDelegate>
 @property (nonatomic, strong) GTASAGLView *glView;
 @property (nonatomic, strong) WKWebView *cefWebView;
+@property (nonatomic, strong) UILabel *cefStatusLabel;
 @property (nonatomic, strong) GTASAKeyboardField *keyboardField;
 @property (nonatomic, strong) NSTimer *cefTimer;
 @property (nonatomic, assign) BOOL cefNavigated;
@@ -279,23 +280,42 @@ static void *GameThreadMain(void *arg)
     self.cefWebView.frame = self.view.bounds;
 }
 
+- (void)showCefDebugBanner:(NSString *)msg {
+    if (!self.cefStatusLabel) {
+        self.cefStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(12, self.view.bounds.size.height - 34, self.view.bounds.size.width - 24, 24)];
+        self.cefStatusLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+        self.cefStatusLabel.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.4 alpha:1.0];
+        self.cefStatusLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+        self.cefStatusLabel.layer.cornerRadius = 4;
+        self.cefStatusLabel.clipsToBounds = YES;
+        self.cefStatusLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+        [self.view addSubview:self.cefStatusLabel];
+    }
+    self.cefStatusLabel.text = [NSString stringWithFormat:@" %@ ", msg];
+    self.cefStatusLabel.hidden = NO;
+    [self.view bringSubviewToFront:self.cefStatusLabel];
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     printf("[GTASA-iOS] WKWebView CEF didFinishNavigation: %s (frame=%.0fx%.0f)\n",
            webView.URL.absoluteString.UTF8String ?: "",
            webView.frame.size.width, webView.frame.size.height);
+    if (self.cefStatusLabel) self.cefStatusLabel.hidden = YES;
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    printf("[GTASA-iOS] WKWebView CEF didFailProvisionalNavigation: %s\n",
-           error.localizedDescription.UTF8String ?: "unknown");
+    NSString *desc = error.localizedDescription ?: @"unknown";
+    printf("[GTASA-iOS] WKWebView CEF didFailProvisionalNavigation: %s\n", desc.UTF8String);
+    [self showCefDebugBanner:[NSString stringWithFormat:@"WKWebView err: %@", desc]];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         self.cefNavigated = NO;
     });
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    printf("[GTASA-iOS] WKWebView CEF didFailNavigation: %s\n",
-           error.localizedDescription.UTF8String ?: "unknown");
+    NSString *desc = error.localizedDescription ?: @"unknown";
+    printf("[GTASA-iOS] WKWebView CEF didFailNavigation: %s\n", desc.UTF8String);
+    [self showCefDebugBanner:[NSString stringWithFormat:@"WKWebView nav err: %@", desc]];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
