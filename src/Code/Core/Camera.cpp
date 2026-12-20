@@ -1816,8 +1816,14 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
         if (MobileSettings::Get(MS_InvertLook))
             fStickY = -fStickY;
 
+#ifdef GTASA_WINDOWS
+        // True GTA:SA / SA-MP PC 1:1 mouse sensitivity (0.0025 rad/px at 50% default, equal X/Y)
+        float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.0040f + 0.0005f;
+        float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0040f + 0.0005f;
+#else
         float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.01f + 0.0005f;
         float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0075 + 0.0005f;
+#endif
 
         fStickX = fStickX * fSensitivityX * (FOV / CAM_STICK_FOV);
         fStickY = fStickY * fSensitivityY * (FOV / CAM_STICK_FOV);
@@ -3034,6 +3040,13 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
     if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD && !pPad->DisablePlayerControls)
     {
         float fStickX = pPad->GetAmountMouseMoved().x;
+#ifdef GTASA_WINDOWS
+        // True SA-MP PC raw mouse look: zero exponential smoothing lag, 0.0025 rad/px at 50%
+        float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.0040f + 0.0005f;
+        StickBetaOffset = -FOV / CAM_STICK_FOV * (fStickX * fSensitivityX);
+        Beta += StickBetaOffset;
+        BetaSpeed = 0.0f;
+#else
         float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.02f + 0.0005f;
 
         StickBetaOffset = -FOV / CAM_STICK_FOV * (fStickX * fSensitivityX);
@@ -3062,6 +3075,7 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
 
         Beta += fDiff * MIN(CTimer::GetTimeElapsedInSeconds() * 12.5f, 1.0f);
         BetaSpeed = 0.0f;
+#endif
     }
     else if (CHID::GetInputType() == HID_INPUT_TYPE_JOYPAD)
     {
@@ -3104,7 +3118,11 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
     if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD && !pPad->DisablePlayerControls)
     {
         float fStickY = pPad->GetAmountMouseMoved().y;
+#ifdef GTASA_WINDOWS
+        float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0040f + 0.0005f;
+#else
         float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0175f + 0.0005f;
+#endif
 
         StickAlphaOffset = -(FOV / CAM_STICK_FOV * (fStickY * fSensitivityY));
 
@@ -3128,6 +3146,12 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
                 StickAlphaOffset = 0.0f;
         }
 
+#ifdef GTASA_WINDOWS
+        // True SA-MP PC raw mouse pitch: zero smoothing lag
+        Alpha += StickAlphaOffset;
+        AlphaSpeed = 0.0f;
+        ResetKeyboardStatics = false;
+#else
         static float fPedTargetAlpha = Alpha;
 
         if (ResetKeyboardStatics)
@@ -3153,6 +3177,7 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
 
         Alpha += fDiff * MIN(CTimer::GetTimeElapsedInSeconds() * 12.5f, 1.0f);
         AlphaSpeed = 0.0f;
+#endif
     }
     else
     {
@@ -3672,8 +3697,13 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
         float fStickX = -pPad->GetAmountMouseMoved().x;
         float fStickY = -pPad->GetAmountMouseMoved().y;
 
+#ifdef GTASA_WINDOWS
+        float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.0040f + 0.0005f;
+        float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0040f + 0.0005f;
+#else
         float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.02f + 0.0005f;
         float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.015f + 0.0005f;
+#endif
 
         if (MobileSettings::Get(MS_InvertLook))
             fStickY = -fStickY;
@@ -5384,8 +5414,13 @@ void CCam::Process_Rocket(const CVector &ThisCamsTarget, float TargetOrientation
             if (MobileSettings::Get(MS_InvertLook))
                 fStickY = -fStickY;
 
+#ifdef GTASA_WINDOWS
+            float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.0040f + 0.0005f;
+            float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0040f + 0.0005f;
+#else
             float fSensitivityX = MobileSettings::Get(MS_MouseSensitivityX) / 100.0f * 0.01f + 0.0005f;
             float fSensitivityY = MobileSettings::Get(MS_MouseSensitivityY) / 100.0f * 0.0075 + 0.0005f;
+#endif
 
             StickBetaOffset = fStickX * fSensitivityX * (FOV / CAM_STICK_FOV);
             StickAlphaOffset = fStickY * fSensitivityY * (FOV / CAM_STICK_FOV);
