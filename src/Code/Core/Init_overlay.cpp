@@ -517,7 +517,9 @@ bool CGame::Init2(const char *pDatFile)
     CSkidmarks::Init();
 
     CGlass::Init();
+#ifndef SAMP_BUILD
     CGarages::Init_AfterRestart();
+#endif
 
     LoadingScreen("Loading the Game", "Load scripts", NULL);
 

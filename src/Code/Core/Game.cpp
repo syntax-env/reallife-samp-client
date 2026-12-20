@@ -420,7 +420,9 @@ void CGame::ReInitGameObjectVariables()
 
     CStats::Init();
 
+#ifndef SAMP_BUILD
     CGarages::Init_AfterRestart();
+#endif
     CRoadBlocks::Init();
     CStreaming::DisableCopBikes(false);
 
@@ -653,8 +655,10 @@ void CGame::Process()
 
         CTrain::UpdateTrains();
 
+#ifndef SAMP_BUILD
         CHeli::UpdateHelis();
         CDarkel::Update();
+#endif
 
         CSkidmarks::Update();
 
@@ -666,6 +670,9 @@ void CGame::Process()
 
         gFireManager.Update();
 
+#ifdef SAMP_BUILD
+        CPopulation::Update(false);
+#else
         if (millisecondTimer < 4)
         {
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
@@ -678,11 +685,14 @@ void CGame::Process()
         {
             CPopulation::Update(false);
         }
+#endif
 
         CWeapon::UpdateWeapons();
 
+#ifndef SAMP_BUILD
         if (!CCutsceneMgr::IsCutsceneRunning())
             CTheCarGenerators::Process();
+#endif
 
         CCranes::UpdateCranes();
 
@@ -747,8 +757,10 @@ void CGame::Process()
             CPickups::Update();
             CCarCtrl::PruneVehiclesOfInterest();
 
+#ifndef SAMP_BUILD
             CGarages::Update();
             CEntryExitManager::Update();
+#endif
             CStuntJumpManager::Update();
             CBirds::Update();
 
@@ -785,18 +797,22 @@ void CGame::Process()
 
         CCustomBuildingRenderer::Update();
 
+#ifndef SAMP_BUILD
         if (millisecondTimer < 4)
             CCarCtrl::GenerateRandomCars();
 
         CRoadBlocks::GenerateRoadBlocks();
         CCarCtrl::RemoveDistantCars();
         CCarCtrl::RemoveCarsIfThePoolGetsFull();
+#endif
 
         g_fx.Update(TheCamera.m_pRwCamera, CTimer::GetTimeStepInSeconds());
 
         g_breakMan.Update(CTimer::ms_fTimeStep);
 
+#ifndef SAMP_BUILD
         g_interiorMan.Update();
+#endif
 
         g_procObjMan.Update();
 
@@ -808,7 +824,9 @@ void CGame::Process()
         if (!gMobileMenu.IsActive())
             TheCamera.Process();
 
+#ifndef SAMP_BUILD
         CHeli::UpdateHelis();
+#endif
     }
 
     CCheat::ProcessAllCheats();
