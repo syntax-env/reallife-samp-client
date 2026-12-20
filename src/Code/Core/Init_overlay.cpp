@@ -234,7 +234,7 @@ bool CGame::InitialiseRenderWare()
         TextureDatabaseRuntime::Load("player", false, DF_PVR);
     TextureDatabaseRuntime::Load("menu", false, DF_PVR);
 #ifdef SAMP_BUILD
-    TextureDatabaseRuntime::Load("samp", false, DF_Default);
+    TextureDatabaseRuntime::Load("samp", false, DF_ETC);
 #endif
 
     Scene.camera = CameraCreate(RsGlobal.screenWidth, RsGlobal.screenHeight, TRUE);

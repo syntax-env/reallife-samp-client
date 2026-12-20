@@ -876,7 +876,15 @@ TextureDatabaseRuntime *TextureDatabaseRuntime::Load(const char *withName, bool 
 
     {
         bool ret = loadedDB->LoadThumbs(loadedDB->loadedFormat, true);
-
+#ifdef SAMP_BUILD
+        if (!ret && loadedDB->loadedFormat != DF_ETC)
+        {
+            loadedDB->loadedFormat = DF_ETC;
+            ret = loadedDB->LoadThumbs(loadedDB->loadedFormat, true);
+        }
+        if (!ret)
+            return NULL;
+#endif
         if (ret)
             loadedDB->LoadDataOffsets(loadedDB->loadedFormat, loadedDB->fullDataOffsets, loadedDB->streamFile, false);
     }
