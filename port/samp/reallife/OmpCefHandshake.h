@@ -32,6 +32,7 @@ bool IsResourcesReady();
 bool HasFocusedBrowser();
 DownloadProgress GetDownloadProgress();
 uint16_t GetHttpPort();
+int GetVfsResourceCount();
 std::string GetLocalHostUrl();
 
 // Forward a keyboard event (Windows VK code) if enabled via EnableKey / SetKeyCapture.

@@ -307,13 +307,18 @@ static void *GameThreadMain(void *arg)
             @"var fs=document.querySelectorAll('iframe');"
             @"if(fs.length===0){return 'iframes=0 body='+document.body.innerHTML.length;}"
             @"var f=fs[0];var d=f.contentDocument;var bl=d&&d.body?d.body.innerHTML.length:-1;"
-            @"return 'iframes='+fs.length+' src='+f.src+' disp='+f.style.display+' len='+bl;"
+            @"var rs=d?d.readyState:'?';var du=d?d.URL:'?';"
+            @"return 'if='+fs.length+' rs='+rs+' bl='+bl+' du='+du;"
             @"}catch(e){return 'jsErr='+e.message;}})()";
         [webView evaluateJavaScript:js completionHandler:^(id res, NSError *err) {
             NSString *msg = err ? [NSString stringWithFormat:@"evalErr=%@", err.localizedDescription]
                                 : [NSString stringWithFormat:@"DOM: %@", res ?: @"nil"];
             printf("[GTASA-iOS] %s\n", msg.UTF8String);
-            [self showCefDebugBanner:msg];
+            if (![msg containsString:@"bl=0"] && ![msg containsString:@"bl=-1"] && !err && ![msg containsString:@"iframes=0"]) {
+                if (self.cefStatusLabel) self.cefStatusLabel.hidden = YES;
+            } else {
+                [self showCefDebugBanner:msg];
+            }
         }];
     });
 }

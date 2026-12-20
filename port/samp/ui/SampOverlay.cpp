@@ -858,10 +858,11 @@ static void DrawStatusPill(float sw) {
                            "Pos: %.1f, %.1f, %.1f", g_stats.posX, g_stats.posY, g_stats.posZ);
         if (!g_stats.spawned) {
             ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.65f, 1.0f),
-                               "CEF: c=%d r=%d f=%d p=%u",
+                               "CEF: c=%d r=%d f=%d v=%d p=%u",
                                OmpCefHandshake::IsConnected() ? 1 : 0,
                                OmpCefHandshake::IsResourcesReady() ? 1 : 0,
                                OmpCefHandshake::HasFocusedBrowser() ? 1 : 0,
+                               OmpCefHandshake::GetVfsResourceCount(),
                                (unsigned)OmpCefHandshake::GetHttpPort());
         }
     }

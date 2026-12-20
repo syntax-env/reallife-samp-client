@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1348,16 +1349,44 @@ static void HandleHttpClient(SocketHandle c) {
     CloseSock(c);
 }
 
+static std::mutex g_httpQueueMutex;
+static std::condition_variable g_httpQueueCv;
+static std::deque<SocketHandle> g_httpQueue;
+static std::vector<std::thread> g_httpWorkers;
+
+static void HttpWorkerLoop() {
+    while (true) {
+        SocketHandle c = kInvalidSocket;
+        {
+            std::unique_lock<std::mutex> lk(g_httpQueueMutex);
+            g_httpQueueCv.wait(lk, [] { return !g_httpQueue.empty() || !g_sess.running; });
+            if (g_httpQueue.empty()) {
+                if (!g_sess.running) break;
+                continue;
+            }
+            c = g_httpQueue.front();
+            g_httpQueue.pop_front();
+        }
+        if (c != kInvalidSocket) {
+            HandleHttpClient(c);
+        }
+    }
+}
+
 static void HttpServerLoop() {
     while (g_sess.running && g_sess.httpListen != kInvalidSocket) {
         sockaddr_in cli{};
         socklen_t clen = sizeof(cli);
         SocketHandle c = accept(g_sess.httpListen, (sockaddr *)&cli, &clen);
         if (c == kInvalidSocket) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
-        HandleHttpClient(c);
+        {
+            std::lock_guard<std::mutex> lk(g_httpQueueMutex);
+            g_httpQueue.push_back(c);
+        }
+        g_httpQueueCv.notify_one();
     }
 }
 
@@ -1370,7 +1399,7 @@ static void StartHttpBridge() {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(0);
-    if (bind(ls, (const sockaddr *)&addr, sizeof(addr)) != 0 || listen(ls, 16) != 0) {
+    if (bind(ls, (const sockaddr *)&addr, sizeof(addr)) != 0 || listen(ls, 64) != 0) {
         CloseSock(ls);
         return;
     }
@@ -1386,6 +1415,10 @@ static void StartHttpBridge() {
     if (flags >= 0) fcntl(ls, F_SETFL, flags | O_NONBLOCK);
 #endif
     g_sess.httpListen = ls;
+    g_httpWorkers.clear();
+    for (int i = 0; i < 4; ++i) {
+        g_httpWorkers.emplace_back(HttpWorkerLoop);
+    }
     g_sess.httpThread = std::thread(HttpServerLoop);
     CEF_LOGI("Local CEF HTTP/VFS bridge listening on http://127.0.0.1:%u/__cef_host.html",
              g_sess.httpPort.load());
@@ -1470,8 +1503,20 @@ void Stop() {
     }
     if (toClose != kInvalidSocket) CloseSock(toClose);
     if (httpClose != kInvalidSocket) CloseSock(httpClose);
+    g_httpQueueCv.notify_all();
     if (g_sess.worker.joinable()) g_sess.worker.join();
     if (g_sess.httpThread.joinable()) g_sess.httpThread.join();
+    for (auto &w : g_httpWorkers) {
+        if (w.joinable()) w.join();
+    }
+    g_httpWorkers.clear();
+    {
+        std::lock_guard<std::mutex> lk(g_httpQueueMutex);
+        while (!g_httpQueue.empty()) {
+            CloseSock(g_httpQueue.front());
+            g_httpQueue.pop_front();
+        }
+    }
 }
 
 bool IsConnected() { return g_sess.connected.load(); }
@@ -1483,6 +1528,10 @@ DownloadProgress GetDownloadProgress() {
     return g_sess.progressSnapshot;
 }
 uint16_t GetHttpPort() { return g_sess.httpPort.load(); }
+int GetVfsResourceCount() {
+    std::lock_guard<std::mutex> vl(g_sess.vfsMutex);
+    return (int)g_sess.vfs.size();
+}
 
 bool OnKeyEvent(int32_t vkCode, int32_t scancode, bool isDown, int32_t modifiers) {
     if (vkCode <= 0) return false;
