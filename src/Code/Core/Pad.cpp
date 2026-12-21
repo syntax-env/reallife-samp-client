@@ -1256,6 +1256,22 @@ int16 CPad::GetPedWalkLeftRight()
         return vecTouch.x;
     }
 
+#ifdef GTASA_WINDOWS
+    {
+        int16 kbX = 0;
+        if (LIB_KeyboardIsDown(KK_D) || LIB_KeyboardIsDown(KK_ARROWRIGHT))
+            kbX += 128;
+        if (LIB_KeyboardIsDown(KK_A) || LIB_KeyboardIsDown(KK_ARROWLEFT))
+            kbX -= 128;
+        if (kbX != 0)
+        {
+            if (LIB_KeyboardIsDown(KK_LEFTALT))
+                return (int16)(kbX * 0.45f);
+            return kbX;
+        }
+    }
+#endif
+
     if (CHID::GetInputType() == HID_INPUT_TYPE_TOUCH)
         return GetLeftStickX();
 
@@ -1281,6 +1297,22 @@ int16 CPad::GetPedWalkUpDown()
 #endif
         return vecTouch.y;
     }
+
+#ifdef GTASA_WINDOWS
+    {
+        int16 kbY = 0;
+        if (LIB_KeyboardIsDown(KK_S) || LIB_KeyboardIsDown(KK_ARROWDOWN))
+            kbY += 128;
+        if (LIB_KeyboardIsDown(KK_W) || LIB_KeyboardIsDown(KK_ARROWUP))
+            kbY -= 128;
+        if (kbY != 0)
+        {
+            if (LIB_KeyboardIsDown(KK_LEFTALT))
+                return (int16)(kbY * 0.45f);
+            return kbY;
+        }
+    }
+#endif
 
     if (CHID::GetInputType() == HID_INPUT_TYPE_TOUCH)
         return GetLeftStickY();
@@ -2915,6 +2947,11 @@ bool CPad::UpdatePadsTillStable()
 
 bool CPad::GetEscapeJustDown()
 {
+#ifdef GTASA_WINDOWS
+    if (LIB_KeyboardState(KK_ESCAPE) == OSPS_ButtonReleased)
+        return true;
+#endif
+
     if (!CTimer::m_UserPause && !CTimer::m_CodePause && !gMobileMenu.IsActive() &&
         CTouchInterface::IsReleased(CTouchInterface::WIDGET_RADAR, NULL, 1))
         return true;

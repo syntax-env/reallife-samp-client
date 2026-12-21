@@ -304,6 +304,13 @@ void CHID::RemoveQueuedText()
 //   and loses it when disconnected
 void CHID::CheckForInputChange()
 {
+#ifdef GTASA_WINDOWS
+    if (!m_pInstance[currentInstanceIndex] && bAllowKeyboardInstance)
+    {
+        m_GamepadType[currentInstanceIndex] = (OSGamepadType)-1;
+        m_pInstance[currentInstanceIndex] = new CHIDKeyboardPC("ButtonsKeyboard");
+    }
+#endif
     if (GetInputType() != HID_INPUT_TYPE_TOUCH && bAllowKeyboardInstance)
     {
         for (int ndx = 1; ndx < OS_PointerGetNumber(); ndx++)

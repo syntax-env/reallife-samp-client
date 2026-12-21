@@ -190,10 +190,20 @@ bool ButtonContainer<numButtons>::Update(bool clearInput)
     }
     else
     {
+#ifdef GTASA_WINDOWS
+        if (stoppedIndex > 0)
+        {
+            curX = pendingChanges[stoppedIndex - 1].x;
+            curY = pendingChanges[stoppedIndex - 1].y;
+            curForce = pendingChanges[stoppedIndex - 1].force;
+            pendingChanges.Remove(0, stoppedIndex);
+        }
+#else
         curX = pendingChanges[stoppedIndex - 1].x;
         curY = pendingChanges[stoppedIndex - 1].y;
         curForce = pendingChanges[stoppedIndex - 1].force;
         pendingChanges.Remove(0, stoppedIndex);
+#endif
         return false;
     }
 }

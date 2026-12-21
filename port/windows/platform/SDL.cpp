@@ -354,16 +354,6 @@ bool WindowsInputIsTouch();
 
 static void UpdateInputMode()
 {
-    static bool down;
-    if (down || WindowsInputIsTouch())
-    {
-        down = !down;
-        OS_KeyboardEventInfo info;
-        info.key = KK_PAUSE;
-        info.keyChar = 0;
-        LIB_InputEvent(down ? OSET_KeyboardDown : OSET_KeyboardUp, &info);
-    }
-
     static bool relative;
     bool wantRelative = PointerLocked;
 #ifdef SAMP_BUILD
