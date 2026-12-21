@@ -1,0 +1,409 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+class SampQueryResult {
+  final bool online;
+  final int players;
+  final int maxPlayers;
+  final int pingMs;
+  final String hostname;
+  final String gamemode;
+
+  const SampQueryResult({
+    required this.online,
+    this.players = 0,
+    this.maxPlayers = 500,
+    this.pingMs = 0,
+    this.hostname = '',
+    this.gamemode = '',
+  });
+}
+
+/// Native Windows PC launcher backend written in pure Dart (`dart:io`).
+/// Manages `SAMP/settings.ini`, UDP SA-MP server queries, `gtasa.exe` launch,
+/// crash log capture, and local config persistence.
+class WindowsPcBackend {
+  String dataDir = '';
+  String gtasaExePath = '';
+  String nickname = 'Player_RL';
+  String serverHost = '127.0.0.1';
+  int serverPort = 7777;
+  String apiBaseUrl = 'http://127.0.0.1:8080';
+  int fpsLimit = 60;
+  String graphicsQuality = 'High';
+  bool voiceEnabled = true;
+
+  bool _initialized = false;
+  bool get isInitialized => _initialized;
+
+  File get _configFile {
+    final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
+    final dir = Directory('$appData\\RealLifeRoleplay');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return File('${dir.path}\\launcher_pc.json');
+  }
+
+  File get _crashLogFile {
+    final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
+    final dir = Directory('$appData\\RealLifeRoleplay');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return File('${dir.path}\\crash.log');
+  }
+
+  Future<void> initialize() async {
+    if (!Platform.isWindows) return;
+    _initialized = true;
+
+    // 1. Load persisted launcher config
+    if (_configFile.existsSync()) {
+      try {
+        final map = jsonDecode(await _configFile.readAsString()) as Map<String, dynamic>;
+        nickname = (map['nickname'] as String?) ?? nickname;
+        serverHost = (map['serverHost'] as String?) ?? serverHost;
+        serverPort = (map['serverPort'] as num?)?.toInt() ?? serverPort;
+        apiBaseUrl = (map['apiBaseUrl'] as String?) ?? apiBaseUrl;
+        dataDir = (map['dataDir'] as String?) ?? '';
+        gtasaExePath = (map['gtasaExePath'] as String?) ?? '';
+        fpsLimit = (map['fpsLimit'] as num?)?.toInt() ?? fpsLimit;
+        graphicsQuality = (map['graphicsQuality'] as String?) ?? graphicsQuality;
+        voiceEnabled = (map['voiceEnabled'] as bool?) ?? voiceEnabled;
+      } catch (_) {}
+    }
+
+    // 2. Auto-detect gtasa.exe if not set or moved
+    if (gtasaExePath.isEmpty || !File(gtasaExePath).existsSync()) {
+      gtasaExePath = _detectGtasaExe();
+    }
+
+    // 3. Auto-detect GTASA_DATA folder if not set or moved
+    if (dataDir.isEmpty || !Directory(dataDir).existsSync()) {
+      dataDir = _detectDataDir();
+    }
+
+    // 4. Read SAMP/settings.ini if present in dataDir
+    _readSettingsIni();
+    await _saveConfig();
+  }
+
+  String _detectGtasaExe() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final cwd = Directory.current.path;
+    final candidates = <String>[
+      '$exeDir\\gtasa.exe',
+      '$exeDir\\game\\gtasa.exe',
+      '$cwd\\gtasa.exe',
+      '$cwd\\build\\windows-x64\\gtasa.exe',
+      '$cwd\\..\\..\\build\\windows-x64\\gtasa.exe',
+      '$cwd\\..\\..\\..\\build\\windows-x64\\gtasa.exe',
+      'C:\\CL\\SA-MP-Mobile-Launcher\\gtasa-android-matching\\build\\windows-x64\\gtasa.exe',
+    ];
+    for (final c in candidates) {
+      final f = File(c);
+      if (f.existsSync()) return f.absolute.path;
+    }
+    return '';
+  }
+
+  String _detectDataDir() {
+    final envData = Platform.environment['GTASA_DATA'];
+    if (envData != null && envData.trim().isNotEmpty && Directory(envData).existsSync()) {
+      return Directory(envData).absolute.path;
+    }
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final cwd = Directory.current.path;
+    final candidates = <String>[
+      '$exeDir\\gamedata',
+      '$exeDir\\data',
+      '$cwd\\gamedata',
+      '$cwd\\..\\Launcher-Iphone\\data-Iphone',
+      '$cwd\\..\\..\\Launcher-Iphone\\data-Iphone',
+      '$cwd\\..\\..\\..\\Launcher-Iphone\\data-Iphone',
+      'C:\\CL\\SA-MP-Mobile-Launcher\\Launcher-Iphone\\data-Iphone',
+    ];
+    for (final c in candidates) {
+      final d = Directory(c);
+      if (d.existsSync()) return d.absolute.path;
+    }
+    return '$exeDir\\gamedata';
+  }
+
+  bool get isDataReady {
+    if (dataDir.isEmpty) return false;
+    final d = Directory(dataDir);
+    if (!d.existsSync()) return false;
+    return File('${d.path}\\SAMP\\settings.ini').existsSync() ||
+        Directory('${d.path}\\models').existsSync() ||
+        Directory('${d.path}\\texdb').existsSync();
+  }
+
+  void _readSettingsIni() {
+    if (dataDir.isEmpty) return;
+    final ini = File('$dataDir\\SAMP\\settings.ini');
+    if (!ini.existsSync()) return;
+    try {
+      for (final raw in ini.readAsLinesSync()) {
+        final line = raw.trim();
+        if (line.isEmpty || line.startsWith('[') || line.startsWith(';') || line.startsWith('#')) {
+          continue;
+        }
+        final eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        final k = line.substring(0, eq).trim().toLowerCase();
+        final v = line.substring(eq + 1).trim();
+        if (k == 'name' && v.isNotEmpty) nickname = v;
+        if (k == 'host' && v.isNotEmpty) serverHost = v;
+        if (k == 'port') {
+          final p = int.tryParse(v);
+          if (p != null && p > 0 && p <= 65535) serverPort = p;
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> writeSettingsIni() async {
+    if (dataDir.isEmpty) return;
+    final sampDir = Directory('$dataDir\\SAMP');
+    if (!sampDir.existsSync()) sampDir.createSync(recursive: true);
+    final ini = File('${sampDir.path}\\settings.ini');
+
+    final lines = <String>[];
+    bool hasName = false, hasHost = false, hasPort = false, hasOnline = false;
+    if (ini.existsSync()) {
+      for (final raw in await ini.readAsLines()) {
+        final trimmed = raw.trim();
+        final eq = trimmed.indexOf('=');
+        if (eq > 0 && !trimmed.startsWith(';') && !trimmed.startsWith('#')) {
+          final k = trimmed.substring(0, eq).trim().toLowerCase();
+          if (k == 'name') {
+            lines.add('name = $nickname');
+            hasName = true;
+            continue;
+          } else if (k == 'host') {
+            lines.add('host = $serverHost');
+            hasHost = true;
+            continue;
+          } else if (k == 'port') {
+            lines.add('port = $serverPort');
+            hasPort = true;
+            continue;
+          } else if (k == 'online') {
+            lines.add('online = 1');
+            hasOnline = true;
+            continue;
+          }
+        }
+        lines.add(raw);
+      }
+    } else {
+      lines.add('[client]');
+    }
+    if (!hasName) lines.add('name = $nickname');
+    if (!hasHost) lines.add('host = $serverHost');
+    if (!hasPort) lines.add('port = $serverPort');
+    if (!hasOnline) lines.add('online = 1');
+    await ini.writeAsString('${lines.join('\r\n')}\r\n');
+  }
+
+  Future<void> _saveConfig() async {
+    try {
+      await _configFile.writeAsString(jsonEncode({
+        'nickname': nickname,
+        'serverHost': serverHost,
+        'serverPort': serverPort,
+        'apiBaseUrl': apiBaseUrl,
+        'dataDir': dataDir,
+        'gtasaExePath': gtasaExePath,
+        'fpsLimit': fpsLimit,
+        'graphicsQuality': graphicsQuality,
+        'voiceEnabled': voiceEnabled,
+      }));
+    } catch (_) {}
+  }
+
+  Future<void> saveSettings({
+    String? nickname,
+    String? serverHost,
+    int? serverPort,
+    String? apiBaseUrl,
+    int? fpsLimit,
+    String? graphicsQuality,
+    bool? voiceEnabled,
+  }) async {
+    if (nickname != null) this.nickname = nickname;
+    if (serverHost != null) this.serverHost = serverHost;
+    if (serverPort != null) this.serverPort = serverPort;
+    if (apiBaseUrl != null) this.apiBaseUrl = apiBaseUrl;
+    if (fpsLimit != null) this.fpsLimit = fpsLimit;
+    if (graphicsQuality != null) this.graphicsQuality = graphicsQuality;
+    if (voiceEnabled != null) this.voiceEnabled = voiceEnabled;
+    await _saveConfig();
+    await writeSettingsIni();
+  }
+
+  /// Sends a standard SA-MP 0.3.7 UDP info query (`SAMP` + 4-byte IP + 2-byte port + `'i'`).
+  Future<SampQueryResult> queryServer(String host, int port) async {
+    try {
+      final addrs = await InternetAddress.lookup(host, type: InternetAddressType.IPv4)
+          .timeout(const Duration(seconds: 2));
+      if (addrs.isEmpty) return const SampQueryResult(online: false);
+      final ip = addrs.first;
+      final ipBytes = ip.rawAddress;
+      if (ipBytes.length != 4) return const SampQueryResult(online: false);
+
+      final pkt = Uint8List(11);
+      pkt[0] = 0x53; // 'S'
+      pkt[1] = 0x41; // 'A'
+      pkt[2] = 0x4D; // 'M'
+      pkt[3] = 0x50; // 'P'
+      pkt[4] = ipBytes[0];
+      pkt[5] = ipBytes[1];
+      pkt[6] = ipBytes[2];
+      pkt[7] = ipBytes[3];
+      pkt[8] = port & 0xFF;
+      pkt[9] = (port >> 8) & 0xFF;
+      pkt[10] = 0x69; // 'i'
+
+      final sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final sw = Stopwatch()..start();
+      final completer = Completer<SampQueryResult>();
+
+      final sub = sock.listen((ev) {
+        if (ev == RawSocketEvent.read) {
+          final dg = sock.receive();
+          if (dg == null || dg.data.length < 16) return;
+          sw.stop();
+          final data = dg.data;
+          if (data[0] != 0x53 || data[1] != 0x41 || data[2] != 0x4D || data[3] != 0x50) return;
+          final bd = ByteData.sublistView(data);
+          int off = 11;
+          off += 1; // password byte
+          final players = bd.getUint16(off, Endian.little);
+          off += 2;
+          final maxPlayers = bd.getUint16(off, Endian.little);
+          off += 2;
+
+          String readLenStr() {
+            if (off + 4 > data.length) return '';
+            final len = bd.getUint32(off, Endian.little);
+            off += 4;
+            if (off + len > data.length) return '';
+            final s = utf8.decode(data.sublist(off, off + len), allowMalformed: true);
+            off += len;
+            return s;
+          }
+
+          final hostname = readLenStr();
+          final gamemode = readLenStr();
+          if (!completer.isCompleted) {
+            completer.complete(SampQueryResult(
+              online: true,
+              players: players,
+              maxPlayers: maxPlayers,
+              pingMs: sw.elapsedMilliseconds.clamp(1, 999),
+              hostname: hostname,
+              gamemode: gamemode,
+            ));
+          }
+        }
+      });
+
+      sock.send(pkt, ip, port);
+      final res = await completer.future.timeout(
+        const Duration(milliseconds: 1800),
+        onTimeout: () => const SampQueryResult(online: false),
+      );
+      await sub.cancel();
+      sock.close();
+      return res;
+    } catch (_) {
+      return const SampQueryResult(online: false);
+    }
+  }
+
+  /// Launches `gtasa.exe` with `GTASA_DATA` and captures crash output if it exits abnormally.
+  Future<String?> launchGame({
+    required String nickname,
+    required String serverHost,
+    required int serverPort,
+    void Function(String crashLog)? onCrashDetected,
+  }) async {
+    await saveSettings(nickname: nickname, serverHost: serverHost, serverPort: serverPort);
+    if (gtasaExePath.isEmpty || !File(gtasaExePath).existsSync()) {
+      gtasaExePath = _detectGtasaExe();
+    }
+    if (gtasaExePath.isEmpty || !File(gtasaExePath).existsSync()) {
+      return 'gtasa.exe not found! Build build/windows-x64/gtasa.exe or place it next to the launcher.';
+    }
+
+    final exeFile = File(gtasaExePath);
+    final env = Map<String, String>.from(Platform.environment);
+    env['GTASA_DATA'] = dataDir;
+    final curPath = env['PATH'] ?? '';
+    final extraBins = <String>[exeFile.parent.path, 'C:\\msys64\\clang64\\bin'];
+    env['PATH'] = '${extraBins.join(';')};$curPath';
+
+    final proc = await Process.start(
+      exeFile.path,
+      const [],
+      workingDirectory: exeFile.parent.path,
+      environment: env,
+    );
+
+    final logBuf = StringBuffer();
+    bool sawCrash = false;
+    proc.stdout.transform(utf8.decoder).listen((chunk) {
+      if (chunk.contains('CRASH exception=')) sawCrash = true;
+      if (logBuf.length < 65536) logBuf.write(chunk);
+    });
+    proc.stderr.transform(utf8.decoder).listen((chunk) {
+      if (chunk.contains('CRASH exception=')) sawCrash = true;
+      if (logBuf.length < 65536) logBuf.write(chunk);
+    });
+
+    unawaited(proc.exitCode.then((code) async {
+      if (code != 0 || sawCrash) {
+        final text = 'Exit code: $code\n\n${logBuf.toString()}';
+        await _crashLogFile.writeAsString(text);
+        onCrashDetected?.call(text);
+      }
+    }));
+
+    return null;
+  }
+
+  Future<String> readCrashLog() async {
+    if (!_crashLogFile.existsSync()) return '';
+    try {
+      return await _crashLogFile.readAsString();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> clearCrashLog() async {
+    if (_crashLogFile.existsSync()) {
+      try {
+        await _crashLogFile.delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> clearCache() async {
+    if (dataDir.isEmpty) return;
+    final cacheFile = File('$dataDir\\.rl_manifest_cache.json');
+    if (cacheFile.existsSync()) {
+      try {
+        await cacheFile.delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> openUrl(String url) async {
+    if (url.trim().isEmpty) return;
+    try {
+      await Process.start('cmd', ['/c', 'start', '', url], runInShell: true);
+    } catch (_) {}
+  }
+}

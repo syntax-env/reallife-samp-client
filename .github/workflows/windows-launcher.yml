@@ -1,0 +1,67 @@
+name: Windows PC Launcher (Flutter)
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish a GitHub Release with the Windows PC Launcher zip"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - "port/launcher_pc/**"
+      - "port/launcher_flutter/**"
+      - ".github/workflows/windows-launcher.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-launcher:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop & analyze
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          Push-Location port/launcher_pc
+          flutter pub get
+          flutter analyze
+          Pop-Location
+
+      - name: Build Windows PC Launcher (Release)
+        shell: pwsh
+        run: |
+          Push-Location port/launcher_pc
+          flutter build windows --release
+          Pop-Location
+          Compress-Archive -Path "port/launcher_pc/build/windows/x64/runner/Release/*" -DestinationPath "RealLifeSA-PC-Launcher-win64.zip" -Force
+          Get-Item "RealLifeSA-PC-Launcher-win64.zip"
+
+      - name: Upload Windows PC Launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealLifeSA-PC-Launcher-win64
+          path: RealLifeSA-PC-Launcher-win64.zip
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.create_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "pc-launcher-$(Get-Date -Format 'yyyyMMdd-HHmm')"
+          gh release create $tag RealLifeSA-PC-Launcher-win64.zip --title "Real Life PC Launcher ($tag)" --notes "Windows x64 Flutter PC Launcher for Real Life Roleplay."

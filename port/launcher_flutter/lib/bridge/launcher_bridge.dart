@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../services/update_service.dart';
+import '../services/windows_pc_backend.dart';
 
 class LauncherState {
   final String platform;
@@ -191,6 +193,9 @@ class LauncherBridge {
   bool _attachedToNative = false;
   bool get isAttachedToNative => _attachedToNative;
 
+  final WindowsPcBackend _winBackend = WindowsPcBackend();
+  bool get _isWindowsStandalone => !kIsWeb && !_attachedToNative && Platform.isWindows;
+
   Future<void> initialize() async {
     try {
       final res = await _channel.invokeMapMethod<dynamic, dynamic>('getInitialState');
@@ -199,19 +204,43 @@ class LauncherBridge {
         state.value = state.value.mergeMap(res);
       }
     } on MissingPluginException {
-      // Standalone preview mode (e.g. Flutter Windows/Web/Emulator preview)
       _attachedToNative = false;
-      state.value = state.value.copyWith(
-        platform: kIsWeb ? 'Web Preview' : defaultTargetPlatform.name,
-        nickname: 'Player_RL',
-        serverOnline: true,
-        onlinePlayers: 142,
-        maxPlayers: 500,
-        pingMs: 24,
-        dataReady: true,
-        syncProgress: 1.0,
-        syncStatus: 'Game data verified (Preview)',
-      );
+      if (!kIsWeb && Platform.isWindows) {
+        await _winBackend.initialize();
+        final crashLog = await _winBackend.readCrashLog();
+        state.value = state.value.copyWith(
+          platform: 'Windows PC',
+          nickname: _winBackend.nickname,
+          serverHost: _winBackend.serverHost,
+          serverPort: _winBackend.serverPort,
+          apiBaseUrl: _winBackend.apiBaseUrl,
+          dataDir: _winBackend.dataDir,
+          fpsLimit: _winBackend.fpsLimit,
+          graphicsQuality: _winBackend.graphicsQuality,
+          voiceEnabled: _winBackend.voiceEnabled,
+          dataReady: _winBackend.isDataReady,
+          syncProgress: _winBackend.isDataReady ? 1.0 : 0.0,
+          syncStatus: _winBackend.isDataReady
+              ? 'Game data ready (${_winBackend.dataDir})'
+              : 'Click Sync to download Windows game data',
+          hasCrashLog: crashLog.trim().isNotEmpty,
+          crashLog: crashLog,
+        );
+        unawaited(queryServerStatus());
+      } else {
+        // Standalone preview mode (e.g. Flutter Web/Emulator preview)
+        state.value = state.value.copyWith(
+          platform: kIsWeb ? 'Web Preview' : defaultTargetPlatform.name,
+          nickname: 'Player_RL',
+          serverOnline: true,
+          onlinePlayers: 142,
+          maxPlayers: 500,
+          pingMs: 24,
+          dataReady: true,
+          syncProgress: 1.0,
+          syncStatus: 'Game data verified (Preview)',
+        );
+      }
     } catch (_) {}
     unawaited(checkForUpdates());
   }
@@ -255,6 +284,10 @@ class LauncherBridge {
 
   Future<void> saveNickname(String nickname) async {
     state.value = state.value.copyWith(nickname: nickname);
+    if (_isWindowsStandalone) {
+      await _winBackend.saveSettings(nickname: nickname);
+      return;
+    }
     if (!_attachedToNative) return;
     try {
       await _channel.invokeMethod('saveNickname', {'nickname': nickname});
@@ -275,6 +308,19 @@ class LauncherBridge {
       graphicsQuality: graphicsQuality,
       voiceEnabled: voiceEnabled,
     );
+    if (_isWindowsStandalone) {
+      await _winBackend.saveSettings(
+        serverHost: serverHost,
+        serverPort: serverPort,
+        fpsLimit: fpsLimit,
+        graphicsQuality: graphicsQuality,
+        voiceEnabled: voiceEnabled,
+      );
+      if (serverHost != null || serverPort != null) {
+        unawaited(queryServerStatus());
+      }
+      return;
+    }
     if (!_attachedToNative) return;
     try {
       await _channel.invokeMethod('saveSettings', {
@@ -293,6 +339,23 @@ class LauncherBridge {
   Future<void> startPlay(String nickname) async {
     final clean = nickname.trim();
     state.value = state.value.copyWith(nickname: clean);
+    if (_isWindowsStandalone) {
+      state.value = state.value.copyWith(syncStatus: 'Launching gtasa.exe as $clean...');
+      final err = await _winBackend.launchGame(
+        nickname: clean,
+        serverHost: state.value.serverHost,
+        serverPort: state.value.serverPort,
+        onCrashDetected: (log) {
+          state.value = state.value.copyWith(hasCrashLog: true, crashLog: log);
+        },
+      );
+      if (err != null) {
+        state.value = state.value.copyWith(syncStatus: err);
+      } else {
+        state.value = state.value.copyWith(syncStatus: 'Game launched as $clean');
+      }
+      return;
+    }
     if (!_attachedToNative) {
       state.value = state.value.copyWith(syncStatus: 'Launching as $clean (Preview)...');
       return;
@@ -359,6 +422,19 @@ class LauncherBridge {
   }
 
   Future<void> queryServerStatus() async {
+    if (_isWindowsStandalone) {
+      final st = state.value;
+      final res = await _winBackend.queryServer(st.serverHost, st.serverPort);
+      state.value = state.value.copyWith(
+        serverOnline: res.online,
+        onlinePlayers: res.players,
+        maxPlayers: res.maxPlayers,
+        pingMs: res.pingMs,
+        serverName: res.hostname.isNotEmpty ? res.hostname : st.serverName,
+        gamemode: res.gamemode.isNotEmpty ? res.gamemode : st.gamemode,
+      );
+      return;
+    }
     if (!_attachedToNative) return;
     try {
       final res = await _channel.invokeMapMethod<dynamic, dynamic>('queryServerStatus');
@@ -382,6 +458,11 @@ class LauncherBridge {
   }
 
   Future<void> clearCache() async {
+    if (_isWindowsStandalone) {
+      await _winBackend.clearCache();
+      state.value = state.value.copyWith(syncStatus: 'Manifest cache cleared');
+      return;
+    }
     if (!_attachedToNative) {
       state.value = state.value.copyWith(syncStatus: 'Cache cleared (Preview)');
       return;
@@ -392,13 +473,26 @@ class LauncherBridge {
   }
 
   Future<void> openUrl(String url) async {
-    if (!_attachedToNative || url.isEmpty) return;
+    if (url.isEmpty) return;
+    if (_isWindowsStandalone) {
+      await _winBackend.openUrl(url);
+      return;
+    }
+    if (!_attachedToNative) return;
     try {
       await _channel.invokeMethod('openUrl', {'url': url});
     } catch (_) {}
   }
 
   Future<String> getCrashLog() async {
+    if (_isWindowsStandalone) {
+      final log = await _winBackend.readCrashLog();
+      state.value = state.value.copyWith(
+        hasCrashLog: log.trim().isNotEmpty,
+        crashLog: log,
+      );
+      return log;
+    }
     if (!_attachedToNative) {
       return state.value.crashLog;
     }
@@ -416,6 +510,10 @@ class LauncherBridge {
 
   Future<void> clearCrashLog() async {
     state.value = state.value.copyWith(hasCrashLog: false, crashLog: '');
+    if (_isWindowsStandalone) {
+      await _winBackend.clearCrashLog();
+      return;
+    }
     if (!_attachedToNative) return;
     try {
       await _channel.invokeMethod('clearCrashLog');

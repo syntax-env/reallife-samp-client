@@ -1,0 +1,23 @@
+name: reallife_pc_launcher
+description: "Real Life Roleplay Hookless SA-MP Windows PC Launcher (Flutter Desktop)"
+publish_to: 'none'
+version: 2.6.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  launcher_flutter:
+    path: ../launcher_flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/bg_launcher_cinematic.jpg
