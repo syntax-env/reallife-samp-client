@@ -172,6 +172,14 @@ void SetObjectPos(uint16_t objectId, float x, float y, float z);
 void SetObjectRot(uint16_t objectId, float rxDeg, float ryDeg, float rzDeg);
 void AttachObjectToPlayer(uint16_t objectId, uint16_t playerId, bool isLocal,
                           float ox, float oy, float oz, float rx, float ry, float rz);
+void SetObjectMaterial(uint16_t objectId, uint8_t matIndex, int16_t modelId,
+                       const char *txdName, const char *texName, uint32_t materialColor);
+void SetObjectMaterialText(uint16_t objectId, uint8_t matIndex, uint8_t matSize,
+                           const char *fontName, uint8_t fontSize, uint8_t bold,
+                           uint32_t fontColor, uint32_t backColor, uint8_t align,
+                           const char *text);
+void OnPreRenderObject(void *obj);
+void OnPostRenderObject(void *obj);
 CObject *GetObject(uint16_t objectId);
 uint16_t FindObjectId(CObject *obj);
 int GetObjectCount();

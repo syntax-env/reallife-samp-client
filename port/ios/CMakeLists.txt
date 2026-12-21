@@ -89,6 +89,7 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/Stubs.cpp"
   "${ROOT}/port/samp/samp_engine_hooks.cpp"
   "${ROOT}/port/samp/core/SampClient.cpp"
+  "${ROOT}/port/samp/core/SampAudioStream.cpp"
   "${ROOT}/port/samp/core/SampRpcWorld.cpp"
   "${ROOT}/port/samp/pools/SampWorldPools.cpp"
   "${ROOT}/port/samp/ui/SampOverlay.cpp"

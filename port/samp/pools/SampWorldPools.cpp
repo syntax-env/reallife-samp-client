@@ -3,7 +3,15 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "../../../thirdparty/imgui/imstb_truetype.h"
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -26,6 +34,7 @@
 #include "Code/Objects/CutsceneObject.h"
 #include "Code/Objects/Object.h"
 #include "Code/RwStuff/handy.h"
+#include "Code/RwStuff/TxdStore.h"
 #include "Code/Peds/CivilianPed.h"
 #include "Code/Peds/Ped.h"
 #include "Code/Peds/PedIntelligence.h"
@@ -42,6 +51,7 @@
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
 #include "RWMBR/SDK/src/pipe/p2/baim3d.h"
+#include "RWMBR/SDK/src/baimras.h"
 #include "RWMBR/SDK/src/plcore/bamatrix.h"
 #include "RWMBR/SDK/plugin/hanim/rphanim.h"
 #include "RWMBR/SDK/include/mbr/rpskin.h"
@@ -108,6 +118,16 @@ struct VehicleSlot {
     bool reportedDestroyed = false;
 };
 
+constexpr int kMaxObjectMaterials = 16;
+
+struct ObjectMaterialOverride {
+    bool active = false;
+    bool ownedTex = false;
+    RwTexture *tex = nullptr;
+    bool hasColor = false;
+    RwRGBA color;
+};
+
 struct ObjectSlot {
     bool active = false;
     int modelId = 0;
@@ -118,6 +138,8 @@ struct ObjectSlot {
     uint16_t attachPlayerId = 0xFFFF;
     float attachOffset[3] = {};
     float attachRot[3] = {};
+    bool hasAnyMaterial = false;
+    ObjectMaterialOverride materials[kMaxObjectMaterials];
 };
 
 struct ActorSlot {
@@ -1117,6 +1139,13 @@ void CreateObject(uint16_t objectId, int modelId, float x, float y, float z,
 void DestroyObject(uint16_t objectId) {
     if (objectId >= kMaxObjects) return;
     ObjectSlot &slot = g_objects[objectId];
+    for (int i = 0; i < kMaxObjectMaterials; ++i) {
+        if (slot.materials[i].ownedTex && slot.materials[i].tex) {
+            RwTextureDestroy(slot.materials[i].tex);
+        }
+        slot.materials[i] = ObjectMaterialOverride{};
+    }
+    slot.hasAnyMaterial = false;
     if (slot.obj) {
         CObject *validObj = GetValidObject(slot);
         if (validObj) {
@@ -1153,6 +1182,387 @@ void AttachObjectToPlayer(uint16_t objectId, uint16_t playerId, bool isLocal,
     if (CObject *o = GetValidObject(slot)) {
         o->SetUsesCollision(!slot.attachedToPlayer);
     }
+}
+
+static bool g_matFontInitAttempted = false;
+static bool g_matFontReady = false;
+static std::vector<uint8_t> g_matFontBytes;
+static stbtt_fontinfo g_matFontInfo{};
+
+static bool EnsureMaterialTextFont() {
+    if (g_matFontInitAttempted) return g_matFontReady;
+    g_matFontInitAttempted = true;
+
+    static const char *const kFontPaths[] = {
+#if defined(_WIN32)
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+#elif defined(__ANDROID__)
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/DroidSans.ttf",
+        "/system/fonts/NotoSans-Regular.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Core/SFUI.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+#endif
+    };
+    for (const char *path : kFontPaths) {
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz > 0 && sz < 32 * 1024 * 1024) {
+            g_matFontBytes.resize((size_t)sz);
+            if (fread(g_matFontBytes.data(), 1, (size_t)sz, f) == (size_t)sz) {
+                if (stbtt_InitFont(&g_matFontInfo, g_matFontBytes.data(),
+                                   stbtt_GetFontOffsetForIndex(g_matFontBytes.data(), 0))) {
+                    g_matFontReady = true;
+                    fclose(f);
+                    return true;
+                }
+            }
+        }
+        fclose(f);
+        g_matFontBytes.clear();
+    }
+    return false;
+}
+
+static RwTexture *CreateRwTextureFromRGBA(const uint8_t *rgba, int width, int height, const char *name) {
+    if (!rgba || width <= 0 || height <= 0) return nullptr;
+    RwImage *img = RwImageCreate(width, height, 32);
+    if (!img) return nullptr;
+    RwImageSetPixels(img, (RwUInt8 *)rgba);
+    RwImageSetStride(img, width * 4);
+
+    RwInt32 rwW = width, rwH = height, rwD = 32, rwFlags = rwRASTERTYPETEXTURE;
+    RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rwW, &rwH, &rwD, &rwFlags);
+    RwRaster *raster = RwRasterCreate(rwW, rwH, rwD, rwFlags);
+    if (!raster) {
+        RwImageDestroy(img);
+        return nullptr;
+    }
+    RwRasterSetFromImage(raster, img);
+    RwImageDestroy(img);
+
+    RwTexture *tex = RwTextureCreate(raster);
+    if (!tex) {
+        RwRasterDestroy(raster);
+        return nullptr;
+    }
+    if (name && name[0]) RwTextureSetName(tex, name);
+    RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+    return tex;
+}
+
+static void MatSizeToDimensions(uint8_t matSize, int &w, int &h) {
+    switch (matSize) {
+    case 10:  w = 32;  h = 32;  break;
+    case 20:  w = 64;  h = 32;  break;
+    case 30:  w = 64;  h = 64;  break;
+    case 40:  w = 128; h = 32;  break;
+    case 50:  w = 128; h = 64;  break;
+    case 60:  w = 128; h = 128; break;
+    case 70:  w = 256; h = 32;  break;
+    case 80:  w = 256; h = 64;  break;
+    case 90:  w = 256; h = 128; break;
+    case 100: w = 256; h = 256; break;
+    case 110: w = 512; h = 64;  break;
+    case 120: w = 512; h = 128; break;
+    case 130: w = 512; h = 256; break;
+    case 140: w = 512; h = 512; break;
+    default:  w = 256; h = 128; break;
+    }
+}
+
+void SetObjectMaterial(uint16_t objectId, uint8_t matIndex, int16_t modelId,
+                       const char *txdName, const char *texName, uint32_t materialColor) {
+    if (objectId >= kMaxObjects || matIndex >= kMaxObjectMaterials) return;
+    ObjectSlot &slot = g_objects[objectId];
+    if (!slot.active) return;
+
+    ObjectMaterialOverride &ov = slot.materials[matIndex];
+    if (ov.ownedTex && ov.tex) {
+        RwTextureDestroy(ov.tex);
+    }
+    ov = ObjectMaterialOverride{};
+
+    RwTexture *foundTex = nullptr;
+    if (txdName && txdName[0] && texName && texName[0]) {
+        int32 txdSlot = CTxdStore::FindTxdSlot(txdName);
+        if (txdSlot < 0 && modelId > 0 && modelId < 20000) {
+            EnsureModelLoaded(modelId, false);
+            CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+            if (mi) txdSlot = mi->GetTexDictionary();
+        }
+        if (txdSlot >= 0) {
+            if (!CTxdStore::GetTxd(txdSlot) && modelId > 0 && modelId < 20000) {
+                EnsureModelLoaded(modelId, false);
+            }
+            if (RwTexDictionary *txd = CTxdStore::GetTxd(txdSlot)) {
+                foundTex = RwTexDictionaryFindNamedTexture(txd, texName);
+            }
+            if (!foundTex) {
+                CTxdStore::PushCurrentTxd();
+                CTxdStore::SetCurrentTxd(txdSlot, nullptr);
+                foundTex = CTxdStore::TxdStoreFindCB(texName);
+                CTxdStore::PopCurrentTxd();
+            }
+        }
+    }
+
+    if (foundTex) {
+        RwTextureAddRef(foundTex);
+        ov.tex = foundTex;
+        ov.ownedTex = true;
+    }
+
+    if (materialColor != 0) {
+        ov.hasColor = true;
+        ov.color.alpha = (RwUInt8)((materialColor >> 24) & 0xFF);
+        ov.color.red   = (RwUInt8)((materialColor >> 16) & 0xFF);
+        ov.color.green = (RwUInt8)((materialColor >> 8) & 0xFF);
+        ov.color.blue  = (RwUInt8)(materialColor & 0xFF);
+    }
+
+    ov.active = (ov.tex != nullptr || ov.hasColor);
+    slot.hasAnyMaterial = false;
+    for (int i = 0; i < kMaxObjectMaterials; ++i) {
+        if (slot.materials[i].active) {
+            slot.hasAnyMaterial = true;
+            break;
+        }
+    }
+}
+
+void SetObjectMaterialText(uint16_t objectId, uint8_t matIndex, uint8_t matSize,
+                           const char *fontName, uint8_t fontSize, uint8_t bold,
+                           uint32_t fontColor, uint32_t backColor, uint8_t align,
+                           const char *text) {
+    (void)fontName;
+    if (objectId >= kMaxObjects || matIndex >= kMaxObjectMaterials) return;
+    ObjectSlot &slot = g_objects[objectId];
+    if (!slot.active) return;
+
+    ObjectMaterialOverride &ov = slot.materials[matIndex];
+    if (ov.ownedTex && ov.tex) {
+        RwTextureDestroy(ov.tex);
+    }
+    ov = ObjectMaterialOverride{};
+
+    int w = 256, h = 128;
+    MatSizeToDimensions(matSize, w, h);
+
+    std::vector<uint8_t> rgba((size_t)w * (size_t)h * 4, 0);
+    uint8_t bgA = (uint8_t)((backColor >> 24) & 0xFF);
+    uint8_t bgR = (uint8_t)((backColor >> 16) & 0xFF);
+    uint8_t bgG = (uint8_t)((backColor >> 8) & 0xFF);
+    uint8_t bgB = (uint8_t)(backColor & 0xFF);
+    for (int i = 0; i < w * h; ++i) {
+        rgba[i * 4 + 0] = bgR;
+        rgba[i * 4 + 1] = bgG;
+        rgba[i * 4 + 2] = bgB;
+        rgba[i * 4 + 3] = bgA;
+    }
+
+    if (text && text[0] && EnsureMaterialTextFont()) {
+        float pxSize = (fontSize > 0) ? (float)fontSize : 24.0f;
+        float scale = stbtt_ScaleForPixelHeight(&g_matFontInfo, pxSize);
+        int ascent = 0, descent = 0, lineGap = 0;
+        stbtt_GetFontVMetrics(&g_matFontInfo, &ascent, &descent, &lineGap);
+        float lineHeight = (float)(ascent - descent + lineGap) * scale;
+        if (lineHeight < 4.0f) lineHeight = pxSize;
+
+        // Parse lines and {RRGGBB} inline color tags
+        struct TextSpan {
+            uint32_t codepoint;
+            uint8_t r, g, b, a;
+        };
+        std::vector<std::vector<TextSpan>> lines(1);
+        uint8_t curR = (uint8_t)((fontColor >> 16) & 0xFF);
+        uint8_t curG = (uint8_t)((fontColor >> 8) & 0xFF);
+        uint8_t curB = (uint8_t)(fontColor & 0xFF);
+        uint8_t curA = (uint8_t)((fontColor >> 24) & 0xFF);
+        if (curA == 0 && (fontColor & 0x00FFFFFF) != 0) curA = 255;
+
+        const char *p = text;
+        while (*p) {
+            if (*p == '\n') {
+                lines.emplace_back();
+                ++p;
+                continue;
+            }
+            if (*p == '{' && std::strlen(p) >= 8 && p[7] == '}') {
+                bool hexOk = true;
+                for (int k = 1; k <= 6; ++k) {
+                    char c = p[k];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                        hexOk = false;
+                        break;
+                    }
+                }
+                if (hexOk) {
+                    unsigned int rgb = 0;
+                    sscanf(p + 1, "%6x", &rgb);
+                    curR = (uint8_t)((rgb >> 16) & 0xFF);
+                    curG = (uint8_t)((rgb >> 8) & 0xFF);
+                    curB = (uint8_t)(rgb & 0xFF);
+                    p += 8;
+                    continue;
+                }
+            }
+            // Minimal UTF-8 decode
+            uint32_t cp = (uint8_t)*p++;
+            if ((cp & 0xE0) == 0xC0 && (*p & 0xC0) == 0x80) {
+                cp = ((cp & 0x1F) << 6) | ((uint8_t)*p++ & 0x3F);
+            } else if ((cp & 0xF0) == 0xE0 && (p[0] & 0xC0) == 0x80 && (p[1] & 0xC0) == 0x80) {
+                cp = ((cp & 0x0F) << 12) | (((uint8_t)p[0] & 0x3F) << 6) | ((uint8_t)p[1] & 0x3F);
+                p += 2;
+            }
+            if (cp != '\r') {
+                lines.back().push_back({cp, curR, curG, curB, curA});
+            }
+        }
+
+        float totalH = (float)lines.size() * lineHeight;
+        float startY = ((float)h - totalH) * 0.5f + (float)ascent * scale;
+
+        for (size_t li = 0; li < lines.size(); ++li) {
+            const auto &line = lines[li];
+            float lineW = 0.0f;
+            for (const auto &sp : line) {
+                int adv = 0, lsb = 0;
+                stbtt_GetCodepointHMetrics(&g_matFontInfo, (int)sp.codepoint, &adv, &lsb);
+                lineW += (float)adv * scale;
+            }
+            float penX = 4.0f;
+            if (align == 1) penX = ((float)w - lineW) * 0.5f;
+            else if (align == 2) penX = (float)w - lineW - 4.0f;
+            float penY = startY + (float)li * lineHeight;
+
+            for (const auto &sp : line) {
+                int adv = 0, lsb = 0;
+                stbtt_GetCodepointHMetrics(&g_matFontInfo, (int)sp.codepoint, &adv, &lsb);
+                int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                stbtt_GetCodepointBitmapBox(&g_matFontInfo, (int)sp.codepoint, scale, scale, &x0, &y0, &x1, &y1);
+                int gw = x1 - x0;
+                int gh = y1 - y0;
+                if (gw > 0 && gh > 0) {
+                    std::vector<uint8_t> glyph((size_t)gw * (size_t)gh, 0);
+                    stbtt_MakeCodepointBitmap(&g_matFontInfo, glyph.data(), gw, gh, gw, scale, scale, (int)sp.codepoint);
+
+                    int passes = bold ? 2 : 1;
+                    for (int pass = 0; pass < passes; ++pass) {
+                        int baseX = (int)penX + x0 + pass;
+                        int baseY = (int)penY + y0;
+                        for (int gy = 0; gy < gh; ++gy) {
+                            int dy = baseY + gy;
+                            if (dy < 0 || dy >= h) continue;
+                            for (int gx = 0; gx < gw; ++gx) {
+                                int dx = baseX + gx;
+                                if (dx < 0 || dx >= w) continue;
+                                uint8_t cov = glyph[gy * gw + gx];
+                                if (cov == 0) continue;
+                                uint32_t alpha = ((uint32_t)cov * (uint32_t)sp.a) / 255u;
+                                uint8_t *dst = &rgba[(dy * w + dx) * 4];
+                                uint32_t inv = 255u - alpha;
+                                dst[0] = (uint8_t)((sp.r * alpha + dst[0] * inv) / 255u);
+                                dst[1] = (uint8_t)((sp.g * alpha + dst[1] * inv) / 255u);
+                                dst[2] = (uint8_t)((sp.b * alpha + dst[2] * inv) / 255u);
+                                dst[3] = (uint8_t)std::min(255u, (unsigned)(alpha + (dst[3] * inv) / 255u));
+                            }
+                        }
+                    }
+                }
+                penX += (float)adv * scale;
+            }
+        }
+    }
+
+    char texName[32];
+    snprintf(texName, sizeof(texName), "samp_mat_%u_%u", objectId, matIndex);
+    ov.tex = CreateRwTextureFromRGBA(rgba.data(), w, h, texName);
+    ov.ownedTex = (ov.tex != nullptr);
+    ov.active = (ov.tex != nullptr);
+
+    slot.hasAnyMaterial = false;
+    for (int i = 0; i < kMaxObjectMaterials; ++i) {
+        if (slot.materials[i].active) {
+            slot.hasAnyMaterial = true;
+            break;
+        }
+    }
+}
+
+struct SavedObjMat {
+    RpMaterial *mat;
+    RwTexture *tex;
+    RwRGBA color;
+};
+static SavedObjMat g_savedObjMats[512];
+static int g_savedObjMatCount = 0;
+
+struct ApplyObjMatCtx {
+    const ObjectSlot *slot;
+    int matIdx;
+};
+
+static RpMaterial *ApplyObjMatCB(RpMaterial *mat, void *data) {
+    auto *ctx = static_cast<ApplyObjMatCtx *>(data);
+    int idx = ctx->matIdx++;
+    if (idx < kMaxObjectMaterials && ctx->slot->materials[idx].active && g_savedObjMatCount < 512) {
+        const ObjectMaterialOverride &ov = ctx->slot->materials[idx];
+        g_savedObjMats[g_savedObjMatCount++] = {mat, RpMaterialGetTexture(mat), *RpMaterialGetColor(mat)};
+        if (ov.tex) {
+            RpMaterialSetTexture(mat, ov.tex);
+        }
+        if (ov.hasColor) {
+            RpMaterialSetColor(mat, &ov.color);
+        }
+    }
+    return mat;
+}
+
+static RpAtomic *ApplyObjAtomicCB(RpAtomic *atomic, void *data) {
+    if (RpGeometry *geom = RpAtomicGetGeometry(atomic)) {
+        RpGeometryForAllMaterials(geom, ApplyObjMatCB, data);
+    }
+    return atomic;
+}
+
+void OnPreRenderObject(void *objPtr) {
+    g_savedObjMatCount = 0;
+    CObject *obj = static_cast<CObject *>(objPtr);
+    if (!obj || !obj->m_pRwObject) return;
+
+    const ObjectSlot *found = nullptr;
+    for (int i = 0; i < kMaxObjects; ++i) {
+        if (g_objects[i].active && g_objects[i].hasAnyMaterial && g_objects[i].obj == obj) {
+            found = &g_objects[i];
+            break;
+        }
+    }
+    if (!found) return;
+
+    ApplyObjMatCtx ctx{found, 0};
+    RwUInt8 rwType = RwObjectGetType(obj->m_pRwObject);
+    if (rwType == rpATOMIC) {
+        ApplyObjAtomicCB(reinterpret_cast<RpAtomic *>(obj->m_pRwObject), &ctx);
+    } else if (rwType == rpCLUMP) {
+        RpClumpForAllAtomics(reinterpret_cast<RpClump *>(obj->m_pRwObject), ApplyObjAtomicCB, &ctx);
+    }
+}
+
+void OnPostRenderObject(void *objPtr) {
+    (void)objPtr;
+    for (int i = 0; i < g_savedObjMatCount; ++i) {
+        RpMaterial *mat = g_savedObjMats[i].mat;
+        RpMaterialSetTexture(mat, g_savedObjMats[i].tex);
+        RpMaterialSetColor(mat, &g_savedObjMats[i].color);
+    }
+    g_savedObjMatCount = 0;
 }
 
 CObject *GetObject(uint16_t objectId) {

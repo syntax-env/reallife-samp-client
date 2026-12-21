@@ -1,6 +1,7 @@
 // Additional SA-MP 0.3.7 world/player RPCs for the hookless client.
 // Pure engine C++ calls (no binary hooks), shared by Windows / Android / iOS.
 #include "SampRpcWorld.h"
+#include "SampAudioStream.h"
 #include "SampClient.h"
 
 #include <math.h>
@@ -17,10 +18,13 @@
 
 #include "BitStream.h"
 #include "RakClientInterface.h"
+#include "StringCompressor.h"
 #include "SAMP/SAMPRPC.h"
 
 #include "Code/Audio/AudioEngine.h"
 #include "Code/Buildings/Building.h"
+#include "Code/Control/stuntjump.h"
+#include "Code/Core/Camera.h"
 #include "Code/Core/Dummy.h"
 #include "Code/Core/Pools.h"
 #include "Code/Core/Stats.h"
@@ -28,6 +32,7 @@
 #include "Code/Core/Wanted.h"
 #include "Code/Core/World.h"
 #include "Code/Core/player.h"
+#include "Code/FrontEnd/Hud.h"
 #include "Code/FrontEnd/Radar.h"
 #include "Code/Objects/CutsceneObject.h"
 #include "Code/Objects/Object.h"
@@ -807,10 +812,55 @@ void RPC_OnSetObjectMaterial(RPCParameters *params) {
     RW_BS(params);
     uint16_t objectId = 0;
     uint8_t matType = 0, matIndex = 0;
-    bs.Read(objectId);
-    bs.Read(matType);
-    bs.Read(matIndex);
-    RW_LOGI("RPC_ScrSetObjectMaterial: obj=%u type=%u idx=%u", objectId, matType, matIndex);
+    if (!bs.Read(objectId) || !bs.Read(matType) || !bs.Read(matIndex)) return;
+
+    if (matType == 1) {
+        int16_t modelId = 0;
+        uint8_t txdLen = 0, texLen = 0;
+        char txdName[64] = {};
+        char texName[64] = {};
+        uint32_t materialColor = 0;
+
+        if (!bs.Read(modelId) || !bs.Read(txdLen)) return;
+        if (txdLen > 0) {
+            uint8_t r = txdLen < sizeof(txdName) - 1 ? txdLen : (uint8_t)(sizeof(txdName) - 1);
+            bs.Read(txdName, r);
+            if (txdLen > r) bs.IgnoreBits((int)(txdLen - r) * 8);
+            txdName[r] = '\0';
+        }
+        if (!bs.Read(texLen)) return;
+        if (texLen > 0) {
+            uint8_t r = texLen < sizeof(texName) - 1 ? texLen : (uint8_t)(sizeof(texName) - 1);
+            bs.Read(texName, r);
+            if (texLen > r) bs.IgnoreBits((int)(texLen - r) * 8);
+            texName[r] = '\0';
+        }
+        bs.Read(materialColor);
+        RW_LOGI("RPC_ScrSetObjectMaterial: obj=%u idx=%u model=%d txd='%s' tex='%s' col=0x%08X",
+                objectId, matIndex, modelId, txdName, texName, materialColor);
+        SampWorldPools::SetObjectMaterial(objectId, matIndex, modelId, txdName, texName, materialColor);
+    } else if (matType == 2) {
+        uint8_t matSize = 0, fontLen = 0, fontSize = 0, bold = 0, align = 0;
+        char fontName[64] = {};
+        uint32_t fontColor = 0, backColor = 0;
+        char text[2048] = {};
+
+        if (!bs.Read(matSize) || !bs.Read(fontLen)) return;
+        if (fontLen > 0) {
+            uint8_t r = fontLen < sizeof(fontName) - 1 ? fontLen : (uint8_t)(sizeof(fontName) - 1);
+            bs.Read(fontName, r);
+            if (fontLen > r) bs.IgnoreBits((int)(fontLen - r) * 8);
+            fontName[r] = '\0';
+        }
+        if (!bs.Read(fontSize) || !bs.Read(bold) || !bs.Read(fontColor) || !bs.Read(backColor) || !bs.Read(align)) {
+            return;
+        }
+        StringCompressor::Instance()->DecodeString(text, sizeof(text), &bs);
+        RW_LOGI("RPC_ScrSetObjectMaterialText: obj=%u idx=%u size=%u font='%s' text='%s'",
+                objectId, matIndex, matSize, fontName, text);
+        SampWorldPools::SetObjectMaterialText(objectId, matIndex, matSize, fontName, fontSize, bold,
+                                              fontColor, backColor, align, text);
+    }
 }
 
 void RPC_OnPlayAudioStream(RPCParameters *params) {
@@ -825,11 +875,20 @@ void RPC_OnPlayAudioStream(RPCParameters *params) {
         if (urlLen > r) bs.IgnoreBits((int)(urlLen - r) * 8);
         url[r] = '\0';
     }
-    RW_LOGI("RPC_ScrPlayAudioStream: %s", url);
+    float x = 0.0f, y = 0.0f, z = 0.0f, radius = 0.0f;
+    uint8_t usePos = 0;
+    bs.Read(x);
+    bs.Read(y);
+    bs.Read(z);
+    bs.Read(radius);
+    bs.Read(usePos);
+    RW_LOGI("RPC_ScrPlayAudioStream: %s (pos=%.1f,%.1f,%.1f r=%.1f usePos=%u)", url, x, y, z, radius, usePos);
+    PlayAudioStream(url, x, y, z, radius, usePos != 0);
 }
 
 void RPC_OnStopAudioStream(RPCParameters *) {
     RW_LOGI("RPC_ScrStopAudioStream");
+    StopAudioStream();
 }
 
 // ---------------- Misc ----------------
@@ -844,6 +903,164 @@ void RPC_OnConnectionRejected(RPCParameters *params) {
     snprintf(msg, sizeof(msg), "Connection rejected by server (reason %u).", reason);
     SampOverlay::AddChatMessage(0xFF4040FF, msg);
     RW_LOGI("RPC_ConnectionRejected: reason=%u", reason);
+}
+
+static bool g_clockEnabled = true;
+
+void RPC_OnToggleClock(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t toggle = 0;
+    if (!bs.Read(toggle)) return;
+    g_clockEnabled = (toggle != 0);
+    RW_LOGI("RPC_ToggleClock: %u", toggle);
+}
+
+void RPC_OnToggleWidescreen(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t enable = 0;
+    if (!bs.Read(enable)) return;
+    if (enable) {
+        TheCamera.SetWideScreenOn();
+    } else {
+        TheCamera.m_bWantsToSwitchWidescreenOff = true;
+        TheCamera.m_WideScreenOn = false;
+    }
+    RW_LOGI("RPC_ScrToggleWidescreen: %u", enable);
+}
+
+void RPC_OnEnableStuntBonus(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t enable = 0;
+    if (!bs.Read(enable)) return;
+    CStuntJumpManager::SetActive(enable != 0);
+    RW_LOGI("RPC_ScrEnableStuntBonus: %u", enable);
+}
+
+// ---------------- SA-MP Menu Pool ----------------
+
+constexpr int kMaxSampMenus = 128;
+constexpr int kMaxMenuItems = 12;
+constexpr int16_t kMenuDialogId = -2;
+
+struct SampMenuSlot {
+    bool valid = false;
+    bool twoColumns = false;
+    char title[33] = {};
+    char col1Header[33] = {};
+    char col2Header[33] = {};
+    uint8_t itemCount = 0;
+    char col1Items[kMaxMenuItems][33] = {};
+    char col2Items[kMaxMenuItems][33] = {};
+};
+
+SampMenuSlot g_menus[kMaxSampMenus];
+int g_activeMenuId = -1;
+
+void RPC_OnInitMenu(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t menuId = 0;
+    uint32_t twoColumns = 0;
+    char title[32] = {};
+    float x = 0.0f, y = 0.0f, colW1 = 0.0f, colW2 = 0.0f;
+    int32_t interaction[13] = {};
+
+    if (!bs.Read(menuId) || !bs.Read(twoColumns)) return;
+    if (menuId >= kMaxSampMenus) return;
+    if (!bs.Read(title, 32)) return;
+    bs.Read(x);
+    bs.Read(y);
+    bs.Read(colW1);
+    if (twoColumns) bs.Read(colW2);
+    bs.Read(reinterpret_cast<char *>(interaction), sizeof(interaction));
+
+    SampMenuSlot &m = g_menus[menuId];
+    m = SampMenuSlot{};
+    m.valid = true;
+    m.twoColumns = (twoColumns != 0);
+    memcpy(m.title, title, 32);
+    m.title[32] = '\0';
+
+    char header1[32] = {};
+    if (bs.Read(header1, 32)) {
+        memcpy(m.col1Header, header1, 32);
+        m.col1Header[32] = '\0';
+    }
+    uint8_t count1 = 0;
+    if (bs.Read(count1)) {
+        if (count1 > kMaxMenuItems) count1 = kMaxMenuItems;
+        m.itemCount = count1;
+        for (uint8_t i = 0; i < count1; ++i) {
+            char item[32] = {};
+            if (!bs.Read(item, 32)) break;
+            memcpy(m.col1Items[i], item, 32);
+            m.col1Items[i][32] = '\0';
+        }
+    }
+
+    if (m.twoColumns && bs.GetNumberOfUnreadBits() >= 32 * 8) {
+        char header2[32] = {};
+        if (bs.Read(header2, 32)) {
+            memcpy(m.col2Header, header2, 32);
+            m.col2Header[32] = '\0';
+        }
+        uint8_t count2 = 0;
+        if (bs.Read(count2)) {
+            if (count2 > kMaxMenuItems) count2 = kMaxMenuItems;
+            if (count2 > m.itemCount) m.itemCount = count2;
+            for (uint8_t i = 0; i < count2; ++i) {
+                char item[32] = {};
+                if (!bs.Read(item, 32)) break;
+                memcpy(m.col2Items[i], item, 32);
+                m.col2Items[i][32] = '\0';
+            }
+        }
+    }
+    RW_LOGI("RPC_ScrInitMenu: id=%u title='%s' items=%u twoCols=%d",
+            menuId, m.title, m.itemCount, m.twoColumns ? 1 : 0);
+}
+
+void RPC_OnShowMenu(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t menuId = 0;
+    if (!bs.Read(menuId) || menuId >= kMaxSampMenus) return;
+    const SampMenuSlot &m = g_menus[menuId];
+    if (!m.valid) return;
+
+    g_activeMenuId = menuId;
+    char body[2048] = {};
+    size_t pos = 0;
+    uint8_t style = 2;  // DIALOG_STYLE_LIST
+    if (m.twoColumns) {
+        style = 5;  // DIALOG_STYLE_TABLIST_HEADERS
+        pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s\t%s\n", m.col1Header, m.col2Header);
+    }
+    for (uint8_t i = 0; i < m.itemCount && pos + 80 < sizeof(body); ++i) {
+        if (m.twoColumns) {
+            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s\t%s\n", m.col1Items[i], m.col2Items[i]);
+        } else {
+            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s\n", m.col1Items[i]);
+        }
+    }
+    SampOverlay::ShowDialog(kMenuDialogId, style, m.title[0] ? m.title : "Menu", "Select", "Close", body);
+    RW_LOGI("RPC_ScrShowMenu: id=%u", menuId);
+}
+
+void RPC_OnHideMenu(RPCParameters *params) {
+    uint8_t menuId = 0;
+    if (params && params->input) {
+        RW_BS(params);
+        bs.Read(menuId);
+    }
+    if (g_activeMenuId == menuId || !params) {
+        g_activeMenuId = -1;
+        SampOverlay::CloseDialog();
+    }
+    RW_LOGI("RPC_ScrHideMenu: id=%u", menuId);
 }
 
 }  // namespace
@@ -899,12 +1116,19 @@ void RegisterWorldRpcs(RakClientInterface *rak) {
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrPlayAudioStream, RPC_OnPlayAudioStream);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrStopAudioStream, RPC_OnStopAudioStream);
     rak->RegisterAsRemoteProcedureCall(&RPC_ConnectionRejected, RPC_OnConnectionRejected);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ToggleClock, RPC_OnToggleClock);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrToggleWidescreen, RPC_OnToggleWidescreen);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrEnableStuntBonus, RPC_OnEnableStuntBonus);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrInitMenu, RPC_OnInitMenu);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrShowMenu, RPC_OnShowMenu);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrHideMenu, RPC_OnHideMenu);
 }
 
 void TickWorldRpcs(uint32_t frame) {
     TickMovingObjects();
     TickChatBubbles();
     TickWorldBounds();
+    TickAudioStream();
     // Re-hide removed map objects that streamed back in from dummies (~1 Hz).
     if ((frame % 60) == 0) {
         for (int i = 0; i < g_removedCount; ++i) ApplyRemovalToWorld(g_removed[i], true);
@@ -912,10 +1136,13 @@ void TickWorldRpcs(uint32_t frame) {
 }
 
 void ResetWorldRpcs() {
+    StopAudioStream();
     InitMapIcons();
     for (int i = 0; i < kMaxMapIcons; ++i) ClearMapIcon(i);
     for (int i = 0; i < SampWorldPools::kMaxObjects; ++i) g_moving[i].active = false;
     for (int i = 0; i < SampWorldPools::kMaxPlayers; ++i) g_bubbleExpire[i] = 0;
+    for (int i = 0; i < kMaxSampMenus; ++i) g_menus[i] = SampMenuSlot{};
+    g_activeMenuId = -1;
     g_boundsActive = false;
     g_localSpecialAction = 0;
     g_removedCount = 0;

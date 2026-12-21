@@ -82,6 +82,7 @@ bool g_dialogFocusInputNext = false;
 char g_dialogRows[kMaxDialogRows][256];
 int g_dialogRowCount = 0;
 char g_dialogHeader[256] = {};
+bool g_dialogScrollToSelected = false;
 
 SampOverlayStats g_stats;
 SampDialogResponseFn g_onDialogResp = nullptr;
@@ -138,6 +139,7 @@ int g_gameTextStyle = 3;
 float g_gameTextTimer = 0.0f;
 char g_gameTextBuf[256] = {};
 bool g_loadedTtfFont = false;
+ImFont *g_dialogFont = nullptr;
 
 // 3D Text Labels snapshot
 constexpr int kMaxTextLabels3D = 128;
@@ -247,6 +249,74 @@ static void RenderColoredLine(const char *text, ImVec4 baseColor) {
         ImGui::PushStyleColor(ImGuiCol_Text, curColor);
         ImGui::TextUnformatted(segStart, p);
         ImGui::PopStyleColor();
+    }
+}
+
+static void RenderColoredLineWrapped(const char *text, ImVec4 baseColor, float maxWidth) {
+    if (!text || text[0] == '\0') {
+        ImGui::NewLine();
+        return;
+    }
+    if (maxWidth <= 40.0f) {
+        RenderColoredLine(text, baseColor);
+        return;
+    }
+    ImVec4 curColor = baseColor;
+    const char *p = text;
+    float curX = 0.0f;
+    bool lineHasSegment = false;
+
+    while (*p != '\0') {
+        ImVec4 nextColor;
+        if (ParseSampColorTag(p, nextColor)) {
+            curColor = nextColor;
+            p += 8;
+            continue;
+        }
+        // Read next word (plus trailing spaces) or up to next color tag
+        const char *segStart = p;
+        while (*p != '\0' && !ParseSampColorTag(p, nextColor)) {
+            if (*p == ' ' && p > segStart) {
+                ++p;
+                break;
+            }
+            ++p;
+        }
+        float segW = ImGui::CalcTextSize(segStart, p).x;
+        if (lineHasSegment && curX + segW > maxWidth) {
+            curX = 0.0f;
+            lineHasSegment = false;
+            while (segStart < p && *segStart == ' ') ++segStart;
+            if (segStart >= p) continue;
+            segW = ImGui::CalcTextSize(segStart, p).x;
+        }
+        if (lineHasSegment) ImGui::SameLine(0.0f, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, curColor);
+        ImGui::TextUnformatted(segStart, p);
+        ImGui::PopStyleColor();
+        curX += segW;
+        lineHasSegment = true;
+    }
+}
+
+static void RenderTablistRow(const char *row, ImVec4 baseColor, const float *colOffsets, int colCount) {
+    if (!row) return;
+    const char *p = row;
+    float baseX = ImGui::GetCursorPosX();
+    for (int col = 0; col < colCount && *p != '\0'; ++col) {
+        const char *tab = strchr(p, '\t');
+        size_t len = tab ? (size_t)(tab - p) : strlen(p);
+        char cell[256];
+        size_t cpy = len < sizeof(cell) - 1 ? len : sizeof(cell) - 1;
+        memcpy(cell, p, cpy);
+        cell[cpy] = '\0';
+
+        if (col > 0) ImGui::SameLine(0.0f, 0.0f);
+        ImGui::SetCursorPosX(baseX + colOffsets[col]);
+        RenderColoredLine(cell, baseColor);
+
+        if (!tab) break;
+        p = tab + 1;
     }
 }
 
@@ -1692,63 +1762,141 @@ static void DrawStatusPill(float sw) {
 static void DrawDialogModal(float sw, float sh) {
     if (!g_dialog.active) return;
 
-    float dlgW = sw * 0.56f;
-    if (dlgW < 420.0f) dlgW = 420.0f;
-    if (dlgW > 760.0f) dlgW = 760.0f;
-    float dlgH = sh * 0.64f;
-    if (dlgH < 260.0f) dlgH = 260.0f;
+    if (g_dialogFont) ImGui::PushFont(g_dialogFont);
+    float invScale = (ImGui::GetIO().FontGlobalScale > 0.1f) ? (1.0f / ImGui::GetIO().FontGlobalScale) : 1.0f;
+    float uiScale = (sh / 1080.0f) * 1.42f;
+    if (uiScale < 1.05f) uiScale = 1.05f;
+    if (uiScale > 1.75f) uiScale = 1.75f;
+
+    // Measure content to auto-size the dialog to medium proportions
+    float maxContentW = ImGui::CalcTextSize(g_dialog.title[0] ? g_dialog.title : "Server Dialog").x * invScale * uiScale + 56.0f;
+    constexpr int kMaxCols = 4;
+    float colWidths[kMaxCols] = {};
+    int colCount = 1;
+    auto measureTabRow = [&](const char *row) {
+        if (!row || !row[0]) return;
+        const char *p = row;
+        for (int c = 0; c < kMaxCols && *p != '\0'; ++c) {
+            const char *tab = strchr(p, '\t');
+            size_t len = tab ? (size_t)(tab - p) : strlen(p);
+            char cell[256], clean[256];
+            size_t cpy = len < sizeof(cell) - 1 ? len : sizeof(cell) - 1;
+            memcpy(cell, p, cpy);
+            cell[cpy] = '\0';
+            StripSampColorTags(cell, clean, sizeof(clean));
+            float w = ImGui::CalcTextSize(clean).x * invScale * uiScale;
+            if (w > colWidths[c]) colWidths[c] = w;
+            if (c + 1 > colCount) colCount = c + 1;
+            if (!tab) break;
+            p = tab + 1;
+        }
+    };
+
+    if (g_dialog.style == 2 || g_dialog.style == 4 || g_dialog.style == 5) {
+        if (g_dialog.style == 5 && g_dialogHeader[0] != '\0') measureTabRow(g_dialogHeader);
+        for (int i = 0; i < g_dialogRowCount; ++i) measureTabRow(g_dialogRows[i]);
+        float rowTotalW = 48.0f;
+        for (int c = 0; c < colCount; ++c) {
+            rowTotalW += colWidths[c] + (c > 0 ? 22.0f : 0.0f);
+        }
+        if (rowTotalW > maxContentW) maxContentW = rowTotalW;
+    } else {
+        for (int i = 0; i < g_dialogRowCount; ++i) {
+            char clean[256];
+            StripSampColorTags(g_dialogRows[i], clean, sizeof(clean));
+            float w = ImGui::CalcTextSize(clean).x * invScale * uiScale + 44.0f;
+            if (w > maxContentW) maxContentW = w;
+        }
+    }
+
+    float dlgW = maxContentW;
+    if (dlgW < 480.0f) dlgW = 480.0f;
+    if (dlgW > 720.0f) dlgW = 720.0f;
+
+    float footerH = 52.0f;
+    if (g_dialog.style == 1 || g_dialog.style == 3) {
+        footerH += 42.0f;
+    }
+    float rowH = 32.0f;
+    float bodyH = 0.0f;
+    if (g_dialog.style == 2 || g_dialog.style == 4 || g_dialog.style == 5) {
+        int visRows = g_dialogRowCount > 0 ? g_dialogRowCount : 1;
+        bodyH = visRows * rowH + 16.0f;
+        if (g_dialog.style == 5 && g_dialogHeader[0] != '\0') bodyH += 34.0f;
+    } else {
+        int visLines = g_dialogRowCount > 0 ? g_dialogRowCount : 1;
+        bodyH = visLines * 28.0f + 18.0f;
+    }
+    float dlgH = 58.0f + bodyH + footerH;
+    float maxDlgH = sh * 0.65f;
+    if (dlgH < 200.0f) dlgH = 200.0f;
+    if (dlgH > maxDlgH) dlgH = maxDlgH;
 
     ImGui::SetNextWindowPos(ImVec2(sw * 0.5f, sh * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(dlgW, dlgH), ImGuiCond_Always);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.92f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.30f, 0.70f, 1.0f, 0.65f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.08f, 0.10f, 0.88f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.12f));
+    ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4(1.0f, 1.0f, 1.0f, 0.10f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.04f, 0.05f, 0.07f, 0.85f));
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(1.0f, 1.0f, 1.0f, 0.12f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.17f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(1.0f, 1.0f, 1.0f, 0.22f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##SampDialog", nullptr, flags)) {
+        ImGui::SetWindowFontScale(invScale * uiScale);
         // Title bar with SA-MP color tags
-        RenderColoredLine(g_dialog.title[0] ? g_dialog.title : "Server Dialog", ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        RenderColoredLine(g_dialog.title[0] ? g_dialog.title : "Server Dialog", ImVec4(1.0f, 1.0f, 1.0f, 0.96f));
         ImGui::Separator();
 
-        float footerH = 48.0f;
-        if (g_dialog.style == 1 || g_dialog.style == 3) {
-            footerH += 40.0f;
-        }
-
         if (g_dialog.style == 2 || g_dialog.style == 4 || g_dialog.style == 5) {
-            // LIST / TABLIST / TABLIST_HEADERS
+            float colOffsets[kMaxCols] = {};
+            for (int c = 1; c < colCount; ++c) {
+                colOffsets[c] = colOffsets[c - 1] + colWidths[c - 1] + 22.0f;
+            }
+
             if (g_dialog.style == 5 && g_dialogHeader[0] != '\0') {
-                RenderColoredLine(g_dialogHeader, ImVec4(0.70f, 0.85f, 1.0f, 1.0f));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 6.0f);
+                RenderTablistRow(g_dialogHeader, ImVec4(0.70f, 0.85f, 1.0f, 1.0f), colOffsets, colCount);
                 ImGui::Separator();
             }
-            ImGui::BeginChild("##DlgList", ImVec2(0, -footerH), true);
+            ImGui::BeginChild("##DlgList", ImVec2(0, -footerH), false);
             for (int i = 0; i < g_dialogRowCount; ++i) {
-                char cleanRow[256];
-                StripSampColorTags(g_dialogRows[i], cleanRow, sizeof(cleanRow));
-                // Replace tabs with spacing for clean tablist display
-                for (char *c = cleanRow; *c; ++c) {
-                    if (*c == '\t') *c = ' ';
-                }
-                char label[280];
-                snprintf(label, sizeof(label), "%s##row_%d", cleanRow[0] ? cleanRow : " ", i);
+                char label[32];
+                snprintf(label, sizeof(label), "##row_%d", i);
                 bool selected = (g_selectedListItem == i);
-                if (ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, 30.0f))) {
+                float rowY = ImGui::GetCursorPosY();
+                if (ImGui::Selectable(label, selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, rowH))) {
                     g_selectedListItem = i;
                     if (ImGui::IsMouseDoubleClicked(0)) {
                         SendDialogResp(1);
                     }
                 }
+                if (selected && g_dialogScrollToSelected) {
+                    ImGui::SetScrollHereY(0.5f);
+                    g_dialogScrollToSelected = false;
+                }
+                float afterY = ImGui::GetCursorPosY();
+                ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + 6.0f, rowY + 3.0f));
+                RenderTablistRow(g_dialogRows[i], ImVec4(0.92f, 0.94f, 0.98f, 1.0f), colOffsets, colCount);
+                ImGui::SetCursorPosY(afterY);
             }
             ImGui::EndChild();
         } else {
             // MSGBOX / INPUT / PASSWORD
             ImGui::BeginChild("##DlgBody", ImVec2(0, -footerH), false);
+            float wrapW = ImGui::GetContentRegionAvail().x;
             for (int i = 0; i < g_dialogRowCount; ++i) {
-                RenderColoredLine(g_dialogRows[i], ImVec4(0.92f, 0.94f, 0.98f, 1.0f));
+                RenderColoredLineWrapped(g_dialogRows[i], ImVec4(0.90f, 0.92f, 0.96f, 1.0f), wrapW);
             }
             ImGui::EndChild();
 
@@ -1768,27 +1916,43 @@ static void DrawDialogModal(float sw, float sh) {
         }
 
         ImGui::Separator();
-        float btnW = 140.0f;
-        float btnH = 34.0f;
+        float btnW = 136.0f;
+        float btnH = 36.0f;
         bool hasBtn2 = (g_dialog.button2[0] != '\0');
         float totalW = hasBtn2 ? (btnW * 2.0f + 16.0f) : btnW;
         ImGui::SetCursorPosX((dlgW - totalW) * 0.5f);
 
         const char *b1 = g_dialog.button1[0] ? g_dialog.button1 : "OK";
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 18.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.96f, 0.98f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.84f, 0.86f, 0.90f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.07f, 0.08f, 0.10f, 1.0f));
         if (ImGui::Button(b1, ImVec2(btnW, btnH))) {
             SendDialogResp(1);
         }
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(1);
+
         if (hasBtn2) {
             ImGui::SameLine(0.0f, 16.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 18.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.15f, 0.18f, 0.85f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.22f, 0.26f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.10f, 0.11f, 0.14f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.90f, 0.92f, 0.95f, 1.0f));
             if (ImGui::Button(g_dialog.button2, ImVec2(btnW, btnH))) {
                 SendDialogResp(0);
             }
+            ImGui::PopStyleColor(4);
+            ImGui::PopStyleVar(1);
         }
     }
     ImGui::End();
 
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(5);
+    ImGui::PopStyleColor(8);
+    if (g_dialogFont) ImGui::PopFont();
 }
 
 } // namespace
@@ -1889,6 +2053,36 @@ void Init() {
                         UI_LOGI("Merged Khmer font: %s", kpath);
                         break;
                     }
+                }
+            }
+        }
+        // Dedicated crisp geometric font for SA-MP dialogs
+        const char *dlgCandidates[] = {
+#if defined(_WIN32)
+            "C:/Windows/Fonts/bahnschrift.ttf",
+            "C:/Windows/Fonts/calibri.ttf",
+            "C:/Windows/Fonts/tahoma.ttf",
+#elif defined(__ANDROID__)
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/fonts/DroidSans.ttf",
+#else
+            "/System/Library/Fonts/Core/SFUI.ttf",
+#endif
+        };
+        for (const char *dpath : dlgCandidates) {
+            if (fileExists(dpath)) {
+                g_dialogFont = io.Fonts->AddFontFromFileTTF(dpath, 16.0f, nullptr, kLatinRanges);
+                if (g_dialogFont) {
+                    for (const char *kpath : khmerCandidates) {
+                        if (fileExists(kpath)) {
+                            ImFontConfig mergeCfg;
+                            mergeCfg.MergeMode = true;
+                            mergeCfg.PixelSnapH = true;
+                            if (io.Fonts->AddFontFromFileTTF(kpath, 17.0f, &mergeCfg, kKhmerRanges)) break;
+                        }
+                    }
+                    UI_LOGI("Loaded dialog font: %s", dpath);
+                    break;
                 }
             }
         }
@@ -2006,7 +2200,7 @@ void AddChatMessage(uint32_t rgbaColor, const char *text) {
 
 void ShowDialog(int16_t dialogId, uint8_t style, const char *title,
                 const char *button1, const char *button2, const char *info) {
-    if (dialogId < 0) {
+    if (dialogId == -1) {
         g_dialog.active = false;
         return;
     }
@@ -2252,8 +2446,10 @@ void Render(int screenWidth, int screenHeight) {
                         io.KeysDown[SAMP_KEY_ENTER] = false;
                     } else if (k == SAMP_KEY_UP && g_selectedListItem > 0) {
                         g_selectedListItem--;
+                        g_dialogScrollToSelected = true;
                     } else if (k == SAMP_KEY_DOWN && g_selectedListItem + 1 < g_dialogRowCount) {
                         g_selectedListItem++;
+                        g_dialogScrollToSelected = true;
                     }
                 } else if (g_chatInputOpen) {
                     if (k == SAMP_KEY_ESCAPE || k == SAMP_KEY_F6) {

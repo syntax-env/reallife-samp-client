@@ -1,4 +1,7 @@
 #include "Object.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include "BreakObject.h"
 #include "CutsceneObject.h"
 #include "DummyObject.h"
@@ -700,7 +703,13 @@ void CObject::Render()
         }
     }
 
+#ifdef SAMP_BUILD
+    SampHook_OnPreRenderObject(this);
+#endif
     CEntity::Render();
+#ifdef SAMP_BUILD
+    SampHook_OnPostRenderObject(this);
+#endif
 }
 
 void CObject::SpecialEntityPreCollisionStuff(CPhysical *pPhysical, bool bDoingShift, bool &bSkipTestEntirely,

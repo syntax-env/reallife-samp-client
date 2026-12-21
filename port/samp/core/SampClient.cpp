@@ -1231,6 +1231,19 @@ static void RPC_OnSpawnPlayer(RPCParameters *) {
     PerformLocalSpawn();
 }
 
+static void RPC_OnForceSpawnSelection(RPCParameters *) {
+    SAMP_LOGI("RPC_ScrForceSpawnSelection: returning to class selection");
+    g_spawned = false;
+    g_hasSpawnInfo = false;
+    if (g_rakClient) {
+        int32_t classId = 0;
+        RakNet::BitStream bsReqClass;
+        bsReqClass.Write(classId);
+        g_rakClient->RPC(&RPC_RequestClass, &bsReqClass, HIGH_PRIORITY, RELIABLE, 0, false,
+                         UNASSIGNED_NETWORK_ID, nullptr);
+    }
+}
+
 static void RPC_OnTogglePlayerSpectating(RPCParameters *params) {
     if (!params || !params->input) return;
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
@@ -1480,6 +1493,19 @@ static void RPC_OnShowDialog(RPCParameters *params) {
 
 static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listItem, const char *inputText) {
     if (!g_rakClient) return;
+    if (dialogId == -2) {
+        RakNet::BitStream bs;
+        if (response == 1) {
+            uint8_t row = (listItem >= 0 && listItem < 12) ? (uint8_t)listItem : 0;
+            bs.Write(row);
+            g_rakClient->RPC(&RPC_MenuSelect, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
+            SAMP_LOGI("Sent RPC_MenuSelect: row=%u", row);
+        } else {
+            g_rakClient->RPC(&RPC_MenuQuit, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
+            SAMP_LOGI("Sent RPC_MenuQuit");
+        }
+        return;
+    }
     const char *txt = inputText ? inputText : "";
     uint8_t txtLen = (uint8_t)strlen(txt);
     if (txtLen > 128) txtLen = 128;
@@ -2566,6 +2592,7 @@ static void RegisterCoreRpcs() {
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_RequestSpawn, RPC_OnRequestSpawn);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetSpawnInfo, RPC_OnSetSpawnInfo);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_Spawn, RPC_OnSpawnPlayer);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrForceSpawnSelection, RPC_OnForceSpawnSelection);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrTogglePlayerSpectating, RPC_OnTogglePlayerSpectating);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrPlayerSpectatePlayer, RPC_OnPlayerSpectatePlayer);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrPlayerSpectateVehicle, RPC_OnPlayerSpectateVehicle);
@@ -2999,6 +3026,8 @@ void RegisterClientHooks() {
     h.on_render_world = OnRenderWorld;
     h.on_render_2d = OnRender2D;
     h.on_render_ped = OnRenderPed;
+    h.on_pre_render_object = SampWorldPools::OnPreRenderObject;
+    h.on_post_render_object = SampWorldPools::OnPostRenderObject;
     h.on_touch_event = OnTouchEvent;
     h.on_game_shutdown = OnGameShutdown;
 }

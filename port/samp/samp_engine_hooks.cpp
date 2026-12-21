@@ -109,6 +109,14 @@ bool SampHook_OnRenderPed(void *ped) {
     return g_hooks.on_render_ped ? g_hooks.on_render_ped(ped) : false;
 }
 
+void SampHook_OnPreRenderObject(void *obj) {
+    if (g_hooks.on_pre_render_object) g_hooks.on_pre_render_object(obj);
+}
+
+void SampHook_OnPostRenderObject(void *obj) {
+    if (g_hooks.on_post_render_object) g_hooks.on_post_render_object(obj);
+}
+
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y) {
     return g_hooks.on_touch_event ? g_hooks.on_touch_event(type, pointer_id, x, y) : false;
 }

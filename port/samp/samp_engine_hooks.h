@@ -27,6 +27,8 @@ struct SampEngineHooks {
     void (*on_render_world)() = nullptr;
     void (*on_render_2d)() = nullptr;
     bool (*on_render_ped)(void *ped) = nullptr;
+    void (*on_pre_render_object)(void *obj) = nullptr;
+    void (*on_post_render_object)(void *obj) = nullptr;
 
     // Input hook (return true to consume event so GTA:SA ignores it)
     bool (*on_touch_event)(int type, int pointer_id, int x, int y) = nullptr;
@@ -53,6 +55,8 @@ void SampHook_OnGameShutdown();
 void SampHook_OnRenderWorld();
 void SampHook_OnRender2D();
 bool SampHook_OnRenderPed(void *ped);
+void SampHook_OnPreRenderObject(void *obj);
+void SampHook_OnPostRenderObject(void *obj);
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
 void SampHook_OnAdjustableHudAction(int action);
 bool SampHook_UseCJWalk();
