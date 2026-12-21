@@ -70,7 +70,7 @@ gtasa-android-matching/ (origin -> https://github.com/syntax-env/reallife-samp-c
 - [x] **Windows PC Flutter Launcher & Dist Installer (`port/launcher_pc/`):**
   - Reuses 100% of `port/launcher_flutter/` UI with native `WindowsPcBackend` (`SAMP/settings.ini`, live UDP SA-MP server query, crash log capture, `%LOCALAPPDATA%\RealLifeRoleplay` gamedata directory).
   - GitHub Actions workflow (`.github/workflows/windows-launcher.yml`) builds `RealLifeSA-PC-Launcher-win64.zip`.
-  - Inno Setup 6 dist installer (`port/launcher_pc/installer/RealLifeSetup.iss`, `build_dist.ps1`) compiles `dist/RealLife-SA-MP-Setup-2.6.0.exe` (**18.46 MB**), packing `gtasa.exe` (stripped 11.59 MB) + all 8 runtime DLLs into `%LOCALAPPDATA%\RealLifeRoleplay` and creating Desktop & Start Menu shortcuts.
+  - Inno Setup 6 dist installer (`port/launcher_pc/installer/RealLifeSetup.iss`, `build_dist.ps1`) compiles `dist/RealLife-SA-MP-Setup-1.0.0.exe` (**18.46 MB**), packing `gtasa.exe` (stripped 11.59 MB) + all 8 runtime DLLs into `%LOCALAPPDATA%\RealLifeRoleplay` and creating Desktop & Start Menu shortcuts.
 - [x] **Android Production Parity (`gtasa-boot-test`):**
   - Rebuilt & verified `arm64-v8a` + `armeabi-v7a` `libGTASA.so` and Debug APK with balanced outfit lighting, mobile `CMD` quick button, and compact CEF-fitted CMD/Chat bar.
 - [x] **iOS Port (`port/ios/`):**

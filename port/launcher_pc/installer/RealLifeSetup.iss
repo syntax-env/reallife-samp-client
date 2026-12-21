@@ -3,7 +3,7 @@
 ; creates Desktop & Start Menu shortcuts, and launches the app on finish.
 
 #ifndef AppVersion
-  #define AppVersion "2.6.0"
+  #define AppVersion "1.0.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\..\build\windows-launcher\dist-stage"

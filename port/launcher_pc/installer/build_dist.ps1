@@ -6,7 +6,7 @@
 #   {app}\gamedata\gtasa.exe + all required runtime DLLs (SDL2, ANGLE, OpenAL, libc++, WebView2, etc.)
 
 param(
-    [string]$Version = "2.6.0",
+    [string]$Version = "1.0.0",
     [string]$LauncherDir = "build\windows-launcher\app",
     [string]$GtasaExe = "build\windows-x64\gtasa.exe"
 )

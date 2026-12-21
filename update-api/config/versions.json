@@ -10,24 +10,24 @@
   },
   "platforms": {
     "windows": {
-      "latestVersion": "2.6.0",
-      "minVersion": "2.6.0",
+      "latestVersion": "1.0.0",
+      "minVersion": "1.0.0",
       "gamedataVersion": "2026.12.21.1",
       "downloadUrl": "https://github.com/syntax-env/reallife-samp-client/releases/latest",
       "sha256": "",
       "changelog": "Hookless cross-platform SA-MP PC client with balanced outfit lighting, CEF HUD, and SampVoice 48 kHz."
     },
     "android": {
-      "latestVersion": "2.6.0",
-      "minVersion": "2.6.0",
+      "latestVersion": "1.0.0",
+      "minVersion": "1.0.0",
       "gamedataVersion": "2026.12.21.1",
       "downloadUrl": "https://github.com/syntax-env/reallife-samp-client/releases/latest",
       "sha256": "",
       "changelog": "Hookless Android arm64/armv7 client with CEF-aligned CMD bar and balanced outfit skin lighting."
     },
     "ios": {
-      "latestVersion": "2.6.0",
-      "minVersion": "2.6.0",
+      "latestVersion": "1.0.0",
+      "minVersion": "1.0.0",
       "gamedataVersion": "2026.12.21.1",
       "downloadUrl": "https://github.com/syntax-env/reallife-samp-client/releases/latest",
       "sha256": "",
