@@ -40,7 +40,7 @@ class WindowsPcBackend {
 
   String get _localAppDataRoot {
     final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
-    final dir = Directory('$appData\\ReallifeRp');
+    final dir = Directory('$appData\\RealLifeRoleplay');
     if (!dir.existsSync()) dir.createSync(recursive: true);
     return dir.path;
   }

@@ -45,8 +45,8 @@ Source: "{#StageDir}\reallife_pc_launcher.exe"; DestDir: "{app}"; Flags: ignorev
 Source: "{#StageDir}\flutter_windows.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Game engine + all runtime DLLs packed directly into %LOCALAPPDATA%\ReallifeRp
-Source: "{#StageDir}\gamedata\*"; DestDir: "{localappdata}\ReallifeRp"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Game engine + all runtime DLLs packed directly into %LOCALAPPDATA%\RealLifeRoleplay
+Source: "{#StageDir}\gamedata\*"; DestDir: "{localappdata}\RealLifeRoleplay"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Real Life Roleplay"; Filename: "{app}\reallife_pc_launcher.exe"; WorkingDir: "{app}"; IconFilename: "{app}\reallife_pc_launcher.exe"
