@@ -38,19 +38,16 @@ class WindowsPcBackend {
   bool _initialized = false;
   bool get isInitialized => _initialized;
 
-  File get _configFile {
+  String get _localAppDataRoot {
     final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
-    final dir = Directory('$appData\\RealLifeRoleplay');
+    final dir = Directory('$appData\\ReallifeRp');
     if (!dir.existsSync()) dir.createSync(recursive: true);
-    return File('${dir.path}\\launcher_pc.json');
+    return dir.path;
   }
 
-  File get _crashLogFile {
-    final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
-    final dir = Directory('$appData\\RealLifeRoleplay');
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    return File('${dir.path}\\crash.log');
-  }
+  File get _configFile => File('$_localAppDataRoot\\launcher_pc.json');
+
+  File get _crashLogFile => File('$_localAppDataRoot\\crash.log');
 
   Future<void> initialize() async {
     if (!Platform.isWindows) return;
@@ -91,6 +88,7 @@ class WindowsPcBackend {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final cwd = Directory.current.path;
     final candidates = <String>[
+      '$_localAppDataRoot\\gtasa.exe',
       '$exeDir\\gamedata\\gtasa.exe',
       '$exeDir\\gtasa.exe',
       '$exeDir\\game\\gtasa.exe',
@@ -105,7 +103,7 @@ class WindowsPcBackend {
       final f = File(c);
       if (f.existsSync()) return f.absolute.path;
     }
-    return '';
+    return '$_localAppDataRoot\\gtasa.exe';
   }
 
   String _detectDataDir() {
@@ -113,22 +111,8 @@ class WindowsPcBackend {
     if (envData != null && envData.trim().isNotEmpty && Directory(envData).existsSync()) {
       return Directory(envData).absolute.path;
     }
-    final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final cwd = Directory.current.path;
-    final candidates = <String>[
-      '$exeDir\\gamedata',
-      '$exeDir\\data',
-      '$cwd\\gamedata',
-      '$cwd\\..\\Launcher-Iphone\\data-Iphone',
-      '$cwd\\..\\..\\Launcher-Iphone\\data-Iphone',
-      '$cwd\\..\\..\\..\\Launcher-Iphone\\data-Iphone',
-      'C:\\CL\\SA-MP-Mobile-Launcher\\Launcher-Iphone\\data-Iphone',
-    ];
-    for (final c in candidates) {
-      final d = Directory(c);
-      if (d.existsSync()) return d.absolute.path;
-    }
-    return '$exeDir\\gamedata';
+    // Primary standard Windows PC gamedata directory: %LOCALAPPDATA%\ReallifeRp
+    return _localAppDataRoot;
   }
 
   bool get isDataReady {
