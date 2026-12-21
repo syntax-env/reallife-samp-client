@@ -139,37 +139,56 @@ class _PlayTabState extends State<PlayTab> {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: ScaleTap(
-                onTap: () => LauncherBridge.instance.openUrl(st.updateUrl),
+                onTap: st.isSyncing ? null : () => LauncherBridge.instance.downloadAndInstallUpdate(),
                 semanticLabel: st.forceUpdate ? 'Required launcher update' : 'Download launcher update',
                 child: EditorialPanel(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   borderRadius: RLTokens.radiusSm,
                   color: st.forceUpdate ? const Color(0xCC33150B) : const Color(0xCC0D2233),
                   borderColor: (st.forceUpdate ? RLTokens.statusDanger : RLTokens.statusInfo).withValues(alpha: 0.60),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.system_update_rounded,
-                        color: st.forceUpdate ? RLTokens.statusDanger : RLTokens.statusInfo,
-                        size: 16,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.system_update_rounded,
+                            color: st.forceUpdate ? RLTokens.statusDanger : RLTokens.statusInfo,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              st.forceUpdate
+                                  ? 'UPDATE ${st.updateVersion} REQUIRED  ·  TAP TO DOWNLOAD'
+                                  : 'UPDATE ${st.updateVersion} READY  ·  TAP TO INSTALL',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: RLTokens.textPrimary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.7,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          st.forceUpdate
-                              ? 'UPDATE ${st.updateVersion} REQUIRED  ·  TAP TO UPDATE'
-                              : 'UPDATE ${st.updateVersion} READY  ·  TAP TO INSTALL',
-                          maxLines: 1,
+                      if (st.updateChangelog.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          st.updateChangelog,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: RLTokens.textPrimary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.7,
+                            color: RLTokens.textSecondary,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -254,7 +273,11 @@ class _PlayTabState extends State<PlayTab> {
             children: [
               // Primary High-Contrast Launch CTA (50px height, zero neon glow)
               ScaleTap(
-                onTap: (st.isSyncing || st.forceUpdate || st.maintenance) ? null : _onPlayPressed,
+                onTap: (st.isSyncing || st.maintenance)
+                    ? null
+                    : (st.forceUpdate
+                        ? () => LauncherBridge.instance.downloadAndInstallUpdate()
+                        : _onPlayPressed),
                 semanticLabel: st.forceUpdate
                     ? 'Update required before playing'
                     : st.maintenance

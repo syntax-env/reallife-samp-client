@@ -392,4 +392,68 @@ class WindowsPcBackend {
       await Process.start('cmd', ['/c', 'start', '', url], runInShell: true);
     } catch (_) {}
   }
+
+  /// Downloads a direct Windows `.exe` installer to %TEMP% with progress, launches it, and exits.
+  /// Falls back to opening the URL in the browser for non-`.exe` links (e.g. GitHub Releases page).
+  Future<void> downloadAndInstallUpdate({
+    required String url,
+    required String version,
+    void Function(double progress, String status)? onProgress,
+  }) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return;
+
+    final lower = trimmed.toLowerCase().split('?').first;
+    if (!lower.endsWith('.exe')) {
+      onProgress?.call(0.0, 'Opening update page in browser...');
+      await openUrl(trimmed);
+      return;
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      onProgress?.call(0.02, 'Downloading launcher $version...');
+      final req = await client.getUrl(Uri.parse(trimmed));
+      final res = await req.close();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException('HTTP ${res.statusCode}');
+      }
+
+      final tempDir = Directory.systemTemp.path;
+      final outPath = '$tempDir\\RealLife-SA-MP-Setup-$version.exe';
+      final partFile = File('$outPath.part');
+      final sink = partFile.openWrite();
+      final total = res.contentLength;
+      int received = 0;
+
+      await for (final chunk in res) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (total > 0) {
+          final frac = (received / total).clamp(0.0, 1.0);
+          final mb = (received / 1048576.0).toStringAsFixed(1);
+          final totMb = (total / 1048576.0).toStringAsFixed(1);
+          onProgress?.call(0.05 + frac * 0.90, 'Downloading update $version ($mb / $totMb MB)');
+        } else {
+          final mb = (received / 1048576.0).toStringAsFixed(1);
+          onProgress?.call(0.5, 'Downloading update $version ($mb MB)...');
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      final outFile = File(outPath);
+      if (outFile.existsSync()) outFile.deleteSync();
+      partFile.renameSync(outPath);
+
+      onProgress?.call(1.0, 'Launching installer $version...');
+      await Process.start(outPath, const [], mode: ProcessStartMode.detached);
+      exit(0);
+    } catch (_) {
+      // Fallback to browser if direct download fails
+      await openUrl(trimmed);
+    } finally {
+      client.close(force: true);
+    }
+  }
 }

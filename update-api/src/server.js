@@ -124,8 +124,10 @@ app.get('/api/v1/version', (req, res) => {
   const manifestInfo = loadManifestInfo(platform);
   const latestVersion = pCfg.latestVersion || '1.0.0';
   const minVersion = pCfg.minVersion || '1.0.0';
-  const forceUpdate = compareSemver(currentVersion, minVersion) < 0;
-  const updateAvailable = forceUpdate || compareSemver(currentVersion, latestVersion) < 0;
+  const requireLatest = pCfg.requireLatest !== false;
+  const isOlderThanLatest = compareSemver(currentVersion, latestVersion) < 0;
+  const forceUpdate = (compareSemver(currentVersion, minVersion) < 0) || (requireLatest && isOlderThanLatest);
+  const updateAvailable = forceUpdate || isOlderThanLatest;
 
   return res.json({
     platform,
@@ -237,6 +239,9 @@ app.put('/api/v1/admin/version/:platform', requireAdmin, (req, res) => {
     if (typeof body[key] === 'string') {
       cur[key] = body[key];
     }
+  }
+  if (typeof body.requireLatest === 'boolean') {
+    cur.requireLatest = body.requireLatest;
   }
   cfg.platforms[platform] = cur;
 

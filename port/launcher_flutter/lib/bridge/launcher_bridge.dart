@@ -484,6 +484,31 @@ class LauncherBridge {
     } catch (_) {}
   }
 
+  Future<void> downloadAndInstallUpdate() async {
+    final st = state.value;
+    if (st.updateUrl.trim().isEmpty) return;
+    if (_isWindowsStandalone) {
+      state.value = state.value.copyWith(
+        isSyncing: true,
+        syncProgress: 0.02,
+        syncStatus: 'Downloading update ${st.updateVersion}...',
+      );
+      await _winBackend.downloadAndInstallUpdate(
+        url: st.updateUrl,
+        version: st.updateVersion,
+        onProgress: (p, msg) {
+          state.value = state.value.copyWith(
+            isSyncing: p > 0 && p < 1.0,
+            syncProgress: p,
+            syncStatus: msg,
+          );
+        },
+      );
+      return;
+    }
+    await openUrl(st.updateUrl);
+  }
+
   Future<String> getCrashLog() async {
     if (_isWindowsStandalone) {
       final log = await _winBackend.readCrashLog();

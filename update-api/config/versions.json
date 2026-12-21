@@ -12,6 +12,7 @@
     "windows": {
       "latestVersion": "1.0.0",
       "minVersion": "1.0.0",
+      "requireLatest": true,
       "gamedataVersion": "2026.12.21.1",
       "downloadUrl": "https://github.com/syntax-env/reallife-samp-client/releases/latest",
       "sha256": "",
@@ -20,6 +21,7 @@
     "android": {
       "latestVersion": "1.0.0",
       "minVersion": "1.0.0",
+      "requireLatest": true,
       "gamedataVersion": "2026.12.21.1",
       "downloadUrl": "https://github.com/syntax-env/reallife-samp-client/releases/latest",
       "sha256": "",
@@ -28,6 +30,7 @@
     "ios": {
       "latestVersion": "1.0.0",
       "minVersion": "1.0.0",
+      "requireLatest": true,
       "gamedataVersion": "2026.12.21.1",
       "downloadUrl": "https://github.com/syntax-env/reallife-samp-client/releases/latest",
       "sha256": "",
