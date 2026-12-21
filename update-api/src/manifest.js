@@ -46,8 +46,9 @@ function walkDir(rootDir, baseRel = '', out = []) {
 
 /**
  * Builds a SHA-256 gamedata manifest for a single platform by layering:
- *   1. storage/common/   (shared assets across all platforms)
- *   2. storage/<platform>/ (platform-specific overrides, e.g. .dxt vs .pvr)
+ *   - windows: storage/common/ -> storage/windows/
+ *   - android: storage/common/ -> storage/mobile/ -> storage/android/
+ *   - ios:     storage/common/ -> storage/mobile/ -> storage/ios/
  * Or a single custom source directory when `customSrcDir` is passed.
  */
 async function buildPlatformManifest({
@@ -68,13 +69,17 @@ async function buildPlatformManifest({
       fileMap.set(item.relPath, item);
     }
   } else {
-    const commonDir = path.join(storageDir, 'common');
-    const platDir = path.join(storageDir, platform);
-    for (const item of walkDir(commonDir)) {
-      fileMap.set(item.relPath, { ...item, layer: 'common' });
+    const layers = ['common'];
+    if (platform === 'android' || platform === 'ios') {
+      layers.push('mobile');
     }
-    for (const item of walkDir(platDir)) {
-      fileMap.set(item.relPath, { ...item, layer: platform });
+    layers.push(platform);
+
+    for (const layer of layers) {
+      const dir = path.join(storageDir, layer);
+      for (const item of walkDir(dir)) {
+        fileMap.set(item.relPath, { ...item, layer });
+      }
     }
   }
 
@@ -114,8 +119,11 @@ async function buildPlatformManifest({
 }
 
 /**
- * Resolves a requested relative path inside storage/<platform>/ first,
- * falling back to storage/common/, with strict path-traversal protection.
+ * Resolves a requested relative path inside:
+ *   - storage/<platform>/
+ *   - storage/mobile/ (when platform is android or ios)
+ *   - storage/common/
+ * with strict path-traversal protection.
  */
 function resolveStorageFile(storageDir, platform, relPath) {
   if (!isValidPlatform(platform)) return null;
@@ -124,20 +132,19 @@ function resolveStorageFile(storageDir, platform, relPath) {
     return null;
   }
 
-  const candidates = [
-    path.resolve(storageDir, platform, normalized),
-    path.resolve(storageDir, 'common', normalized),
-  ];
-  const roots = [
-    path.resolve(storageDir, platform) + path.sep,
-    path.resolve(storageDir, 'common') + path.sep,
-  ];
+  const layers = [platform];
+  if (platform === 'android' || platform === 'ios') {
+    layers.push('mobile');
+  }
+  layers.push('common');
 
-  for (let i = 0; i < candidates.length; i++) {
-    if (candidates[i].startsWith(roots[i]) && fs.existsSync(candidates[i])) {
-      const stat = fs.statSync(candidates[i]);
+  for (const layer of layers) {
+    const root = path.resolve(storageDir, layer) + path.sep;
+    const candidate = path.resolve(storageDir, layer, normalized);
+    if (candidate.startsWith(root) && fs.existsSync(candidate)) {
+      const stat = fs.statSync(candidate);
       if (stat.isFile()) {
-        return { absPath: candidates[i], stat };
+        return { absPath: candidate, stat };
       }
     }
   }

@@ -2,7 +2,7 @@
 
 Self-hosted Node.js (Express) API for **Windows, Android, and iOS** that manages:
 - **Version Control**: `latestVersion` (optional update banner), `minVersion` (force-update lock), `changelog`, `downloadUrl`, and global `maintenance` mode.
-- **Per-Platform Gamedata Diff Manifests**: Layers `storage/common/` + `storage/<platform>/` (so shared assets aren't duplicated 3x, while platform-specific textures like `.dxt` vs `.pvr` override cleanly) with SHA-256 integrity checks.
+- **Per-Platform Gamedata Diff Manifests**: Layers `storage/common/` + `storage/mobile/` (shared by Android & iOS) + `storage/<platform>/` (so shared assets aren't duplicated, while platform-specific files override cleanly) with SHA-256 integrity checks.
 - **Resumable File Downloads**: Full HTTP `Range` (`206 Partial Content`) + `ETag` support so mobile & PC launchers resume interrupted downloads without restarting.
 
 ## Quick Start
@@ -14,7 +14,7 @@ cp .env.example .env
 npm install
 ```
 
-1. Place shared game data in `storage/common/` and platform-specific overrides in `storage/windows/`, `storage/android/`, `storage/ios/`.
+1. Place shared game data in `storage/common/`, shared Android+iOS mobile game data in `storage/mobile/`, and any single-platform overrides in `storage/windows/`, `storage/android/`, or `storage/ios/`.
 2. Generate SHA-256 manifests:
    ```bash
    npm run manifest
