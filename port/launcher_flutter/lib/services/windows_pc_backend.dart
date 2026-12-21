@@ -91,8 +91,10 @@ class WindowsPcBackend {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final cwd = Directory.current.path;
     final candidates = <String>[
+      '$exeDir\\gamedata\\gtasa.exe',
       '$exeDir\\gtasa.exe',
       '$exeDir\\game\\gtasa.exe',
+      '$cwd\\gamedata\\gtasa.exe',
       '$cwd\\gtasa.exe',
       '$cwd\\build\\windows-x64\\gtasa.exe',
       '$cwd\\..\\..\\build\\windows-x64\\gtasa.exe',
