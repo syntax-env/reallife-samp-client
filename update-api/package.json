@@ -1,0 +1,18 @@
+{
+  "name": "reallife-samp-update-api",
+  "version": "1.0.0",
+  "description": "Self-hosted Cross-Platform Auto-Update, Gamedata Diff Manifest, and Version Controller API for Real Life Roleplay SA-MP (Windows, Android, iOS)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "manifest": "node scripts/build-manifest.js --platform all",
+    "manifest:windows": "node scripts/build-manifest.js --platform windows",
+    "manifest:android": "node scripts/build-manifest.js --platform android",
+    "manifest:ios": "node scripts/build-manifest.js --platform ios",
+    "sync": "node scripts/sync-client.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  }
+}

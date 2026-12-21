@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import '../services/update_service.dart';
 
 class LauncherState {
   final String platform;
@@ -19,9 +20,15 @@ class LauncherState {
   final String syncStatus;
   final String appVersion;
   final bool updateAvailable;
+  final bool forceUpdate;
   final String updateVersion;
   final String updateChangelog;
   final String updateUrl;
+  final bool maintenance;
+  final String maintenanceMessage;
+  final String apiBaseUrl;
+  final String dataDir;
+  final String gamedataVersion;
   final int fpsLimit;
   final String graphicsQuality;
   final bool voiceEnabled;
@@ -46,9 +53,15 @@ class LauncherState {
     this.syncStatus = 'Ready to play',
     this.appVersion = '2.6.0',
     this.updateAvailable = false,
+    this.forceUpdate = false,
     this.updateVersion = '',
     this.updateChangelog = '',
     this.updateUrl = '',
+    this.maintenance = false,
+    this.maintenanceMessage = '',
+    this.apiBaseUrl = 'http://127.0.0.1:8080',
+    this.dataDir = '',
+    this.gamedataVersion = '',
     this.fpsLimit = 60,
     this.graphicsQuality = 'High',
     this.voiceEnabled = true,
@@ -74,9 +87,15 @@ class LauncherState {
     String? syncStatus,
     String? appVersion,
     bool? updateAvailable,
+    bool? forceUpdate,
     String? updateVersion,
     String? updateChangelog,
     String? updateUrl,
+    bool? maintenance,
+    String? maintenanceMessage,
+    String? apiBaseUrl,
+    String? dataDir,
+    String? gamedataVersion,
     int? fpsLimit,
     String? graphicsQuality,
     bool? voiceEnabled,
@@ -101,9 +120,15 @@ class LauncherState {
       syncStatus: syncStatus ?? this.syncStatus,
       appVersion: appVersion ?? this.appVersion,
       updateAvailable: updateAvailable ?? this.updateAvailable,
+      forceUpdate: forceUpdate ?? this.forceUpdate,
       updateVersion: updateVersion ?? this.updateVersion,
       updateChangelog: updateChangelog ?? this.updateChangelog,
       updateUrl: updateUrl ?? this.updateUrl,
+      maintenance: maintenance ?? this.maintenance,
+      maintenanceMessage: maintenanceMessage ?? this.maintenanceMessage,
+      apiBaseUrl: apiBaseUrl ?? this.apiBaseUrl,
+      dataDir: dataDir ?? this.dataDir,
+      gamedataVersion: gamedataVersion ?? this.gamedataVersion,
       fpsLimit: fpsLimit ?? this.fpsLimit,
       graphicsQuality: graphicsQuality ?? this.graphicsQuality,
       voiceEnabled: voiceEnabled ?? this.voiceEnabled,
@@ -131,9 +156,15 @@ class LauncherState {
       syncStatus: map['syncStatus'] as String?,
       appVersion: map['appVersion'] as String?,
       updateAvailable: map['updateAvailable'] as bool?,
+      forceUpdate: map['forceUpdate'] as bool?,
       updateVersion: map['updateVersion'] as String?,
       updateChangelog: map['updateChangelog'] as String?,
       updateUrl: map['updateUrl'] as String?,
+      maintenance: map['maintenance'] as bool?,
+      maintenanceMessage: map['maintenanceMessage'] as String?,
+      apiBaseUrl: map['apiBaseUrl'] as String?,
+      dataDir: map['dataDir'] as String?,
+      gamedataVersion: map['gamedataVersion'] as String?,
       fpsLimit: (map['fpsLimit'] as num?)?.toInt(),
       graphicsQuality: map['graphicsQuality'] as String?,
       voiceEnabled: map['voiceEnabled'] as bool?,
@@ -182,6 +213,30 @@ class LauncherBridge {
         syncStatus: 'Game data verified (Preview)',
       );
     } catch (_) {}
+    unawaited(checkForUpdates());
+  }
+
+  Future<void> checkForUpdates() async {
+    final st = state.value;
+    if (st.apiBaseUrl.trim().isEmpty) return;
+    try {
+      final res = await UpdateService.checkVersion(
+        apiBaseUrl: st.apiBaseUrl,
+        currentVersion: st.appVersion,
+      );
+      state.value = state.value.copyWith(
+        updateAvailable: res.updateAvailable,
+        forceUpdate: res.forceUpdate,
+        updateVersion: res.latestVersion,
+        updateChangelog: res.changelog,
+        updateUrl: res.downloadUrl,
+        maintenance: res.maintenance,
+        maintenanceMessage: res.maintenanceMessage,
+        gamedataVersion: res.gamedataVersion,
+      );
+    } catch (_) {
+      // Offline / unreachable update server: do not block local play
+    }
   }
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
@@ -252,11 +307,42 @@ class LauncherBridge {
   }
 
   Future<void> syncGameData() async {
-    state.value = state.value.copyWith(
+    final st = state.value;
+    state.value = st.copyWith(
       isSyncing: true,
-      syncProgress: 0.05,
-      syncStatus: 'Verifying game files...',
+      syncProgress: 0.02,
+      syncStatus: 'Checking game data manifest...',
     );
+
+    if (st.dataDir.trim().isNotEmpty && st.apiBaseUrl.trim().isNotEmpty) {
+      try {
+        await UpdateService.syncGamedata(
+          apiBaseUrl: st.apiBaseUrl,
+          dataDir: st.dataDir,
+          onProgress: (p, msg) {
+            state.value = state.value.copyWith(
+              isSyncing: p < 1.0,
+              syncProgress: p,
+              syncStatus: msg,
+            );
+          },
+        );
+        state.value = state.value.copyWith(
+          isSyncing: false,
+          dataReady: true,
+          syncProgress: 1.0,
+          syncStatus: 'All game files verified!',
+        );
+        return;
+      } catch (e) {
+        state.value = state.value.copyWith(
+          isSyncing: false,
+          syncStatus: 'Sync error: $e',
+        );
+        return;
+      }
+    }
+
     if (!_attachedToNative) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
       state.value = state.value.copyWith(

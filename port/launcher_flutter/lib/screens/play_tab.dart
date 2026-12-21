@@ -102,25 +102,64 @@ class _PlayTabState extends State<PlayTab> {
               ),
             ),
 
+          if (st.maintenance)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: EditorialPanel(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                borderRadius: RLTokens.radiusSm,
+                color: const Color(0xCC2C0B0E),
+                borderColor: RLTokens.statusDanger.withValues(alpha: 0.65),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.construction_rounded, color: RLTokens.statusDanger, size: 16),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        st.maintenanceMessage.isNotEmpty
+                            ? 'MAINTENANCE  ·  ${st.maintenanceMessage}'
+                            : 'SERVER MAINTENANCE IN PROGRESS',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: RLTokens.textPrimary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
           if (st.updateAvailable)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: ScaleTap(
                 onTap: () => LauncherBridge.instance.openUrl(st.updateUrl),
-                semanticLabel: 'Download launcher update',
+                semanticLabel: st.forceUpdate ? 'Required launcher update' : 'Download launcher update',
                 child: EditorialPanel(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   borderRadius: RLTokens.radiusSm,
-                  color: const Color(0xCC0D2233),
-                  borderColor: RLTokens.statusInfo.withValues(alpha: 0.55),
+                  color: st.forceUpdate ? const Color(0xCC33150B) : const Color(0xCC0D2233),
+                  borderColor: (st.forceUpdate ? RLTokens.statusDanger : RLTokens.statusInfo).withValues(alpha: 0.60),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.system_update_rounded, color: RLTokens.statusInfo, size: 16),
+                      Icon(
+                        Icons.system_update_rounded,
+                        color: st.forceUpdate ? RLTokens.statusDanger : RLTokens.statusInfo,
+                        size: 16,
+                      ),
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          'UPDATE ${st.updateVersion} READY  ·  TAP TO INSTALL',
+                          st.forceUpdate
+                              ? 'UPDATE ${st.updateVersion} REQUIRED  ·  TAP TO UPDATE'
+                              : 'UPDATE ${st.updateVersion} READY  ·  TAP TO INSTALL',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -215,13 +254,19 @@ class _PlayTabState extends State<PlayTab> {
             children: [
               // Primary High-Contrast Launch CTA (50px height, zero neon glow)
               ScaleTap(
-                onTap: st.isSyncing ? null : _onPlayPressed,
-                semanticLabel: st.isSyncing ? 'Syncing game data' : 'Play Real Life Roleplay',
+                onTap: (st.isSyncing || st.forceUpdate || st.maintenance) ? null : _onPlayPressed,
+                semanticLabel: st.forceUpdate
+                    ? 'Update required before playing'
+                    : st.maintenance
+                        ? 'Server under maintenance'
+                        : st.isSyncing
+                            ? 'Syncing game data'
+                            : 'Play Real Life Roleplay',
                 child: Container(
                   height: 50,
                   padding: const EdgeInsets.symmetric(horizontal: 26),
                   decoration: BoxDecoration(
-                    color: st.isSyncing
+                    color: (st.isSyncing || st.forceUpdate || st.maintenance)
                         ? const Color(0x66F4F5F7)
                         : RLTokens.ctaSurface,
                     borderRadius: BorderRadius.circular(RLTokens.radiusSm),
@@ -233,14 +278,24 @@ class _PlayTabState extends State<PlayTab> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
-                        Icons.play_arrow_rounded,
+                      Icon(
+                        st.forceUpdate
+                            ? Icons.system_update_rounded
+                            : st.maintenance
+                                ? Icons.lock_rounded
+                                : Icons.play_arrow_rounded,
                         color: RLTokens.textOnLight,
                         size: 22,
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        st.isSyncing ? 'SYNCING' : 'PLAY NOW',
+                        st.forceUpdate
+                            ? 'UPDATE REQUIRED'
+                            : st.maintenance
+                                ? 'MAINTENANCE'
+                                : st.isSyncing
+                                    ? 'SYNCING'
+                                    : 'PLAY NOW',
                         style: const TextStyle(
                           color: RLTokens.textOnLight,
                           fontSize: 13.5,

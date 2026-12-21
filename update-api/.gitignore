@@ -1,0 +1,10 @@
+node_modules/
+.env
+manifests/*.json
+storage/common/*
+storage/windows/*
+storage/android/*
+storage/ios/*
+!storage/**/.gitkeep
+!manifests/.gitkeep
+synced-gamedata/
