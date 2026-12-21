@@ -32,7 +32,7 @@ function loadDotEnv(envPath) {
 const ROOT_DIR = path.resolve(__dirname, '..');
 loadDotEnv(path.join(ROOT_DIR, '.env'));
 
-const PORT = parseInt(process.env.PORT || '8080', 10);
+const PORT = parseInt(process.env.PORT || process.env.SERVER_PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
