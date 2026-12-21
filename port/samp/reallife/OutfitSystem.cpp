@@ -1193,6 +1193,12 @@ RpMaterial* ApplyLayerMaterialCB(RpMaterial* mat, void* data) {
     } else {
         mat->color = UnpackRGBA(0xFFFFFFFFu);
     }
+
+    // Balance PC/FiveM outfit DFF materials against GTA:SA Mobile's 1.5x EMU_LIGHT_BRIGHTNESS_SCALE
+    // so skin tones keep natural 3D shading instead of clipping to flat white in daylight.
+    mat->surfaceProps.ambient = 0.90f;
+    mat->surfaceProps.diffuse = 0.56f;
+    mat->surfaceProps.specular = 0.0f;
     return mat;
 }
 

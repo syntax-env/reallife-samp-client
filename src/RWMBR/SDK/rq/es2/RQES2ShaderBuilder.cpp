@@ -368,11 +368,19 @@ void BuildVertexSource(unsigned int flags)
             {
                 if (flags & SHADERFLAG_DIRLIGHT1)
                 {
+#ifdef SAMP_BUILD
+                    if (GetMobileEffectSetting() == 3 && (flags & (SHADERFLAG_SKIN | SHADERFLAG_BACKLIGHT)))
+                        VTX("Out_LightingColor += (max(dot(DirLightDirection, WorldNormal), 0.0) + "
+                            "0.22 * max(dot(DirBackLightDirection, WorldNormal), 0.0)) * DirLightDiffuseColor;")
+                    else
+                        VTX("Out_LightingColor += max(dot(DirLightDirection, WorldNormal), 0.0) * DirLightDiffuseColor;")
+#else
                     if (GetMobileEffectSetting() == 3 && (flags & (SHADERFLAG_SKIN | SHADERFLAG_BACKLIGHT)))
                         VTX("Out_LightingColor += (max(dot(DirLightDirection, WorldNormal), 0.0) + "
                             "max(dot(DirBackLightDirection, WorldNormal), 0.0)) * DirLightDiffuseColor;")
                     else
                         VTX("Out_LightingColor += max(dot(DirLightDirection, WorldNormal), 0.0) * DirLightDiffuseColor;")
+#endif
                 }
                 if (flags & SHADERFLAG_DIRLIGHT2)
                     VTX("Out_LightingColor += max(dot(DirLight2Direction, WorldNormal), 0.0) * DirLight2DiffuseColor;");
@@ -409,11 +417,16 @@ void BuildVertexSource(unsigned int flags)
             }
             else if (flags & SHADERFLAG_SKIN)
             {
+#ifdef SAMP_BUILD
+                // Keep human skin/outfits natural and matte without Mobile's plastic white specular glare.
+                VTX("Out_Spec = vec3(0.0);");
+#else
                 VTX("vec3 reflVector = normalize(WorldPos.xyz - CameraPosition.xyz);");
                 VTX("reflVector = reflVector - 2.0 * dot(reflVector, WorldNormal) * WorldNormal;");
                 float specPow = RQHasCap(RQC_IsMali) ? 5.0f : 4.0f;
                 VTX("float specAmt = max(pow(dot(reflVector, DirLightDirection), %.1f), 0.0) * 0.125;", specPow);
                 VTX("Out_Spec = specAmt * DirLightDiffuseColor;");
+#endif
             }
         }
 
