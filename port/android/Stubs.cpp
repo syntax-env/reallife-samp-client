@@ -52,7 +52,7 @@ static void gtasa_crash_handler(int sig, siginfo_t *info, void *ucontext_ptr) {
 
 extern "C" {
 
-void Java_com_reallife_gtasatest_BootTestActivity_initApkAssets(JNIEnv *, jobject, jobject assetManager) {
+static void Hookless_InitApkAssets(jobject assetManager) {
     struct sigaction sa{};
     sa.sa_sigaction = gtasa_crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
@@ -64,53 +64,59 @@ void Java_com_reallife_gtasatest_BootTestActivity_initApkAssets(JNIEnv *, jobjec
     NvAPKInit(assetManager);
 }
 
-#ifdef SAMP_BUILD
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeIsCefReady(JNIEnv *, jobject) {
-    return OmpCefHandshake::IsResourcesReady() ? JNI_TRUE : JNI_FALSE;
-}
-
-jstring Java_com_reallife_gtasatest_BootTestActivity_nativeGetCefUrl(JNIEnv *env, jobject) {
-    std::string url = OmpCefHandshake::GetLocalHostUrl();
-    return env->NewStringUTF(url.c_str());
-}
-
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeHasCefFocus(JNIEnv *, jobject) {
-    return OmpCefHandshake::HasFocusedBrowser() ? JNI_TRUE : JNI_FALSE;
-}
-
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeIsOverlayInputCaptured(JNIEnv *, jobject) {
-    return SampOverlay::IsInputCaptured() ? JNI_TRUE : JNI_FALSE;
-}
-
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeOnKeyEvent(JNIEnv *, jobject, jint key, jboolean pressed) {
-    return SampOverlay::OnKeyEvent((int)key, pressed == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
-}
-
-void Java_com_reallife_gtasatest_BootTestActivity_nativeOnTextInput(JNIEnv *env, jobject, jstring text) {
-    if (!text) return;
-    const char *utf8 = env->GetStringUTFChars(text, nullptr);
-    if (utf8) {
-        SampOverlay::OnTextInput(utf8);
-        env->ReleaseStringUTFChars(text, utf8);
+#define DEFINE_HOOKLESS_BASE_JNI(PREFIX)                                                         \
+    void PREFIX##_initApkAssets(JNIEnv *, jobject, jobject assetManager) {                       \
+        Hookless_InitApkAssets(assetManager);                                                    \
     }
-}
 
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeOnCefKey(JNIEnv *, jobject, jint vkCode, jboolean pressed) {
-    return OmpCefHandshake::OnKeyEvent((int32_t)vkCode, 0, pressed == JNI_TRUE, 0) ? JNI_TRUE : JNI_FALSE;
-}
-
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeIsVoiceConnected(JNIEnv *, jobject) {
-    return SampVoiceClient::IsConnected() ? JNI_TRUE : JNI_FALSE;
-}
-
-jboolean Java_com_reallife_gtasatest_BootTestActivity_nativeIsVoiceTalking(JNIEnv *, jobject) {
-    return SampVoiceClient::IsTalking() ? JNI_TRUE : JNI_FALSE;
-}
-
-void Java_com_reallife_gtasatest_BootTestActivity_nativeSetVoiceTalking(JNIEnv *, jobject, jboolean talking) {
-    SampVoiceClient::SetTalking(talking == JNI_TRUE);
-}
+#ifdef SAMP_BUILD
+#define DEFINE_HOOKLESS_SAMP_JNI(PREFIX)                                                         \
+    jboolean PREFIX##_nativeIsCefReady(JNIEnv *, jobject) {                                      \
+        return OmpCefHandshake::IsResourcesReady() ? JNI_TRUE : JNI_FALSE;                       \
+    }                                                                                            \
+    jstring PREFIX##_nativeGetCefUrl(JNIEnv *env, jobject) {                                     \
+        std::string url = OmpCefHandshake::GetLocalHostUrl();                                    \
+        return env->NewStringUTF(url.c_str());                                                   \
+    }                                                                                            \
+    jboolean PREFIX##_nativeHasCefFocus(JNIEnv *, jobject) {                                     \
+        return OmpCefHandshake::HasFocusedBrowser() ? JNI_TRUE : JNI_FALSE;                      \
+    }                                                                                            \
+    jboolean PREFIX##_nativeIsOverlayInputCaptured(JNIEnv *, jobject) {                          \
+        return SampOverlay::IsInputCaptured() ? JNI_TRUE : JNI_FALSE;                            \
+    }                                                                                            \
+    jboolean PREFIX##_nativeOnKeyEvent(JNIEnv *, jobject, jint key, jboolean pressed) {          \
+        return SampOverlay::OnKeyEvent((int)key, pressed == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;    \
+    }                                                                                            \
+    void PREFIX##_nativeOnTextInput(JNIEnv *env, jobject, jstring text) {                        \
+        if (!text) return;                                                                       \
+        const char *utf8 = env->GetStringUTFChars(text, nullptr);                                \
+        if (utf8) {                                                                              \
+            SampOverlay::OnTextInput(utf8);                                                      \
+            env->ReleaseStringUTFChars(text, utf8);                                              \
+        }                                                                                        \
+    }                                                                                            \
+    jboolean PREFIX##_nativeOnCefKey(JNIEnv *, jobject, jint vkCode, jboolean pressed) {         \
+        return OmpCefHandshake::OnKeyEvent((int32_t)vkCode, 0, pressed == JNI_TRUE, 0)           \
+                   ? JNI_TRUE : JNI_FALSE;                                                       \
+    }                                                                                            \
+    jboolean PREFIX##_nativeIsVoiceConnected(JNIEnv *, jobject) {                                \
+        return SampVoiceClient::IsConnected() ? JNI_TRUE : JNI_FALSE;                            \
+    }                                                                                            \
+    jboolean PREFIX##_nativeIsVoiceTalking(JNIEnv *, jobject) {                                  \
+        return SampVoiceClient::IsTalking() ? JNI_TRUE : JNI_FALSE;                              \
+    }                                                                                            \
+    void PREFIX##_nativeSetVoiceTalking(JNIEnv *, jobject, jboolean talking) {                   \
+        SampVoiceClient::SetTalking(talking == JNI_TRUE);                                        \
+    }
+#else
+#define DEFINE_HOOKLESS_SAMP_JNI(PREFIX)
 #endif
+
+DEFINE_HOOKLESS_BASE_JNI(Java_com_reallife_gtasatest_BootTestActivity)
+DEFINE_HOOKLESS_SAMP_JNI(Java_com_reallife_gtasatest_BootTestActivity)
+
+DEFINE_HOOKLESS_BASE_JNI(Java_com_sampmobile_xyvern_game_HooklessSAMP)
+DEFINE_HOOKLESS_SAMP_JNI(Java_com_sampmobile_xyvern_game_HooklessSAMP)
 
 // Social Club (libSCAnd.so) symbols referenced by src/SC/ and src/Code/
 bool SigningOutfromApp = false;

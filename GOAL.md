@@ -67,7 +67,7 @@ gtasa-android-matching/ (origin -> https://github.com/syntax-env/reallife-samp-c
   - Optional Inno Setup installer or PC Launcher (nickname/server config + CDN updater) + GitHub Actions Windows release workflow.
 - [ ] **Android Production Parity & Integration:**
   - [x] Rebuilt & verified `:gtasa-boot-test:assembleDebug` (`arm64-v8a` + `armeabi-v7a`) on LDPlayer 9 with all latest sync/animation/outfit/CEF/voice fixes, redesigned Liquid-Glass Tactical Quick-Keys Dock (`< / ... | Y N F H | ALT C SPC | TAB ESC`, Android & iOS only, pure RenderWare `RwIm2D`), and cleaned up `BootTestActivity` (removed redundant `INV`/`PHONE`/`TAB` buttons).
-  - [ ] Integrate hookless `libGTASA.so` into the main Android Launcher (`app/`).
+  - [x] Integrate hookless `libGTASA.so` into the main Android Launcher (`app/`).
 - [ ] **iOS Port (`port/ios/`):**
   - [x] Native UIKit + EAGL (OpenGL ES 2.0) + OpenAL + transparent WKWebView CEF overlay + iOS Soft Keyboard sharing `port/samp/`, plus GitHub Actions `macos-15` workflow (`.github/workflows/ios-ipa.yml`) building sideloadable `RealLifeSA-iOS-arm64.ipa` with zero MacBook/Xcode required.
   - [ ] Sideload & verify on physical iPhone (`Sideloadly` / `AltStore` / `TrollStore`) with `data-Iphone` in Files app (`On My iPhone -> RealLifeSA`).
