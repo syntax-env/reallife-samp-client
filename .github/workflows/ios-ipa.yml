@@ -57,6 +57,7 @@ jobs:
         run: |
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
           cmake -S port/ios -B build/ios-arm64 -G Ninja \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
