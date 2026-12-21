@@ -917,9 +917,9 @@ static bool g_quickKeysExpanded = false; // false = clean 1 line, true = 2 lines
 static float g_quickKeysAnim = 0.0f;     // 0 = 1 line, 1 = 2 lines
 
 static QuickKeyBtn g_quickKeys[] = {
-    // Line 1: "..." (toggle) and "/" (cmd/chat) are always visible even when collapsed
+    // Line 1: "..." (toggle) and "CMD" (chat/command) are always visible even when collapsed
     { "...", 0,    QKG_TOGGLE,   true,  false, false, false, false, -1, 0, 0, 0, 0, 0 },
-    { "/",   0,    QKG_SYSTEM,   false, false, false, true,  false, -1, 0, 0, 0, 0, 0 },
+    { "CMD", 0,    QKG_SYSTEM,   false, false, false, true,  false, -1, 0, 0, 0, 0, 0 },
     { "Y",   'Y',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "N",   'N',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
     { "F",   'F',  QKG_INTERACT, false, false, false, false, false, -1, 0, 0, 0, 0, 0 },
@@ -1252,11 +1252,123 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
 #endif
 
 static void DrawChatWindow(float sw, float sh) {
-    // When Aurora CEF UI is active, hide fallback ImGui chat unless chat input is open
-    if (OmpCefHandshake::IsResourcesReady() && !g_chatInputOpen) {
+    const bool cefActive = OmpCefHandshake::IsResourcesReady();
+    // When Aurora CEF UI is active, hide fallback ImGui chat unless chat/CMD input is open
+    if (cefActive && !g_chatInputOpen) {
         return;
     }
     if ((g_chatVisMode == 2 || g_hideHudHeld) && !g_chatInputOpen) {
+        return;
+    }
+
+    // Compact, sleek single-row CMD/Chat input bar fitted directly underneath the CEF chat
+    // (no duplicate ImGui chat history overlapping CEF chat, and stays above mobile soft keyboard).
+    if (cefActive && g_chatInputOpen) {
+#if defined(__ANDROID__) || defined(__APPLE__)
+        float barX = sw * 0.026f;
+        if (barX < 18.0f) barX = 18.0f;
+        if (barX > 52.0f) barX = 52.0f;
+        float barY = sh * 0.28f;
+        if (barY < 155.0f) barY = 155.0f;
+        if (barY > 270.0f) barY = 270.0f;
+        float barW = sw * 0.48f;
+        if (barW < 340.0f) barW = 340.0f;
+        if (barW > 580.0f) barW = 580.0f;
+        if (barW > sw - barX * 2.0f) barW = sw - barX * 2.0f;
+#else
+        float barX = 14.0f;
+        float barY = sh * 0.27f;
+        if (barY < 175.0f) barY = 175.0f;
+        if (barY > 300.0f) barY = 300.0f;
+        float barW = sw * 0.36f;
+        if (barW < 340.0f) barW = 340.0f;
+        if (barW > 520.0f) barW = 520.0f;
+#endif
+        ImGui::SetNextWindowPos(ImVec2(barX, barY), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(barW, 0.0f), ImGuiCond_Always);
+
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.07f, 0.09f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.16f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.11f, 0.12f, 0.16f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.14f, 0.16f, 0.20f, 0.98f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.16f, 0.18f, 0.24f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
+
+        ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+
+        if (ImGui::Begin("##SampCefCmdBar", nullptr, flags)) {
+            static bool s_moveCursorEndCef = false;
+            if (g_chatInputFocusNext) {
+                ImGui::SetKeyboardFocusHere();
+                g_chatInputFocusNext = false;
+                s_moveCursorEndCef = (g_chatInputBuf[0] != '\0');
+            }
+            auto cursorEndCb = [](ImGuiInputTextCallbackData *data) -> int {
+                bool *flag = (bool *)data->UserData;
+                if (flag && *flag) {
+                    data->CursorPos = data->BufTextLen;
+                    data->SelectionStart = data->BufTextLen;
+                    data->SelectionEnd = data->BufTextLen;
+                    *flag = false;
+                }
+                return 0;
+            };
+
+            const float sendW = 68.0f;
+            const float closeW = 34.0f;
+            const float btnGap = 6.0f;
+            ImGui::SetNextItemWidth(-(sendW + closeW + btnGap * 2.0f));
+            bool submitted = ImGui::InputTextWithHint("##ChatInput", "Type /cmd or message...",
+                                                      g_chatInputBuf, sizeof(g_chatInputBuf),
+                                                      ImGuiInputTextFlags_EnterReturnsTrue |
+                                                          ImGuiInputTextFlags_CallbackAlways,
+                                                      cursorEndCb, &s_moveCursorEndCef);
+
+            ImGui::SameLine(0.0f, btnGap);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.96f, 0.98f, 0.96f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.84f, 0.86f, 0.90f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.06f, 0.07f, 0.09f, 1.0f));
+            if (ImGui::Button("Send", ImVec2(sendW, 0.0f))) {
+                submitted = true;
+            }
+            ImGui::PopStyleColor(4);
+
+            ImGui::SameLine(0.0f, btnGap);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.18f, 0.22f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.26f, 0.32f, 0.96f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.20f, 0.22f, 0.28f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.88f, 0.92f, 1.0f));
+            if (ImGui::Button("X", ImVec2(closeW, 0.0f))) {
+                g_chatInputBuf[0] = '\0';
+                g_chatInputOpen = false;
+                submitted = false;
+            }
+            ImGui::PopStyleColor(4);
+
+            if (submitted) {
+                if (strcmp(g_chatInputBuf, "/micedit") == 0 || strcmp(g_chatInputBuf, "/michud") == 0) {
+                    g_voiceMicHud.editMode = !g_voiceMicHud.editMode;
+                    if (!g_voiceMicHud.editMode) {
+                        SaveVoiceMicHudConfig();
+                    }
+                } else if (g_chatInputBuf[0] != '\0' && g_onChatSubmit) {
+                    g_onChatSubmit(g_chatInputBuf);
+                }
+                g_chatInputBuf[0] = '\0';
+                g_chatInputOpen = false;
+                ImGui::GetIO().KeysDown[SAMP_KEY_ENTER] = false;
+            }
+        }
+        ImGui::End();
+
+        ImGui::PopStyleVar(4);
+        ImGui::PopStyleColor(5);
         return;
     }
     float chatW = sw * 0.44f;
