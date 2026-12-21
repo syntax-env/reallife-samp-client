@@ -47,8 +47,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 )
 include("${CMAKE_BINARY_DIR}/units.cmake")
 
-# Optional SA-MP RakNet static library (reused directly from app/src/main/cpp/samp/vendor/raknet)
-get_filename_component(SAMP_RAKNET_DIR "${ROOT}/../app/src/main/cpp/samp/vendor/raknet" ABSOLUTE)
+# SA-MP RakNet static library
+set(SAMP_RAKNET_DIR "${ROOT}/thirdparty/raknet")
 file(GLOB SAMP_RAKNET_SOURCES CONFIGURE_DEPENDS
   "${SAMP_RAKNET_DIR}/*.cpp"
   "${SAMP_RAKNET_DIR}/SAMP/*.cpp"
@@ -68,16 +68,16 @@ if(GTASA_ARCH STREQUAL "armv7")
 endif()
 target_compile_options(samp_raknet PRIVATE -w -fno-strict-aliasing -std=gnu++17)
 
-# Opus codec static library (reused directly from app/src/main/cpp/opus)
-get_filename_component(OPUS_DIR "${ROOT}/../app/src/main/cpp/opus" ABSOLUTE)
+# Opus codec static library
+set(OPUS_DIR "${ROOT}/thirdparty/opus")
 set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/opus_build" EXCLUDE_FROM_ALL)
 
-# Dear ImGui static library (reused directly from app/src/main/cpp/samp/vendor/imgui)
-get_filename_component(SAMP_IMGUI_DIR "${ROOT}/../app/src/main/cpp/samp/vendor/imgui" ABSOLUTE)
+# Dear ImGui static library
+set(SAMP_IMGUI_DIR "${ROOT}/thirdparty/imgui")
 add_library(samp_imgui STATIC
   "${SAMP_IMGUI_DIR}/imgui.cpp"
   "${SAMP_IMGUI_DIR}/imgui_draw.cpp"

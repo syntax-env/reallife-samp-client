@@ -31,8 +31,8 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED sdl2)
 pkg_check_modules(OPENAL REQUIRED openal)
 
-# SA-MP RakNet static library (reused directly from app/src/main/cpp/samp/vendor/raknet)
-get_filename_component(SAMP_RAKNET_DIR "${ROOT}/../app/src/main/cpp/samp/vendor/raknet" ABSOLUTE)
+# SA-MP RakNet static library
+set(SAMP_RAKNET_DIR "${ROOT}/thirdparty/raknet")
 file(GLOB SAMP_RAKNET_SOURCES CONFIGURE_DEPENDS
   "${SAMP_RAKNET_DIR}/*.cpp"
   "${SAMP_RAKNET_DIR}/SAMP/*.cpp"
@@ -49,8 +49,8 @@ target_compile_definitions(samp_raknet PRIVATE SAMP_STANDALONE_RAKNET=1 RAKSAMP_
 set_target_properties(samp_raknet PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS ON)
 target_compile_options(samp_raknet PRIVATE -w -fno-strict-aliasing -std=gnu++17)
 
-# Dear ImGui static library (reused directly from app/src/main/cpp/samp/vendor/imgui)
-get_filename_component(SAMP_IMGUI_DIR "${ROOT}/../app/src/main/cpp/samp/vendor/imgui" ABSOLUTE)
+# Dear ImGui static library
+set(SAMP_IMGUI_DIR "${ROOT}/thirdparty/imgui")
 add_library(samp_imgui STATIC
   "${SAMP_IMGUI_DIR}/imgui.cpp"
   "${SAMP_IMGUI_DIR}/imgui_draw.cpp"
@@ -92,7 +92,7 @@ target_include_directories(gtasa PRIVATE
   "${ROOT}/thirdparty/libpng-1.6.34"
   "${ROOT}/thirdparty/mpg123-1.13.3/Mobile"
   "${ROOT}/thirdparty/webview2"
-  "${ROOT}/../app/src/main/cpp/opus/include"
+  "${ROOT}/thirdparty/opus/include"
   "${ROOT}/port/samp"
   "${ROOT}/port/samp/core"
   "${ROOT}/port/samp/pools"
@@ -129,7 +129,7 @@ set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
-add_subdirectory("${ROOT}/../app/src/main/cpp/opus" opus_build EXCLUDE_FROM_ALL)
+add_subdirectory("${ROOT}/thirdparty/opus" opus_build EXCLUDE_FROM_ALL)
 
 target_link_libraries(gtasa PRIVATE
   samp_raknet
