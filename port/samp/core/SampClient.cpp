@@ -32,6 +32,8 @@ extern void gen_auth_key(char *buf, char *auth_in);
 // Decompiled GTA:SA engine headers (direct C++ access, zero binary hooking!)
 #include "Code/Animation/AnimBlendAssociation.h"
 #include "Code/Animation/RpAnimBlend.h"
+#include "Code/Audio/AudioEngine.h"
+#include "Code/Audio/PC/GameAudioEvents.h"
 #include "Code/Collision/ColPoint.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/Clock.h"
@@ -1048,6 +1050,12 @@ static void HandleIncomingBulletSync(Packet *pkt) {
     bs.Read((char *)&bul, sizeof(SampBulletSyncData));
     RealLifeProtocols::AddBulletTracer(bul.vecOrigin[0], bul.vecOrigin[1], bul.vecOrigin[2],
                                        bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2], 0xFF5533FF);
+
+    if (CPed *shooterPed = SampWorldPools::GetRemotePlayerPed(shooterId)) {
+        if (bul.byteWeaponID >= 22 && bul.byteWeaponID <= 38) {
+            AudioEngine.ReportWeaponEvent(AUDIO_EVENT_WEAPON_FIRE, (eWeaponType)bul.byteWeaponID, shooterPed);
+        }
+    }
 
     // If this bullet hit the local player, apply damage & notify server via TakeDamage
     if (bul.byteHitType == 1 && bul.wHitID == g_localPlayerId && g_spawned) {

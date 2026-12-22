@@ -115,6 +115,7 @@ struct VehicleSlot {
     float brakePedal = 0.0f;
     float lastSyncTime = 0.0f;
     float lastSectorPos[3] = {};
+    bool hornOn = false;
     bool reportedDestroyed = false;
 };
 
@@ -549,6 +550,10 @@ void RemovePedFromVehicle(CPed *ped) {
     CVehicle *veh = ped->m_pMyVehicle;
     CTaskSimpleCarSetPedOut task(veh, 0, false);
     task.ProcessPed(ped);
+    if (veh->pDriver == nullptr && veh != FindPlayerVehicle(-1, false)) {
+        veh->SetEngineOn(false);
+        veh->SetStatus(STATUS_ABANDONED);
+    }
 }
 
 void SetRemotePlayerSkin(uint16_t playerId, uint32_t skin) {
@@ -700,8 +705,15 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
             vSlot.veh->m_nHealth = sync.carHealth;
         }
         vSlot.veh->m_nVehicleFlags.bSirenOrAlarm = (sync.sirenOn != 0);
-        if (sync.keys & 2) {
-            vSlot.veh->m_cHorn = 1;
+        vSlot.hornOn = (sync.keys & 2) != 0;
+        float speedSq = sync.moveSpeed[0] * sync.moveSpeed[0] +
+                        sync.moveSpeed[1] * sync.moveSpeed[1] +
+                        sync.moveSpeed[2] * sync.moveSpeed[2];
+        if (vSlot.gasPedal > 0.0f || speedSq > 0.002f) {
+            vSlot.veh->SetEngineOn(true);
+            if (vSlot.veh->GetStatus() == STATUS_ABANDONED) {
+                vSlot.veh->SetStatus(STATUS_PHYSICS);
+            }
         }
         if (vSlot.veh->GetVehicleType() == VEHICLE_TYPE_PLANE) {
             CPlane *plane = (CPlane *)vSlot.veh;
@@ -1813,6 +1825,16 @@ void UpdateAll(float dt) {
         slot.veh->m_fSteerAngle = slot.steerAngle;
         slot.veh->m_fGasPedal = slot.gasPedal;
         slot.veh->m_fBrakePedal = slot.brakePedal;
+        if (slot.veh->pDriver && slot.veh->pDriver != FindPlayerPed(-1) &&
+            slot.veh->GetStatus() == STATUS_ABANDONED) {
+            slot.veh->SetStatus(STATUS_PHYSICS);
+        }
+        if (slot.hornOn) {
+            slot.veh->m_nHornPattern = 0;
+            slot.veh->m_cHorn = 15; // HornPattern[0][44 - 15] == 1
+        } else if (slot.veh->m_cHorn > 0 && slot.veh->pDriver != FindPlayerPed(-1)) {
+            slot.veh->m_cHorn = 0;
+        }
         slot.veh->UpdateRwMatrix();
         slot.veh->UpdateRwFrame();
     }
