@@ -20,6 +20,7 @@
 
 // Decompiled GTA:SA & RenderWare headers (zero binary hooks)
 #include "Code/Clothes/clothes.h"
+#include "Code/Core/Camera.h"
 #include "Code/Core/World.h"
 #include "Code/Core/fileMgr.h"
 #include "Code/Core/player.h"
@@ -294,75 +295,198 @@ PlayerOutfitState g_remoteOutfits[SampWorldPools::kMaxPlayers]{};
 // ---------------------------------------------------------------------------
 // 3D RenderWare RwIm3D Helpers
 // ---------------------------------------------------------------------------
-static void RenderZoneRing(float cx, float cy, float cz, float radius, float thickness, RwRGBA col) {
-    constexpr int kSegs = 48;
-    RwIm3DVertex verts[(kSegs + 1) * 2];
-    float rIn = (radius > thickness) ? (radius - thickness) : 0.1f;
-    float rOut = radius + thickness;
-    for (int i = 0; i <= kSegs; ++i) {
-        float a = (float)i / (float)kSegs * kTwoPi;
-        float ca = cosf(a), sa = sinf(a);
-        SetIm3DVert(verts[i * 2 + 0], cx + ca * rIn,  cy + sa * rIn,  cz + 0.08f, col);
-        SetIm3DVert(verts[i * 2 + 1], cx + ca * rOut, cy + sa * rOut, cz + 0.08f, col);
+struct ZoneVec3 { float x, y, z; };
+struct ZoneUnitTri { ZoneVec3 a, b, c; };
+
+static inline ZoneVec3 ZoneNormalize(const ZoneVec3 &v) {
+    float len = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (len < 1e-6f) return { 0.0f, 0.0f, 1.0f };
+    float inv = 1.0f / len;
+    return { v.x * inv, v.y * inv, v.z * inv };
+}
+
+static inline ZoneVec3 ZoneMidpoint(const ZoneVec3 &p, const ZoneVec3 &q) {
+    return ZoneNormalize({ p.x + q.x, p.y + q.y, p.z + q.z });
+}
+
+static inline ZoneVec3 ZoneCross(const ZoneVec3 &u, const ZoneVec3 &v) {
+    return { u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x };
+}
+
+static inline float ZoneDot(const ZoneVec3 &u, const ZoneVec3 &v) {
+    return u.x * v.x + u.y * v.y + u.z * v.z;
+}
+
+static const std::vector<ZoneUnitTri> &GetGeodesicUnitSphere() {
+    static const std::vector<ZoneUnitTri> s_tris = []() {
+        const ZoneVec3 px{ 1,0,0 }, nx{ -1,0,0 }, py{ 0,1,0 }, ny{ 0,-1,0 }, pz{ 0,0,1 }, nz{ 0,0,-1 };
+        std::vector<ZoneUnitTri> cur = {
+            { px, py, pz }, { py, nx, pz }, { nx, ny, pz }, { ny, px, pz },
+            { py, px, nz }, { nx, py, nz }, { ny, nx, nz }, { px, ny, nz },
+        };
+        for (int iter = 0; iter < 4; ++iter) {
+            std::vector<ZoneUnitTri> next;
+            next.reserve(cur.size() * 4);
+            for (const ZoneUnitTri &t : cur) {
+                ZoneVec3 ab = ZoneMidpoint(t.a, t.b);
+                ZoneVec3 bc = ZoneMidpoint(t.b, t.c);
+                ZoneVec3 ca = ZoneMidpoint(t.c, t.a);
+                next.push_back({ t.a, ab, ca });
+                next.push_back({ t.b, bc, ab });
+                next.push_back({ t.c, ca, bc });
+                next.push_back({ ab,  bc, ca });
+            }
+            cur.swap(next);
+        }
+        for (ZoneUnitTri &t : cur) {
+            ZoneVec3 e1{ t.b.x - t.a.x, t.b.y - t.a.y, t.b.z - t.a.z };
+            ZoneVec3 e2{ t.c.x - t.a.x, t.c.y - t.a.y, t.c.z - t.a.z };
+            ZoneVec3 center{ t.a.x + t.b.x + t.c.x, t.a.y + t.b.y + t.c.y, t.a.z + t.b.z + t.c.z };
+            if (ZoneDot(ZoneCross(e1, e2), center) < 0.0f) std::swap(t.b, t.c);
+        }
+        return cur;
+    }();
+    return s_tris;
+}
+
+static inline RwUInt8 ClampByte(float v) {
+    if (v <= 0.0f) return 0;
+    if (v >= 255.0f) return 255;
+    return (RwUInt8)(v + 0.5f);
+}
+
+static inline RwRGBA ComputeZoneVertexColor(uint32_t colorRGBA, float heightFrac, uint8_t flags,
+                                            bool isPulse, float pulsePhase) {
+    float r = (float)((colorRGBA >> 24) & 0xFF);
+    float g = (float)((colorRGBA >> 16) & 0xFF);
+    float b = (float)((colorRGBA >> 8)  & 0xFF);
+    float a = (float)(colorRGBA & 0xFF);
+
+    const float tNorm = std::max(0.0f, std::min(1.0f, heightFrac));
+    const bool additive = (flags & 0x01) != 0;
+    if (additive) a *= 0.45f;
+
+    float alphaScale = 1.0f;
+    if (flags & 0x04) alphaScale = 1.0f - 0.65f * tNorm;
+
+    float hotMix = 0.0f;
+    if (isPulse) {
+        float d = tNorm - pulsePhase;
+        float band = expf(-(d * d) / 0.010f);
+        alphaScale += 0.25f * band;
+        hotMix = 0.18f * band;
     }
-    if (RwIm3DTransform(verts, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
-        RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+
+    RwRGBA out;
+    out.red   = ClampByte(r + (255.0f - r) * hotMix);
+    out.green = ClampByte(g + (255.0f - g) * hotMix);
+    out.blue  = ClampByte(b + (255.0f - b) * hotMix);
+    out.alpha = ClampByte(std::min(a * alphaScale, additive ? 120.0f : 210.0f));
+    return out;
+}
+
+constexpr int kMaxZoneBatchVerts = 288;
+
+static void FlushZoneTriBatch(RwIm3DVertex *verts, int vCount) {
+    if (vCount < 3) return;
+    if (RwIm3DTransform(verts, (RwUInt32)vCount, nullptr, rwIM3D_VERTEXRGBA)) {
+        RwIm3DRenderPrimitive(rwPRIMTYPETRILIST);
         RwIm3DEnd();
     }
 }
 
-static void RenderZoneCylinder(const ZoneState &zn, float curR, RwRGBA baseCol) {
-    constexpr int kSegs = 40;
-    RwIm3DVertex verts[(kSegs + 1) * 2];
-    RwRGBA topCol = baseCol;
-    if (zn.flags & 0x04) topCol.alpha = (RwUInt8)(baseCol.alpha / 4);
-    float zBot = zn.z - 2.0f;
-    float zTop = zn.z + ((zn.height > 1.0f) ? zn.height : 30.0f);
+static void RenderZoneBaseRing(const ZoneState &zn, float curR) {
+    constexpr int kSlices = 64;
+    static RwIm3DVertex s_verts[kMaxZoneBatchVerts];
+    const RwUInt8 r = (RwUInt8)((zn.rgba >> 24) & 0xFF);
+    const RwUInt8 g = (RwUInt8)((zn.rgba >> 16) & 0xFF);
+    const RwUInt8 b = (RwUInt8)((zn.rgba >> 8)  & 0xFF);
+    const float   a = (float)(zn.rgba & 0xFF);
 
-    for (int i = 0; i <= kSegs; ++i) {
-        float a = (float)i / (float)kSegs * kTwoPi;
-        float ca = cosf(a), sa = sinf(a);
-        SetIm3DVert(verts[i * 2 + 0], zn.x + ca * curR, zn.y + sa * curR, zBot, baseCol);
-        SetIm3DVert(verts[i * 2 + 1], zn.x + ca * curR, zn.y + sa * curR, zTop, topCol);
+    RwRGBA colBot;
+    colBot.red   = ClampByte(r + (255.0f - r) * 0.20f);
+    colBot.green = ClampByte(g + (255.0f - g) * 0.20f);
+    colBot.blue  = ClampByte(b + (255.0f - b) * 0.20f);
+    colBot.alpha = ClampByte(std::min(a * 1.15f, 180.0f));
+    RwRGBA colTop;
+    colTop.red = r; colTop.green = g; colTop.blue = b; colTop.alpha = 0;
+
+    const float z0 = zn.z - 0.15f;
+    const float z1 = zn.z + 0.75f;
+
+    int vCount = 0;
+    for (int s = 0; s < kSlices; ++s) {
+        const float t0 = ((float)s / (float)kSlices) * kTwoPi;
+        const float t1 = ((float)(s + 1) / (float)kSlices) * kTwoPi;
+        const float x0 = zn.x + curR * cosf(t0), y0 = zn.y + curR * sinf(t0);
+        const float x1 = zn.x + curR * cosf(t1), y1 = zn.y + curR * sinf(t1);
+        SetIm3DVert(s_verts[vCount++], x0, y0, z0, colBot);
+        SetIm3DVert(s_verts[vCount++], x1, y1, z0, colBot);
+        SetIm3DVert(s_verts[vCount++], x0, y0, z1, colTop);
+        SetIm3DVert(s_verts[vCount++], x1, y1, z0, colBot);
+        SetIm3DVert(s_verts[vCount++], x1, y1, z1, colTop);
+        SetIm3DVert(s_verts[vCount++], x0, y0, z1, colTop);
+        if (vCount + 6 > kMaxZoneBatchVerts) { FlushZoneTriBatch(s_verts, vCount); vCount = 0; }
     }
-    if (RwIm3DTransform(verts, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
-        RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
-        RwIm3DEnd();
-    }
+    if (vCount > 0) FlushZoneTriBatch(s_verts, vCount);
 }
 
-static void RenderZoneDome(const ZoneState &zn, float curR, RwRGBA baseCol, bool fullSphere) {
-    constexpr int kLon = 32;
-    constexpr int kLat = 10;
-    float latMin = fullSphere ? (-kPi * 0.5f) : 0.0f;
-    float latMax = kPi * 0.5f;
+static void RenderZoneCylinder(const ZoneState &zn, float curR, float cylHeight,
+                               float pulsePhase, bool isPulse) {
+    constexpr int kSlices = 64, kRings = 12;
+    static RwIm3DVertex s_verts[kMaxZoneBatchVerts];
+    const float zBase = zn.z - 2.0f;
+    const float totalH = cylHeight + 2.0f;
 
-    RwIm3DVertex strip[(kLon + 1) * 2];
-    for (int j = 0; j < kLat; ++j) {
-        float t0 = (float)j / (float)kLat;
-        float t1 = (float)(j + 1) / (float)kLat;
-        float phi0 = latMin + (latMax - latMin) * t0;
-        float phi1 = latMin + (latMax - latMin) * t1;
-        float cp0 = cosf(phi0), sp0 = sinf(phi0);
-        float cp1 = cosf(phi1), sp1 = sinf(phi1);
+    int vCount = 0;
+    for (int ring = 0; ring < kRings; ++ring) {
+        const float v0 = (float)ring / (float)kRings;
+        const float v1 = (float)(ring + 1) / (float)kRings;
+        const float z0 = zBase + totalH * v0;
+        const float z1 = zBase + totalH * v1;
+        const RwRGBA col0 = ComputeZoneVertexColor(zn.rgba, v0, zn.flags, isPulse, pulsePhase);
+        const RwRGBA col1 = ComputeZoneVertexColor(zn.rgba, v1, zn.flags, isPulse, pulsePhase);
 
-        RwRGBA c0 = baseCol, c1 = baseCol;
-        if (zn.flags & 0x04) {
-            c0.alpha = (RwUInt8)(baseCol.alpha * (1.0f - 0.7f * t0));
-            c1.alpha = (RwUInt8)(baseCol.alpha * (1.0f - 0.7f * t1));
-        }
-
-        for (int i = 0; i <= kLon; ++i) {
-            float theta = (float)i / (float)kLon * kTwoPi;
-            float ct = cosf(theta), st = sinf(theta);
-            SetIm3DVert(strip[i * 2 + 0], zn.x + curR * cp0 * ct, zn.y + curR * cp0 * st, zn.z + curR * sp0, c0);
-            SetIm3DVert(strip[i * 2 + 1], zn.x + curR * cp1 * ct, zn.y + curR * cp1 * st, zn.z + curR * sp1, c1);
-        }
-        if (RwIm3DTransform(strip, (kLon + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
-            RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
-            RwIm3DEnd();
+        for (int s = 0; s < kSlices; ++s) {
+            const float t0 = ((float)s / (float)kSlices) * kTwoPi;
+            const float t1 = ((float)(s + 1) / (float)kSlices) * kTwoPi;
+            const float x0 = zn.x + curR * cosf(t0), y0 = zn.y + curR * sinf(t0);
+            const float x1 = zn.x + curR * cosf(t1), y1 = zn.y + curR * sinf(t1);
+            SetIm3DVert(s_verts[vCount++], x0, y0, z0, col0);
+            SetIm3DVert(s_verts[vCount++], x1, y1, z0, col0);
+            SetIm3DVert(s_verts[vCount++], x0, y0, z1, col1);
+            SetIm3DVert(s_verts[vCount++], x1, y1, z0, col0);
+            SetIm3DVert(s_verts[vCount++], x1, y1, z1, col1);
+            SetIm3DVert(s_verts[vCount++], x0, y0, z1, col1);
+            if (vCount + 6 > kMaxZoneBatchVerts) { FlushZoneTriBatch(s_verts, vCount); vCount = 0; }
         }
     }
+    if (vCount > 0) FlushZoneTriBatch(s_verts, vCount);
+}
+
+static void RenderZoneDome(const ZoneState &zn, float curR, float domeHeight,
+                           float pulsePhase, bool isPulse, bool fullSphere) {
+    static RwIm3DVertex s_verts[kMaxZoneBatchVerts];
+    const auto &unitTris = GetGeodesicUnitSphere();
+    const float minUnitZ = fullSphere ? -1.1f : -0.35f;
+
+    int vCount = 0;
+    for (const ZoneUnitTri &t : unitTris) {
+        if (t.a.z < minUnitZ && t.b.z < minUnitZ && t.c.z < minUnitZ) continue;
+        const ZoneVec3 pts[3] = { t.a, t.b, t.c };
+        for (int k = 0; k < 3; ++k) {
+            const ZoneVec3 &u = pts[k];
+            const float hFrac = fullSphere ? fabsf(u.z) : std::max(0.0f, u.z);
+            const RwRGBA vCol = ComputeZoneVertexColor(zn.rgba, hFrac, zn.flags, isPulse, pulsePhase);
+            SetIm3DVert(s_verts[vCount++],
+                        zn.x + u.x * curR,
+                        zn.y + u.y * curR,
+                        zn.z + u.z * domeHeight,
+                        vCol);
+        }
+        if (vCount >= kMaxZoneBatchVerts) { FlushZoneTriBatch(s_verts, vCount); vCount = 0; }
+    }
+    if (vCount > 0) FlushZoneTriBatch(s_verts, vCount);
 }
 
 } // namespace
@@ -530,6 +654,7 @@ void OnZoneDomePacket(const uint8_t *data, size_t len) {
             zn.targetRadius = targetR;
             zn.shrinkDuration = (shrinkDur > 0.0f) ? shrinkDur : 0.0f;
             zn.shrinkStartSec = now;
+            if (zn.shrinkDuration <= 0.001f) zn.radius = targetR;
             break;
         }
         case 3: { // SUB_SET_COLOR
@@ -713,46 +838,62 @@ void Render3D() {
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+
+    const CVector camPos = TheCamera.GetPosition();
 
     // 1. ZoneDomes (Packet 253)
     for (int i = 0; i < kMaxZones; ++i) {
         ZoneState &zn = g_zones[i];
         if (!zn.active) continue;
 
-        float curR = zn.radius;
+        float curR = zn.targetRadius;
         if (zn.shrinkDuration > 0.001f) {
-            float t = (float)((now - zn.shrinkStartSec) / zn.shrinkDuration);
-            if (t < 0.0f) t = 0.0f;
-            if (t > 1.0f) t = 1.0f;
+            float t = std::max(0.0f, std::min(1.0f, (float)((now - zn.shrinkStartSec) / zn.shrinkDuration)));
             curR = zn.startRadius + (zn.targetRadius - zn.startRadius) * t;
         }
-        if (curR < 0.25f) continue;
+        if (curR < 0.1f || (zn.rgba & 0xFF) == 0) continue;
 
-        RwRGBA col = UnpackRGBA(zn.rgba);
-        if (zn.style == 3 || zn.style == 4) {
-            float pulse = 0.72f + 0.28f * sinf((float)now * zn.pulseSpeed * 3.0f);
-            col.alpha = (RwUInt8)(col.alpha * pulse);
+        const float domeHeight = (zn.height > 0.01f) ? zn.height : curR;
+        const bool additive    = (zn.flags & 0x01) != 0;
+        const bool doubleSided = (zn.flags & 0x02) != 0;
+        const bool isCylinder  = (zn.style == 1 || zn.style == 4);
+        const bool isSphere    = (zn.style == 2);
+        const bool isPulse     = (zn.style == 3 || zn.style == 4) && zn.pulseSpeed > 0.001f;
+
+        float pulsePhase = -1.0f;
+        if (isPulse) pulsePhase = fmodf((float)now * zn.pulseSpeed * 0.42f, 1.45f) - 0.22f;
+
+        bool camInside = false;
+        if (doubleSided) {
+            const float dx = (camPos.x - zn.x) / curR;
+            const float dy = (camPos.y - zn.y) / curR;
+            if (isCylinder) {
+                camInside = (dx * dx + dy * dy) <= 1.0f;
+            } else {
+                const float dz = (camPos.z - zn.z) / domeHeight;
+                camInside = (dx * dx + dy * dy + dz * dz) <= 1.0f;
+            }
         }
 
-        RwRenderStateSet(rwRENDERSTATEDESTBLEND,
-                         (void *)((zn.flags & 0x01) ? rwBLENDONE : rwBLENDINVSRCALPHA));
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)(camInside ? rwCULLMODECULLFRONT : rwCULLMODECULLBACK));
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)(additive ? rwBLENDONE : rwBLENDINVSRCALPHA));
 
-        if (zn.style == 1 || zn.style == 4) {
-            RenderZoneCylinder(zn, curR, col);
+        if (isCylinder) {
+            RenderZoneCylinder(zn, curR, domeHeight, pulsePhase, isPulse);
         } else {
-            RenderZoneDome(zn, curR, col, zn.style == 2);
+            RenderZoneDome(zn, curR, domeHeight, pulsePhase, isPulse, isSphere);
         }
-        if (zn.flags & 0x08) {
-            RwRGBA ringCol = col;
-            ringCol.alpha = 220;
-            RenderZoneRing(zn.x, zn.y, zn.z, curR, 0.35f, ringCol);
+        if ((zn.flags & 0x08) && !isSphere) {
+            RenderZoneBaseRing(zn, curR);
         }
     }
 
     // 2. Bullet Tracers (additive)
+    RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
 
     // 3. Bullet Tracers (ID_BULLET_SYNC)
@@ -772,8 +913,7 @@ void Render3D() {
         }
     }
 
-    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    DefinedState();
 }
 
 KillFxHudBanner GetKillFxBanner() {
