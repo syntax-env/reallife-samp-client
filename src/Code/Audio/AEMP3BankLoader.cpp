@@ -248,7 +248,11 @@ bool HasLoadTask(ZIPFile *zip, int bank, int sound, int intoSlot)
     return found;
 }
 
+#ifdef SAMP_BUILD
+int SkipBankLoader = 0;
+#else
 int SkipBankLoader = 1;
+#endif
 
 unsigned int BankLoadingThread(void *data)
 {

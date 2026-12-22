@@ -124,6 +124,7 @@ void DoGameState()
         SampHook_OnGameInitOnce();
         if (SampHook_WantSkipFrontend())
         {
+            SkipBankLoader = 0;
             gGameState = GS_INIT_PLAYING_GAME;
         }
         else
