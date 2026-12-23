@@ -1129,6 +1129,12 @@ void CreateObject(uint16_t objectId, int modelId, float x, float y, float z,
 
     // Require valid ColModel before CWorld::Add to prevent GetBoundCentre null deref
     if (!EnsureModelLoaded(modelId, true)) {
+        CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+        POOL_LOGW("CreateObject FAILED: obj=%u model=%d mi=%p stream=%d loaded=%d hasCol=%d",
+                objectId, modelId, (void *)mi,
+                CStreaming::HasValidStreamEntry(modelId) ? 1 : 0,
+                CStreaming::HasModelLoaded(modelId) ? 1 : 0,
+                mi ? (mi->HasColModel() ? 1 : 0) : -1);
         return;
     }
 

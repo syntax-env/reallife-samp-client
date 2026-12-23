@@ -234,6 +234,7 @@ void AddAmazonFiles(bool loadTexdb)
         TextureDatabaseRuntime::Load("menu", false, DF_PVR);
 #ifdef SAMP_BUILD
         TextureDatabaseRuntime::Load("samp", false, DF_ETC);
+        TextureDatabaseRuntime::Load("reallife", false, DF_Default);
 #endif
     }
 }

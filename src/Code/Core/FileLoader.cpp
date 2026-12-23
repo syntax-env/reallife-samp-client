@@ -434,8 +434,19 @@ bool CFileLoader::LoadCollisionFile(uint8 *pBuffer, uint32 size, uint8 level)
             pModel = CModelInfo::GetModelInfo(index16);
 
         if (pModel == NULL || pModel->GetHashKey() != CKeyGen::GetUppercaseKey(colModelName))
+        {
+#ifdef SAMP_BUILD
+            int32 first = CColStore::GetFirstModel(level);
+            int32 last = CColStore::GetLastModel(level);
+            if (first > 0 && last >= first && last < NUM_MODEL_INFOS)
+                pModel = CModelInfo::GetModelInfo(colModelName, first, last);
+            else
+                pModel = CModelInfo::GetModelInfo(colModelName, NULL);
+#else
             pModel =
                 CModelInfo::GetModelInfo(colModelName, CColStore::GetFirstModel(level), CColStore::GetLastModel(level));
+#endif
+        }
 
         if (pModel && pModel->DoesItOwnTheColModel())
         {

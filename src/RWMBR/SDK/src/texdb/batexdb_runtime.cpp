@@ -288,8 +288,8 @@ unsigned int TextureDatabaseRuntime::LoadFullTexture(unsigned int entryIndex)
         {
             int mallocSize = (cont.dataSize + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
 
-            cont.data = malloc(mallocSize);
-            memset(cont.data, 0, mallocSize);
+            cont.data = malloc(mallocSize + 64);
+            memset(cont.data, 0, mallocSize + 64);
             OS_FileRead(streamFile, cont.data, cont.dataSize);
         }
         else
@@ -302,8 +302,8 @@ unsigned int TextureDatabaseRuntime::LoadFullTexture(unsigned int entryIndex)
             const unsigned int toMalloc = (cont.dataSize + segSize - 1) & -segSize;
             int mallocSize = (toMalloc + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
 
-            cont.data = malloc(mallocSize);
-            memset(cont.data, 0, mallocSize);
+            cont.data = malloc(mallocSize + 64);
+            memset(cont.data, 0, mallocSize + 64);
 
             RLEDecompress((unsigned char *)cont.data, cont.dataSize, (const unsigned char *)srcData,
                           cont.listing.GetRLESegSize(), rleToken);

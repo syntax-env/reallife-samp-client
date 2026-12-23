@@ -202,10 +202,20 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
         }
         else if (!strncmp("IPL", pLine, 3))
         {
-            if (!startedLoadingIPLs)
-                MatchAllModelStrings();
-
             strcpy(filename, pLine + 4);
+
+            if (!startedLoadingIPLs)
+            {
+#ifdef SAMP_BUILD
+                if (u_native rlIde = CFileMgr::OpenFile("SAMP\\reallife.ide", "rb"))
+                {
+                    CFileMgr::CloseFile(rlIde);
+                    LoadingScreenLoadingFile("SAMP\\reallife.ide");
+                    LoadObjectTypes("SAMP\\reallife.ide");
+                }
+#endif
+                MatchAllModelStrings();
+            }
 
             if (!startedLoadingIPLs)
             {
@@ -243,6 +253,10 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
         CColStore::BoundingBoxesPostProcess();
         CTrain::InitTrains();
         CColStore::RemoveAllCollision();
+#ifdef SAMP_BUILD
+        extern void LoadReallifeColSlots();
+        LoadReallifeColSlots();
+#endif
     }
 }
 
@@ -2536,6 +2550,14 @@ void CStreaming::Init2()
     ms_streamingBufferSize /= 2;
     ms_pStreamingBuffer[1] = ms_pStreamingBuffer[0] + ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE;
 
+#ifdef SAMP_BUILD
+#ifdef GTASA_WINDOWS
+    ms_memoryAvailable = 512 * 1024 * 1024;
+#else
+    ms_memoryAvailable = 256 * 1024 * 1024;
+#endif
+    desiredNumVehiclesLoaded = 22;
+#else
     if (IsLowSpecDevice())
     {
         ms_memoryAvailable = 15 * 1024 * 1024;
@@ -2546,6 +2568,7 @@ void CStreaming::Init2()
         ms_memoryAvailable = 50 * 1024 * 1024;
         desiredNumVehiclesLoaded = 22;
     }
+#endif
 
     ms_rwObjectInstances.Init(1500);
 
@@ -2581,6 +2604,26 @@ void CStreaming::LoadCdDirectory()
     ms_imageSize /= CDSTREAM_SECTOR_SIZE;
 }
 
+#ifdef SAMP_BUILD
+static int32 gReallifeColSlots[64];
+static int32 gNumReallifeColSlots = 0;
+
+void LoadReallifeColSlots()
+{
+    printf("[GTASASamp] LoadReallifeColSlots: count=%d\n", gNumReallifeColSlots);
+    if (gNumReallifeColSlots <= 0)
+        return;
+    for (int32 i = 0; i < gNumReallifeColSlots; i++)
+    {
+        CColStore::AddRef(gReallifeColSlots[i]);
+        CStreaming::RequestCollisionModels(gReallifeColSlots[i], STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD);
+    }
+    CStreaming::LoadAllRequestedModels(false);
+    CBaseModelInfo *testMi = CModelInfo::GetModelInfo(15704);
+    printf("[GTASASamp] LoadReallifeColSlots done: model 15704 hasCol=%d\n", testMi ? (testMi->HasColModel() ? 1 : 0) : -1);
+}
+#endif
+
 void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
 {
     u_native fid;
@@ -2590,6 +2633,9 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
     CBaseModelInfo *pModelInfo;
     int32 prevModel = -1;
     bool isValid;
+#ifdef SAMP_BUILD
+    bool isReallifeImg = (strstr(pDirName, "REALLIFE.IMG") != NULL || strstr(pDirName, "reallife.img") != NULL);
+#endif
 
     fid = CFileMgr::OpenFile(pDirName, "rb");
 
@@ -2638,7 +2684,14 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
 
         if (!strncasecmp(pDot + 1, "DFF", 3))
         {
+#ifdef SAMP_BUILD
+            if (isReallifeImg)
+                pModelInfo = CModelInfo::GetModelInfo(info.name, &index);
+            else
+                gModelInfoAccelerator.GetEntry(&pModelInfo, &index, info.name);
+#else
             gModelInfoAccelerator.GetEntry(&pModelInfo, &index, info.name);
+#endif
             if (pModelInfo == NULL)
             {
                 info.posn |= imgIndex << CDSTREAM_IMAGE_SHIFT;  // the image's index in the position's top byte
@@ -2659,6 +2712,10 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
             index = CColStore::FindColSlot(info.name);
             if (index == -1)
                 index = CColStore::AddColSlot(info.name);
+#ifdef SAMP_BUILD
+            if (isReallifeImg && index >= 0 && gNumReallifeColSlots < 64)
+                gReallifeColSlots[gNumReallifeColSlots++] = index;
+#endif
             index += RESOURCE_ID_COL;
         }
         else if (!strncasecmp(pDot + 1, "IPL", 3))
@@ -2692,7 +2749,11 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
             continue;
         }
 
+#ifdef SAMP_BUILD
+        if (isReallifeImg || !ms_aInfoForModel[index].GetCdPosnAndSize(posn, size))
+#else
         if (!ms_aInfoForModel[index].GetCdPosnAndSize(posn, size))
+#endif
         {
             ms_aInfoForModel[index].SetCdImage(imgIndex);
             if (info.realSize != 0)

@@ -283,13 +283,13 @@ void CStreaming::InitImageList()
     }
 
 #ifdef SAMP_BUILD
-    // Register RealLife override archive first if present on disk, then stock + SA-MP archives.
-    AddImageToList("TEXDB\\REALLIFE.IMG", true);
+    // Register stock + SA-MP archives first (preserving GTA3=0 .. ANIM=4), then RealLife override archive.
     gGta3ImageIndex = AddImageToList("TEXDB\\GTA3.IMG", true);
     AddImageToList("TEXDB\\GTA_INT.IMG", true);
     AddImageToList("TEXDB\\SAMP.IMG", true);
     AddImageToList("TEXDB\\SAMPCOL.IMG", true);
     AddImageToList("ANIM\\ANIM.IMG", true);
+    AddImageToList("TEXDB\\REALLIFE.IMG", true);
 #else
     gGta3ImageIndex = AddImageToList("TEXDB\\GTA3.IMG", true);
     AddImageToList("TEXDB\\GTA_INT.IMG", true);

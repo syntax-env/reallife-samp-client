@@ -18,6 +18,10 @@
   ```powershell
   $env:PATH = "C:\msys64\clang64\bin;" + $env:PATH; $env:GTASA_DATA = "$env:LOCALAPPDATA\RealLifeRoleplay"; .\build\windows-x64\gtasa.exe
   ```
+- **Deploy `gtasa.exe` to local game folder (required for Flutter UI shortcut):**
+  ```powershell
+  $env:PATH = "C:\msys64\clang64\bin;" + $env:PATH; Copy-Item -Force .\build\windows-x64\gtasa.exe "$env:LOCALAPPDATA\RealLifeRoleplay\gtasa.exe"; llvm-strip --strip-debug "$env:LOCALAPPDATA\RealLifeRoleplay\gtasa.exe"
+  ```
 - **Symbolize crash RVAs:**
   ```powershell
   $env:PATH = "C:\msys64\clang64\bin;" + $env:PATH; llvm-symbolizer -e build/windows-x64/gtasa.exe 0x140XXXXXX
@@ -76,3 +80,4 @@
 4. Always verify both Windows (`ninja -C build/windows-x64`) and Android (`ninja -C build/android-arm64`) builds before committing C++ changes.
 5. Note: root `.gitignore` ignores `lib` directories; when adding new Dart files under `port/launcher_flutter/lib/` or `port/launcher_pc/lib/`, stage them with `git add -f`.
 6. Commit and push verified fixes immediately to `origin main`.
+7. Whenever `gtasa.exe` changes or is committed, also copy and strip it into `C:\Users\Asus\AppData\Local\RealLifeRoleplay\gtasa.exe`.

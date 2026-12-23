@@ -310,6 +310,20 @@ RwTexture *TxdStoreLoadCB(const char *pTexname, const char *pMaskName)
 RwTexture *CTxdStore::TxdStoreFindCB(const char *pTexname)
 {
     RwTexture *tryTex;
+#ifdef SAMP_BUILD
+    if (TextureDatabaseRuntime *reallifeDB = TextureDatabaseRuntime::GetDatabase("reallife"))
+    {
+        if (!TextureDatabaseRuntime::IsRegistered(reallifeDB))
+        {
+            TextureDatabaseRuntime::Register(reallifeDB);
+            tryTex = TextureDatabaseRuntime::GetTexture(pTexname);
+            TextureDatabaseRuntime::Unregister(reallifeDB);
+
+            if (tryTex)
+                return tryTex;
+        }
+    }
+#endif
     TextureDatabaseRuntime *intDB = TextureDatabaseRuntime::GetDatabase("gta_int");
     TextureDatabaseRuntime *mainDB = TextureDatabaseRuntime::GetDatabase("gta3");
 
