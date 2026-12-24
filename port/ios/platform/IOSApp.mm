@@ -41,12 +41,39 @@ static void IosCrashSignalHandler(int sig)
     raise(sig);
 }
 
+static void IosUncaughtExceptionHandler(NSException *exception)
+{
+    if (g_logFd >= 0) {
+        NSString *msg = [NSString stringWithFormat:
+            @"\n[GTASA-iOS] UNCAUGHT NSException: %@ — %@\n%@\n",
+            exception.name ?: @"(null)",
+            exception.reason ?: @"(null)",
+            [exception.callStackSymbols componentsJoinedByString:@"\n"] ?: @""];
+        const char *utf8 = msg.UTF8String;
+        if (utf8) write(g_logFd, utf8, strlen(utf8));
+        fsync(g_logFd);
+    }
+}
+
 static void InitIosFileLogging()
 {
     NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docsDir = docs.firstObject;
     if (!docsDir) return;
     NSString *logPath = [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"];
+    NSString *prevPath = [docsDir stringByAppendingPathComponent:@"gtasa_ios_prev.log"];
+
+    // Preserve previous session's log before truncating so Crash Log tab can display it after a crash.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:logPath]) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:logPath error:nil];
+        unsigned long long sz = [attrs fileSize];
+        if (sz > 0) {
+            [fm removeItemAtPath:prevPath error:nil];
+            [fm moveItemAtPath:logPath toPath:prevPath error:nil];
+        }
+    }
+
     int fd = open(logPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
         g_logFd = fd;
@@ -56,6 +83,7 @@ static void InitIosFileLogging()
         setvbuf(stderr, NULL, _IONBF, 0);
         printf("[GTASA-iOS] Log initialized: %s\n", logPath.UTF8String);
     }
+    NSSetUncaughtExceptionHandler(&IosUncaughtExceptionHandler);
     signal(SIGSEGV, IosCrashSignalHandler);
     signal(SIGBUS, IosCrashSignalHandler);
     signal(SIGABRT, IosCrashSignalHandler);
@@ -481,11 +509,15 @@ static void *GameThreadMain(void *arg)
     }
 
     g_gameThreadStarted = YES;
+    [self.view layoutIfNeeded];
+    self.glView.frame = self.view.bounds;
     CGSize sz = self.glView.bounds.size;
     CGFloat scale = self.glView.renderScale;
     int pxW = (int)(sz.width * scale);
     int pxH = (int)(sz.height * scale);
     if (pxW < pxH) { int tmp = pxW; pxW = pxH; pxH = tmp; }
+    printf("[GTASA-iOS] RealLifeViewController viewDidAppear: data=%s bounds=%.0fx%.0f scale=%.1f px=%dx%d\n",
+           dataDir.UTF8String, sz.width, sz.height, scale, pxW, pxH);
 
     GameThreadArgs *args = new GameThreadArgs();
     args->dataDir = std::string(dataDir.UTF8String);
@@ -816,11 +848,18 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
     BOOL micGranted = ([AVAudioSession sharedInstance].recordPermission == AVAudioSessionRecordPermissionGranted);
 
     NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *logPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
-    NSString *logText = logPath ? ([NSString stringWithContentsOfFile:logPath encoding:NSUTF8StringEncoding error:nil] ?: @"") : @"";
-    if (logText.length > 8192) {
-        logText = [logText substringFromIndex:logText.length - 8192];
+    NSString *prevLogPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios_prev.log"] : nil;
+    NSString *curLogPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
+    NSString *logText = prevLogPath ? [NSString stringWithContentsOfFile:prevLogPath encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (logText.length == 0 && curLogPath) {
+        logText = [NSString stringWithContentsOfFile:curLogPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
     }
+    if (!logText) logText = @"";
+    if (logText.length > 16384) {
+        logText = [logText substringFromIndex:logText.length - 16384];
+    }
+    BOOL hadCrash = ([logText rangeOfString:@"FATAL SIGNAL"].location != NSNotFound ||
+                     [logText rangeOfString:@"UNCAUGHT NSException"].location != NSNotFound);
 
     return @{
         @"platform": @"ios",
@@ -842,19 +881,31 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
         @"graphicsQuality": quality,
         @"voiceEnabled": @(voice),
         @"micPermissionGranted": @(micGranted),
-        @"hasCrashLog": @(logText.length > 0),
+        @"hasCrashLog": @(hadCrash),
         @"crashLog": logText,
     };
 }
 
 - (void)launchGameViewController {
+    printf("[GTASA-iOS] launchGameViewController: switching from Flutter launcher to RealLifeViewController\n");
     g_rootVC = [[RealLifeViewController alloc] init];
-    [UIView transitionWithView:self.window
-                      duration:0.25
-                       options:UIViewAnimationOptionTransitionCrossDissolve
-                    animations:^{
-        self.window.rootViewController = g_rootVC;
-    } completion:nil];
+    // Swap rootViewController directly (avoid UIView transitionWithView snapshot racing Flutter Metal vs EAGL).
+    self.window.rootViewController = g_rootVC;
+    [self.window makeKeyAndVisible];
+#if defined(RL_HAS_FLUTTER_HEADERS)
+    // Detach and destroy FlutterEngine after VC swap so Metal/Dart RAM (~100+ MB) is freed before GTA:SA boots.
+    [self.launcherChannel setMethodCallHandler:nil];
+    self.launcherChannel = nil;
+    FlutterEngine *eng = self.flutterEngine;
+    self.flutterEngine = nil;
+    if (eng) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            eng.viewController = nil;
+            [eng destroyContext];
+            printf("[GTASA-iOS] FlutterEngine destroyed cleanly\n");
+        });
+    }
+#endif
 }
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -993,13 +1044,19 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 result(nil);
             } else if ([call.method isEqualToString:@"getCrashLog"]) {
                 NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-                NSString *logPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
-                NSString *txt = logPath ? ([NSString stringWithContentsOfFile:logPath encoding:NSUTF8StringEncoding error:nil] ?: @"") : @"";
-                result(txt);
+                NSString *prevPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios_prev.log"] : nil;
+                NSString *curPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
+                NSString *txt = prevPath ? [NSString stringWithContentsOfFile:prevPath encoding:NSUTF8StringEncoding error:nil] : nil;
+                if (txt.length == 0 && curPath) {
+                    txt = [NSString stringWithContentsOfFile:curPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                }
+                result(txt ?: @"");
             } else if ([call.method isEqualToString:@"clearCrashLog"]) {
                 NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-                NSString *logPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
-                if (logPath) [@"" writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                if (docsDir) {
+                    NSFileManager *fm = [NSFileManager defaultManager];
+                    [fm removeItemAtPath:[docsDir stringByAppendingPathComponent:@"gtasa_ios_prev.log"] error:nil];
+                }
                 result(nil);
             } else if ([call.method isEqualToString:@"startPlay"]) {
                 NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : ([ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
@@ -1009,10 +1066,16 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 if (host.length > 0) [ud setObject:host forKey:kRLPrefHost];
                 if (port > 0 && port <= 65535) [ud setInteger:port forKey:kRLPrefPort];
 
+                printf("[GTASA-iOS] startPlay requested: nick=%s host=%s port=%ld\n",
+                       nick.UTF8String, host.UTF8String, (long)port);
                 NSString *dataDir = RLFindGameDataDir();
                 if (dataDir) {
                     RLWriteSettingsIni(dataDir, host, port, nick);
-                    [strongSelf launchGameViewController];
+                    // Reply to Flutter BEFORE tearing down FlutterViewController / FlutterEngine.
+                    result(nil);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [strongSelf launchGameViewController];
+                    });
                 } else {
                     UIAlertController *alert = [UIAlertController
                         alertControllerWithTitle:@"Game Data Required"
@@ -1020,8 +1083,8 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                                   preferredStyle:UIAlertControllerStyleAlert];
                     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                     [strongSelf.window.rootViewController presentViewController:alert animated:YES completion:nil];
+                    result(nil);
                 }
-                result(nil);
             } else {
                 result(FlutterMethodNotImplemented);
             }

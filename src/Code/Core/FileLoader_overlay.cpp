@@ -2555,6 +2555,8 @@ void CStreaming::Init2()
 #ifdef SAMP_BUILD
 #ifdef GTASA_WINDOWS
     ms_memoryAvailable = 512 * 1024 * 1024;
+#elif defined(GTASA_IOS)
+    ms_memoryAvailable = 128 * 1024 * 1024;
 #else
     ms_memoryAvailable = 256 * 1024 * 1024;
 #endif
