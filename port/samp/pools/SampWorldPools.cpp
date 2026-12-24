@@ -835,6 +835,49 @@ uint16_t FindPlayerId(CPed *ped) {
     return 0xFFFF;
 }
 
+uint16_t FindNearestKnifeTarget(float px, float py, float pz, float fwdX, float fwdY,
+                                float maxRange, float minDot, CPed **outPed) {
+    if (outPed) *outPed = nullptr;
+    uint16_t bestId = 0xFFFF;
+    CPed *bestPed = nullptr;
+    float bestScore = 1e9f;
+    float maxRangeSq = maxRange * maxRange;
+
+    for (int i = 0; i < kMaxPlayers; ++i) {
+        RemotePlayerSlot &s = g_players[i];
+        if (!s.streamedIn || !s.ped || s.pedHandle < 0 || s.inVehicleId != 0xFFFF) continue;
+        CPed *p = CPools::GetPed(s.pedHandle);
+        if (p != s.ped || p->m_nHealth <= 0.0f) continue;
+
+        CVector tp = p->GetPosition();
+        float dx = tp.x - px;
+        float dy = tp.y - py;
+        float dz = tp.z - pz;
+        if (fabsf(dz) > 1.35f) continue;
+
+        float distSq = dx * dx + dy * dy;
+        if (distSq > maxRangeSq) continue;
+
+        float dist = sqrtf(distSq);
+        float dot = 1.0f;
+        if (dist > 0.15f) {
+            dot = (dx / dist) * fwdX + (dy / dist) * fwdY;
+            if (dot < minDot) continue;
+        }
+
+        // Prefer targets closer and more centered in front of the attacker
+        float score = dist - (dot * 0.45f);
+        if (score < bestScore) {
+            bestScore = score;
+            bestId = (uint16_t)i;
+            bestPed = p;
+        }
+    }
+
+    if (outPed) *outPed = bestPed;
+    return bestId;
+}
+
 // ---------------------------------------------------------------------------
 // Vehicle Pool
 // ---------------------------------------------------------------------------

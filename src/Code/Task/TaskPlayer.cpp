@@ -298,6 +298,14 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
             }
 
             int8 nButtonPress = pPad->MeleeAttackJustDown();
+#ifdef SAMP_BUILD
+            // Disable GTA:SA's single-player stealth-kill lock (causes SA-MP freeze/desync);
+            // FiveM-style 2-hit lunge-stab combat is handled cleanly in port/samp/.
+            if (nButtonPress == 1)
+            {
+                nAttackCombo = MCOMMAND_ATTACK_1;
+            }
+#else
             if (nButtonPress && pStealthReadyAnim && pStealthReadyAnim->GetBlendAmount() > 0.5f && pTargetPed &&
                 pPlayerPed->GetPedIntelligence()->TestForStealthKill(pTargetPed, true))
             {
@@ -307,6 +315,7 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
             {
                 nAttackCombo = MCOMMAND_ATTACK_1;
             }
+#endif
             else if (nButtonPress == 2)
             {
                 nAttackCombo = MCOMMAND_ATTACK_2;

@@ -46,6 +46,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Core/Timer.h"
 #include "Code/Core/World.h"
 #include "Code/Core/fileMgr.h"
+#include "Code/Effects/fx.h"
 #include "Code/FrontEnd/TouchInterface.h"
 #include "Code/Maths/Quaternion.h"
 #include "Code/Objects/Object.h"
@@ -1037,6 +1038,95 @@ static void CheckAndSendBulletSync() {
     g_rakClient->Send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 
     RealLifeProtocols::AddBulletTracer(origin.x, origin.y, origin.z, hitPos.x, hitPos.y, hitPos.z, 0xFFDD55FF);
+}
+
+// FiveM-style 2-hit knife combat (cross-platform: PC LMB + Mobile normal Attack button)
+static bool g_prevKnifeAttackHeld = false;
+static uint32_t g_lastKnifeStabMs = 0;
+static uint8_t g_knifeComboToggle = 0;
+
+static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
+    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) {
+        g_prevKnifeAttackHeld = false;
+        return;
+    }
+    CPlayerPed *ped = GetLocalPed();
+    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle) {
+        g_prevKnifeAttackHeld = false;
+        return;
+    }
+    CWeapon *wpn = ped->GetWeapon();
+    if (!wpn || wpn->m_eWeaponType != WEAPONTYPE_KNIFE) {
+        g_prevKnifeAttackHeld = false;
+        return;
+    }
+
+    CPad *pad = CPad::GetPad(0);
+    bool attackNow = pad && (pad->MeleeAttackJustDown() != 0 ||
+                             pad->GetMeleeAttack() != 0 ||
+                             pad->GetWeapon(ped, true) > 0);
+    bool justPressed = attackNow && !g_prevKnifeAttackHeld;
+    g_prevKnifeAttackHeld = attackNow;
+    if (!justPressed) return;
+
+    constexpr uint32_t kKnifeCooldownMs = 420;
+    if ((nowMs - g_lastKnifeStabMs) < kKnifeCooldownMs) return;
+
+    // Determine horizontal forward direction from active camera (fallback to ped heading)
+    const CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+    float fwdX = cam.Front.x;
+    float fwdY = cam.Front.y;
+    float fwdLen = sqrtf(fwdX * fwdX + fwdY * fwdY);
+    if (fwdLen > 0.05f) {
+        fwdX /= fwdLen;
+        fwdY /= fwdLen;
+    } else {
+        fwdX = -sinf(ped->m_fCurrentHeading);
+        fwdY = cosf(ped->m_fCurrentHeading);
+    }
+
+    CVector pos = ped->GetPosition();
+    CPed *targetPed = nullptr;
+    uint16_t targetId = SampWorldPools::FindNearestKnifeTarget(
+        pos.x, pos.y, pos.z, fwdX, fwdY, 2.65f, 0.20f, &targetPed);
+    if (targetId == 0xFFFF || !targetPed) return;
+
+    g_lastKnifeStabMs = nowMs;
+
+    CVector tpos = targetPed->GetPosition();
+    float dx = tpos.x - pos.x;
+    float dy = tpos.y - pos.y;
+    float dist = sqrtf(dx * dx + dy * dy);
+    float nx = (dist > 0.01f) ? (dx / dist) : fwdX;
+    float ny = (dist > 0.01f) ? (dy / dist) : fwdY;
+
+    // Face target smoothly and step/lunge forward into stab range
+    float targetHeading = atan2f(-nx, ny);
+    ped->SetHeading(targetHeading);
+    ped->m_fCurrentHeading = targetHeading;
+    ped->m_fDesiredHeading = targetHeading;
+    if (dist > 0.85f) {
+        ped->m_vecMoveSpeed.x = nx * 0.22f;
+        ped->m_vecMoveSpeed.y = ny * 0.22f;
+    }
+
+    // Crisp alternating lunge-stab animation with fast recovery (no stiff freeze)
+    const char *stabAnim = (g_knifeComboToggle++ & 1) ? "knife_1" : "knife_3";
+    SampWorldPools::ApplyPlayerAnimation(ped, "KNIFE", stabAnim, 8.0f, false, true, true, false, 340);
+
+    // Blood splatter + knife hit sound + victim stagger feedback
+    CVector bloodPos(tpos.x, tpos.y, tpos.z + 0.25f);
+    CVector bloodDir(nx * 0.35f, ny * 0.35f, 0.15f);
+    g_fx.AddBlood(bloodPos, bloodDir, 18, targetPed->m_lightingFromCollision);
+    AudioEngine.ReportWeaponEvent(AUDIO_EVENT_WEAPON_FIRE, WEAPONTYPE_KNIFE, ped);
+
+    SampWorldPools::ApplyPlayerAnimation(targetPed, "KNIFE", "knife_hit_1", 8.0f, false, true, true, false, 260);
+    targetPed->m_vecMoveSpeed.x += nx * 0.12f;
+    targetPed->m_vecMoveSpeed.y += ny * 0.12f;
+    targetPed->m_vecMoveSpeed.z += 0.04f;
+
+    // 2-hit kill synced damage (55.0 HP per stab -> 2 hits kills a 100 HP player)
+    SendGiveTakeDamage(false, targetId, 55.0f, WEAPONTYPE_KNIFE, 3);
 }
 
 static void HandleIncomingBulletSync(Packet *pkt) {
@@ -2977,6 +3067,7 @@ static void OnGameProcess() {
             SendAimSync();
         }
         CheckAndSendBulletSync();
+        CheckAndProcessFiveMKnife(nowMs);
         SendNearbyUnoccupiedSyncIfNeeded(nowMs);
         SendStatsUpdateIfNeeded(nowMs);
         SendWeaponsUpdateIfNeeded(nowMs);

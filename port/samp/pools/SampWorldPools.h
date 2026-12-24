@@ -130,6 +130,8 @@ void UpdatePlayerScorePing(uint16_t playerId, int32_t score, uint32_t ping);
 int GatherScoreboard(SampScoreboardEntry *out, int maxCount,
                      uint16_t localPlayerId, const char *localName, int32_t localScore, uint32_t localPing);
 uint16_t FindPlayerId(CPed *ped);
+uint16_t FindNearestKnifeTarget(float px, float py, float pz, float fwdX, float fwdY,
+                                float maxRange, float minDot, CPed **outPed);
 int GetStreamedPlayerCount();
 
 // Shared ped/vehicle seating helpers (used for both remote and local players)
