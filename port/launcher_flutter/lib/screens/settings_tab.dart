@@ -82,96 +82,85 @@ class _SettingsTabState extends State<SettingsTab> {
     final normQuality =
         st.graphicsQuality == 'Medium' ? 'Med' : st.graphicsQuality;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'CLIENT CONFIGURATION',
-            style: TextStyle(
-              color: RLTokens.accentGold,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.8,
-            ),
-          ),
-          const SizedBox(height: 2),
-          const Text(
-            'SETTINGS',
-            style: TextStyle(
-              color: RLTokens.textPrimary,
-              fontSize: 21,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.3,
-            ),
-          ),
-          const SizedBox(height: 12),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: RLTokens.maxContentWidth),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 22),
+          child: GlassSurface(
+            elevated: true,
+            padding: const EdgeInsets.all(20),
+            borderRadius: RLTokens.radiusMd,
+            color: RLTokens.surfaceElevated,
+            borderColor: RLTokens.borderSubtle,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact =
+                    constraints.maxWidth < RLTokens.compactBreakpoint;
+                final left = _buildControls(st, normQuality);
+                final right = _buildSystem(st, compact: compact);
 
-          // Unified Refractive Workspace (58/42 split on wide, stacked on narrow)
-          Expanded(
-            child: EditorialPanel(
-              padding: const EdgeInsets.all(18),
-              borderRadius: RLTokens.radiusMd,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact =
-                      constraints.maxWidth < RLTokens.compactBreakpoint;
-                  final leftSection = _buildLeftControls(st, normQuality);
-                  final rightSection = _buildRightSystem(st, compact: compact);
-
-                  if (compact) {
-                    return SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          leftSection,
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 16),
-                            child: Divider(
-                              height: 1,
-                              color: RLTokens.borderSubtle,
-                            ),
+                if (compact) {
+                  return SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        left,
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Divider(
+                            height: 1,
+                            color: RLTokens.borderSubtle,
                           ),
-                          rightSection,
-                        ],
-                      ),
-                    );
-                  }
-
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(
-                        flex: 58,
-                        child: SingleChildScrollView(child: leftSection),
-                      ),
-                      Container(
-                        width: 1,
-                        margin: const EdgeInsets.symmetric(horizontal: 18),
-                        color: RLTokens.borderSubtle,
-                      ),
-                      Expanded(flex: 42, child: rightSection),
-                    ],
+                        ),
+                        right,
+                      ],
+                    ),
                   );
-                },
-              ),
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      flex: 58,
+                      child: SingleChildScrollView(child: left),
+                    ),
+                    Container(
+                      width: 1,
+                      margin: const EdgeInsets.symmetric(horizontal: 22),
+                      color: RLTokens.borderSubtle,
+                    ),
+                    Expanded(flex: 42, child: right),
+                  ],
+                );
+              },
             ),
           ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildLeftControls(LauncherState st, String normQuality) {
+  Widget _buildControls(LauncherState st, String normQuality) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
+          'CONNECTION & PERFORMANCE',
+          style: TextStyle(
+            color: RLTokens.accent,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.6,
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Text(
           'SERVER ENDPOINT',
           style: TextStyle(
             color: RLTokens.textMuted,
-            fontSize: 10.5,
+            fontSize: 10,
             fontWeight: FontWeight.w800,
             letterSpacing: 1.2,
           ),
@@ -219,7 +208,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                      borderSide: const BorderSide(color: RLTokens.accentGold),
+                      borderSide: const BorderSide(color: RLTokens.accent),
                     ),
                   ),
                 ),
@@ -235,14 +224,14 @@ class _SettingsTabState extends State<SettingsTab> {
                 decoration: BoxDecoration(
                   color: _endpointSaved
                       ? RLTokens.statusOnline
-                      : RLTokens.ctaSurface,
+                      : RLTokens.accent,
                   borderRadius: BorderRadius.circular(RLTokens.radiusSm),
                 ),
                 alignment: Alignment.center,
                 child: Text(
                   _endpointSaved ? 'SAVED' : 'APPLY',
                   style: const TextStyle(
-                    color: RLTokens.textOnLight,
+                    color: RLTokens.textOnAccent,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 0.7,
@@ -263,35 +252,35 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
         ],
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         const Text(
           'FRAME RATE LIMIT',
           style: TextStyle(
             color: RLTokens.textMuted,
-            fontSize: 10.5,
+            fontSize: 10,
             fontWeight: FontWeight.w800,
             letterSpacing: 1.2,
           ),
         ),
         const SizedBox(height: 6),
-        EditorialSegmented<int>(
+        CleanSegmented<int>(
           options: _fpsOptions,
           selected: _fpsOptions.contains(st.fpsLimit) ? st.fpsLimit : 60,
           labelBuilder: (v) => '$v FPS',
           onChanged: (v) => LauncherBridge.instance.saveSettings(fpsLimit: v),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         const Text(
           'GRAPHICS PRESET',
           style: TextStyle(
             color: RLTokens.textMuted,
-            fontSize: 10.5,
+            fontSize: 10,
             fontWeight: FontWeight.w800,
             letterSpacing: 1.2,
           ),
         ),
         const SizedBox(height: 6),
-        EditorialSegmented<String>(
+        CleanSegmented<String>(
           options: _qualityOptions,
           selected:
               _qualityOptions.contains(normQuality) ? normQuality : 'High',
@@ -300,7 +289,7 @@ class _SettingsTabState extends State<SettingsTab> {
             graphicsQuality: v == 'Med' ? 'Medium' : v,
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         const Divider(height: 1, color: RLTokens.borderSubtle),
         const SizedBox(height: 10),
         Row(
@@ -327,7 +316,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     style: TextStyle(
                       color: st.micPermissionGranted
                           ? RLTokens.statusOnline
-                          : RLTokens.accentGold,
+                          : RLTokens.crownGold,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -337,7 +326,7 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
             Switch.adaptive(
               value: st.voiceEnabled,
-              activeThumbColor: RLTokens.accentGold,
+              activeThumbColor: RLTokens.accent,
               onChanged: (v) {
                 LauncherBridge.instance.saveSettings(voiceEnabled: v);
                 if (v && !st.micPermissionGranted) {
@@ -351,42 +340,42 @@ class _SettingsTabState extends State<SettingsTab> {
     );
   }
 
-  Widget _buildRightSystem(LauncherState st, {required bool compact}) {
+  Widget _buildSystem(LauncherState st, {required bool compact}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Text(
-          'SYSTEM & GAME DATA',
+          'INSTALLATION',
           style: TextStyle(
-            color: RLTokens.textMuted,
+            color: RLTokens.accent,
             fontSize: 10.5,
             fontWeight: FontWeight.w800,
-            letterSpacing: 1.2,
+            letterSpacing: 1.6,
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 14),
         _MetricRow(label: 'Client Build', value: 'v${st.appVersion}'),
-        const Divider(height: 16, color: RLTokens.borderSubtle),
+        const Divider(height: 18, color: RLTokens.borderSubtle),
         _MetricRow(label: 'Platform', value: st.platform.toUpperCase()),
-        const Divider(height: 16, color: RLTokens.borderSubtle),
+        const Divider(height: 18, color: RLTokens.borderSubtle),
         _MetricRow(
           label: 'Game Data',
           value: st.dataReady ? 'VERIFIED' : 'SYNC NEEDED',
           valueColor:
-              st.dataReady ? RLTokens.statusOnline : RLTokens.accentGold,
+              st.dataReady ? RLTokens.statusOnline : RLTokens.crownGold,
         ),
         if (st.gamedataVersion.trim().isNotEmpty) ...[
-          const Divider(height: 16, color: RLTokens.borderSubtle),
+          const Divider(height: 18, color: RLTokens.borderSubtle),
           _MetricRow(label: 'Data Version', value: st.gamedataVersion),
         ],
         if (st.dataDir.trim().isNotEmpty) ...[
-          const Divider(height: 16, color: RLTokens.borderSubtle),
+          const Divider(height: 18, color: RLTokens.borderSubtle),
           Tooltip(
             message: st.dataDir,
             child: _MetricRow(label: 'Install Path', value: st.dataDir),
           ),
         ],
-        if (compact) const SizedBox(height: 16) else const Spacer(),
+        if (compact) const SizedBox(height: 18) else const Spacer(),
         ScaleTap(
           onTap: st.isSyncing
               ? null
@@ -396,8 +385,8 @@ class _SettingsTabState extends State<SettingsTab> {
             height: RLTokens.minTouchTarget,
             decoration: BoxDecoration(
               color: st.isSyncing
-                  ? const Color(0x66F4F5F7)
-                  : RLTokens.ctaSurface,
+                  ? RLTokens.accent.withValues(alpha: 0.45)
+                  : RLTokens.accent,
               borderRadius: BorderRadius.circular(RLTokens.radiusSm),
             ),
             child: Row(
@@ -405,14 +394,14 @@ class _SettingsTabState extends State<SettingsTab> {
               children: const [
                 Icon(
                   Icons.verified_outlined,
-                  color: RLTokens.textOnLight,
+                  color: RLTokens.textOnAccent,
                   size: 17,
                 ),
                 SizedBox(width: 7),
                 Text(
                   'VERIFY / REPAIR FILES',
                   style: TextStyle(
-                    color: RLTokens.textOnLight,
+                    color: RLTokens.textOnAccent,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w900,
                     letterSpacing: 0.8,
@@ -480,9 +469,9 @@ class _SettingsTabState extends State<SettingsTab> {
                 child: Container(
                   height: RLTokens.minTouchTarget,
                   decoration: BoxDecoration(
-                    color: const Color(0x14FFFFFF),
+                    color: Colors.transparent,
                     borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                    border: Border.all(color: RLTokens.borderSubtle),
+                    border: Border.all(color: RLTokens.borderMedium),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,

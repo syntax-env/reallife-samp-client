@@ -3,9 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../theme/rl_tokens.dart';
 
-/// Refractive smoked-glass container with 1px physical edge specular highlight.
-/// Zero neon outer glow; tinted depth shadow only when elevated.
-class EditorialPanel extends StatelessWidget {
+/// Frosted midnight-slate surface with subtle top specular hairline.
+/// Zero neon outer glow; soft dark elevation shadow only when requested.
+class GlassSurface extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double borderRadius;
@@ -13,11 +13,11 @@ class EditorialPanel extends StatelessWidget {
   final Color? borderColor;
   final bool elevated;
 
-  const EditorialPanel({
+  const GlassSurface({
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(16),
-    this.borderRadius = RLTokens.radiusLg,
+    this.borderRadius = RLTokens.radiusMd,
     this.color,
     this.borderColor,
     this.elevated = false,
@@ -32,7 +32,7 @@ class EditorialPanel extends StatelessWidget {
         boxShadow: elevated
             ? const [
                 BoxShadow(
-                  color: Color(0x5A05060A),
+                  color: Color(0x5204060A),
                   blurRadius: 28,
                   offset: Offset(0, 12),
                 ),
@@ -42,7 +42,7 @@ class EditorialPanel extends StatelessWidget {
       child: ClipRRect(
         borderRadius: radius,
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: Container(
             padding: padding,
             decoration: BoxDecoration(
@@ -56,10 +56,10 @@ class EditorialPanel extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0x16FFFFFF),
+                  Color(0x12FFFFFF),
                   Color(0x00FFFFFF),
                 ],
-                stops: [0.0, 0.30],
+                stops: [0.0, 0.25],
               ),
             ),
             child: child,
@@ -70,8 +70,8 @@ class EditorialPanel extends StatelessWidget {
   }
 }
 
-/// Tactile press-scale wrapper with pointer cursor, hover highlight,
-/// keyboard focus ring, and subtle physical push.
+/// Tactile interactive wrapper with pointer cursor, hover wash, keyboard focus ring,
+/// and subtle press scale.
 class ScaleTap extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -138,23 +138,23 @@ class _ScaleTapState extends State<ScaleTap> {
           if (_pressed) setState(() => _pressed = false);
         },
         child: AnimatedScale(
-          scale: (_pressed && !reducedMotion) ? 0.978 : 1.0,
-          duration: const Duration(milliseconds: 100),
+          scale: (_pressed && !reducedMotion) ? 0.98 : 1.0,
+          duration: const Duration(milliseconds: 95),
           curve: Curves.easeOut,
           child: AnimatedContainer(
             duration: RLTokens.fast,
             foregroundDecoration: BoxDecoration(
               borderRadius: BorderRadius.circular(widget.focusBorderRadius),
               color: (!disabled && _hovered && !_pressed)
-                  ? const Color(0x0FFFFFFF)
+                  ? const Color(0x10FFFFFF)
                   : Colors.transparent,
               border: _focused
                   ? Border.all(color: RLTokens.borderFocus, width: 1.5)
                   : null,
             ),
             child: AnimatedOpacity(
-              opacity: disabled ? 0.52 : (_pressed ? 0.90 : 1.0),
-              duration: const Duration(milliseconds: 100),
+              opacity: disabled ? 0.50 : (_pressed ? 0.90 : 1.0),
+              duration: const Duration(milliseconds: 95),
               child: widget.child,
             ),
           ),
@@ -175,8 +175,7 @@ class _ScaleTapState extends State<ScaleTap> {
   }
 }
 
-/// Isolated perpetual breathing indicator dot.
-/// Lives in its own StatefulWidget so ticks never rebuild parent layouts.
+/// Isolated perpetual breathing indicator dot (zero parent rebuilds).
 class LiveStatusDot extends StatefulWidget {
   final Color color;
   final double size;
@@ -221,8 +220,8 @@ class _LiveStatusDotState extends State<LiveStatusDot>
     }
 
     return SizedBox(
-      width: widget.size * 2.1,
-      height: widget.size * 2.1,
+      width: widget.size * 2.0,
+      height: widget.size * 2.0,
       child: Stack(
         alignment: Alignment.center,
         children: [
@@ -231,9 +230,9 @@ class _LiveStatusDotState extends State<LiveStatusDot>
             builder: (context, _) {
               final t = Curves.easeInOut.transform(_ctrl.value);
               return Transform.scale(
-                scale: 1.0 + (t * 0.95),
+                scale: 1.0 + (t * 0.9),
                 child: Opacity(
-                  opacity: (1.0 - t) * 0.38,
+                  opacity: (1.0 - t) * 0.36,
                   child: Container(
                     width: widget.size,
                     height: widget.size,
@@ -260,7 +259,7 @@ class _LiveStatusDotState extends State<LiveStatusDot>
   }
 }
 
-/// Isolated animated skeleton shimmer block for loading states (no generic spinners).
+/// Isolated animated skeleton shimmer block for loading states.
 class SkeletonShimmer extends StatefulWidget {
   final double height;
   final double? width;
@@ -326,7 +325,7 @@ class _SkeletonShimmerState extends State<SkeletonShimmer>
   }
 }
 
-/// Isolated slow Ken Burns backdrop so its animation never rebuilds the shell.
+/// Isolated slow Ken Burns backdrop (zero parent rebuilds).
 class AmbientBackdrop extends StatefulWidget {
   final String assetPath;
 
@@ -345,7 +344,7 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     super.initState();
     _bgMotion = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 28),
+      duration: const Duration(seconds: 30),
     )..repeat(reverse: true);
   }
 
@@ -370,7 +369,7 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     return AnimatedBuilder(
       animation: _bgMotion,
       builder: (context, child) {
-        final scale = 1.0 + (_bgMotion.value * 0.04);
+        final scale = 1.0 + (_bgMotion.value * 0.038);
         return Transform.scale(scale: scale, child: child);
       },
       child: img,
@@ -378,141 +377,245 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
   }
 }
 
-class RailNavItem {
+class TopNavItem {
   final String label;
   final IconData icon;
   final bool hasAlertDot;
 
-  const RailNavItem({
+  const TopNavItem({
     required this.label,
     required this.icon,
     this.hasAlertDot = false,
   });
 }
 
-/// Calibrated Vertical Navigation Rail with >= 48x48 touch targets, hover/focus
-/// states, amber active indicator, and compact-height safety.
-class ConsoleSidebarRail extends StatelessWidget {
+/// Sleek floating top command bar replacing the chunky sidebar rail.
+class TopCommandBar extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
-  final List<RailNavItem> items;
+  final List<TopNavItem> items;
+  final bool serverOnline;
+  final String statusLabel;
+  final String versionLabel;
+  final VoidCallback onRefreshStatus;
+  final VoidCallback onCheckUpdate;
   final VoidCallback onDiscordTap;
 
-  const ConsoleSidebarRail({
+  const TopCommandBar({
     super.key,
     required this.selectedIndex,
     required this.onSelected,
     required this.items,
+    required this.serverOnline,
+    required this.statusLabel,
+    required this.versionLabel,
+    required this.onRefreshStatus,
+    required this.onCheckUpdate,
     required this.onDiscordTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-        child: Container(
-          width: 78,
-          decoration: const BoxDecoration(
-            color: RLTokens.railBg,
-            border: Border(
-              right: BorderSide(color: RLTokens.borderSubtle, width: 1),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < RLTokens.compactBreakpoint;
+        final hPad = compact ? 14.0 : 24.0;
+
+        return Padding(
+          padding: EdgeInsets.fromLTRB(hPad, compact ? 10 : 16, hPad, 0),
+          child: GlassSurface(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 14,
+              vertical: 6,
             ),
-          ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final compactHeight = constraints.maxHeight < 380;
-              return Column(
-                children: [
-                  SizedBox(height: compactHeight ? 8 : 14),
-                  // Real Life Roleplay Brand Emblem
-                  Container(
-                    width: 44,
-                    height: 44,
-                    padding: const EdgeInsets.all(5),
-                    decoration: BoxDecoration(
-                      color: RLTokens.bgElevated,
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(
-                        color: RLTokens.borderMedium,
-                        width: 1.0,
+            borderRadius: RLTokens.radiusMd,
+            color: RLTokens.navBg,
+            borderColor: RLTokens.borderSubtle,
+            child: Row(
+              children: [
+                // Brand Emblem + Wordmark
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 30,
+                      height: 30,
+                      child: Image.asset(
+                        'assets/images/rl_logo.png',
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => Container(
+                          decoration: BoxDecoration(
+                            color: RLTokens.accentSoft,
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            'RL',
+                            style: TextStyle(
+                              color: RLTokens.accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    alignment: Alignment.center,
-                    child: Image.asset(
-                      'assets/images/rl_logo.png',
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Text(
-                        'RL',
+                    if (!compact) ...[
+                      const SizedBox(width: 9),
+                      const Text(
+                        'REAL LIFE',
                         style: TextStyle(
-                          color: RLTokens.accentGold,
-                          fontSize: 15,
+                          color: RLTokens.textPrimary,
+                          fontSize: 13,
                           fontWeight: FontWeight.w900,
-                          letterSpacing: -0.4,
+                          letterSpacing: 1.2,
                         ),
+                      ),
+                    ],
+                  ],
+                ),
+
+                Container(
+                  width: 1,
+                  height: 20,
+                  margin: EdgeInsets.symmetric(horizontal: compact ? 10 : 16),
+                  color: RLTokens.borderSubtle,
+                ),
+
+                // Horizontal Clean Pill Tabs
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: List.generate(items.length, (i) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: _TopTabPill(
+                        item: items[i],
+                        active: i == selectedIndex,
+                        compact: compact,
+                        onTap: () => onSelected(i),
+                      ),
+                    );
+                  }),
+                ),
+
+                const Spacer(),
+
+                // Live Server Status Pill
+                Flexible(
+                  child: ScaleTap(
+                    onTap: onRefreshStatus,
+                    semanticLabel: 'Refresh server status',
+                    focusBorderRadius: RLTokens.radiusPill,
+                    child: Container(
+                      height: 34,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      decoration: BoxDecoration(
+                        color: RLTokens.surfaceInset,
+                        borderRadius: BorderRadius.circular(RLTokens.radiusPill),
+                        border: Border.all(color: RLTokens.borderSubtle),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          LiveStatusDot(
+                            color: serverOnline
+                                ? RLTokens.statusOnline
+                                : RLTokens.crownGold,
+                            size: 6,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              statusLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: RLTokens.textPrimary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.5,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  Expanded(
-                    child: Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: List.generate(items.length, (i) {
-                            return _RailButton(
-                              item: items[i],
-                              active: i == selectedIndex,
-                              compact: compactHeight,
-                              onTap: () => onSelected(i),
-                            );
-                          }),
-                        ),
-                      ),
-                    ),
-                  ),
-                  // Bottom Discord Shortcut (44x44 minimum touch target)
+                ),
+
+                if (!compact) ...[
+                  const SizedBox(width: 8),
                   Tooltip(
-                    message: 'Discord Community',
+                    message: 'Check for updates',
                     child: ScaleTap(
-                      onTap: onDiscordTap,
-                      semanticLabel: 'Open Discord Community',
-                      focusBorderRadius: 11,
+                      onTap: onCheckUpdate,
+                      semanticLabel: 'Check for launcher updates',
+                      focusBorderRadius: RLTokens.radiusSm,
                       child: Container(
-                        width: RLTokens.minTouchTarget,
-                        height: RLTokens.minTouchTarget,
+                        height: 34,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
                         decoration: BoxDecoration(
-                          color: const Color(0x14FFFFFF),
-                          borderRadius: BorderRadius.circular(11),
+                          color: Colors.transparent,
+                          borderRadius: BorderRadius.circular(RLTokens.radiusSm),
                           border: Border.all(color: RLTokens.borderSubtle),
                         ),
                         alignment: Alignment.center,
-                        child: const Icon(
-                          Icons.forum_rounded,
-                          color: RLTokens.textSecondary,
-                          size: 19,
+                        child: Text(
+                          versionLabel,
+                          style: const TextStyle(
+                            color: RLTokens.textMuted,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.7,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  SizedBox(height: compactHeight ? 8 : 14),
                 ],
-              );
-            },
+
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: 'Discord Community',
+                  child: ScaleTap(
+                    onTap: onDiscordTap,
+                    semanticLabel: 'Open Discord Community',
+                    focusBorderRadius: RLTokens.radiusSm,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                        border: Border.all(color: RLTokens.borderSubtle),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.forum_outlined,
+                        color: RLTokens.textSecondary,
+                        size: 16,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-class _RailButton extends StatefulWidget {
-  final RailNavItem item;
+class _TopTabPill extends StatefulWidget {
+  final TopNavItem item;
   final bool active;
   final bool compact;
   final VoidCallback onTap;
 
-  const _RailButton({
+  const _TopTabPill({
     required this.item,
     required this.active,
     required this.compact,
@@ -520,10 +623,10 @@ class _RailButton extends StatefulWidget {
   });
 
   @override
-  State<_RailButton> createState() => _RailButtonState();
+  State<_TopTabPill> createState() => _TopTabPillState();
 }
 
-class _RailButtonState extends State<_RailButton> {
+class _TopTabPillState extends State<_TopTabPill> {
   bool _hovered = false;
   bool _focused = false;
 
@@ -537,127 +640,94 @@ class _RailButtonState extends State<_RailButton> {
   @override
   Widget build(BuildContext context) {
     final active = widget.active;
-    final tileHeight = widget.compact ? 46.0 : 52.0;
 
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
-      child: Semantics(
-        button: true,
-        selected: active,
-        label: widget.item.label,
-        child: FocusableActionDetector(
-          mouseCursor: SystemMouseCursors.click,
-          onShowHoverHighlight: (h) {
-            if (_hovered != h) setState(() => _hovered = h);
-          },
-          onShowFocusHighlight: (f) {
-            if (_focused != f) setState(() => _focused = f);
-          },
-          actions: <Type, Action<Intent>>{
-            ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) {
-                _activate();
-                return null;
-              },
+    return Semantics(
+      button: true,
+      selected: active,
+      label: widget.item.label,
+      child: FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        onShowHoverHighlight: (h) {
+          if (_hovered != h) setState(() => _hovered = h);
+        },
+        onShowFocusHighlight: (f) {
+          if (_focused != f) setState(() => _focused = f);
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              _activate();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          onTap: _activate,
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: RLTokens.fast,
+            curve: RLTokens.easeOut,
+            height: 38,
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.compact ? 11 : 14,
             ),
-          },
-          child: GestureDetector(
-            onTap: _activate,
-            behavior: HitTestBehavior.opaque,
-            child: SizedBox(
-              width: 78,
-              height: tileHeight,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Positioned(
-                    left: 0,
-                    child: AnimatedContainer(
-                      duration: RLTokens.smooth,
-                      curve: RLTokens.easeOut,
-                      width: active ? 3 : 0,
-                      height: active ? 26 : 0,
-                      decoration: const BoxDecoration(
-                        color: RLTokens.accentGold,
-                        borderRadius: BorderRadius.horizontal(
-                          right: Radius.circular(3),
-                        ),
-                      ),
-                    ),
-                  ),
-                  AnimatedContainer(
-                    duration: RLTokens.fast,
-                    width: 56,
-                    height: tileHeight - 4,
-                    decoration: BoxDecoration(
+            decoration: BoxDecoration(
+              color: active
+                  ? RLTokens.accentSoft
+                  : (_hovered ? RLTokens.surfaceHover : Colors.transparent),
+              borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+              border: Border.all(
+                color: _focused
+                    ? RLTokens.borderFocus
+                    : (active ? RLTokens.borderActive : Colors.transparent),
+                width: 1.0,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      widget.item.icon,
+                      size: 16,
                       color: active
-                          ? const Color(0x1EFFFFFF)
+                          ? RLTokens.accent
                           : (_hovered
-                              ? RLTokens.surfaceHover
-                              : Colors.transparent),
-                      borderRadius: BorderRadius.circular(11),
-                      border: _focused
-                          ? Border.all(color: RLTokens.borderFocus, width: 1.4)
-                          : (active
-                              ? Border.all(
-                                  color: RLTokens.borderMedium,
-                                  width: 1,
-                                )
-                              : null),
+                              ? RLTokens.textPrimary
+                              : RLTokens.textMuted),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Icon(
-                              widget.item.icon,
-                              size: 20,
-                              color: active
-                                  ? RLTokens.accentGold
-                                  : (_hovered
-                                      ? RLTokens.textPrimary
-                                      : RLTokens.textMuted),
-                            ),
-                            if (widget.item.hasAlertDot)
-                              Positioned(
-                                top: -2,
-                                right: -4,
-                                child: Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: const BoxDecoration(
-                                    color: RLTokens.statusDanger,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          widget.item.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: active
-                                ? FontWeight.w800
-                                : FontWeight.w600,
-                            letterSpacing: 0.6,
-                            color: active
-                                ? RLTokens.textPrimary
-                                : (_hovered
-                                    ? RLTokens.textSecondary
-                                    : RLTokens.textMuted),
+                    if (widget.item.hasAlertDot)
+                      Positioned(
+                        top: -2,
+                        right: -3,
+                        child: Container(
+                          width: 6,
+                          height: 6,
+                          decoration: const BoxDecoration(
+                            color: RLTokens.statusDanger,
+                            shape: BoxShape.circle,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                  ],
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  widget.item.label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                    letterSpacing: 0.7,
+                    color: active
+                        ? RLTokens.textPrimary
+                        : (_hovered
+                            ? RLTokens.textPrimary
+                            : RLTokens.textSecondary),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -666,14 +736,14 @@ class _RailButtonState extends State<_RailButton> {
   }
 }
 
-/// Editorial segmented selector with 44px touch height, pointer cursor, and hover feedback.
-class EditorialSegmented<T> extends StatelessWidget {
+/// Clean segmented selector with sapphire active pill and hover feedback.
+class CleanSegmented<T> extends StatelessWidget {
   final List<T> options;
   final T selected;
   final String Function(T) labelBuilder;
   final ValueChanged<T> onChanged;
 
-  const EditorialSegmented({
+  const CleanSegmented({
     super.key,
     required this.options,
     required this.selected,
@@ -685,7 +755,7 @@ class EditorialSegmented<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       height: RLTokens.minTouchTarget,
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: RLTokens.surfaceInset,
         borderRadius: BorderRadius.circular(RLTokens.radiusSm),
@@ -744,7 +814,7 @@ class _SegmentOptionState extends State<_SegmentOption> {
           curve: RLTokens.easeOut,
           decoration: BoxDecoration(
             color: widget.active
-                ? RLTokens.ctaSurface
+                ? RLTokens.accent
                 : (_hovered ? RLTokens.surfaceHover : Colors.transparent),
             borderRadius: BorderRadius.circular(6),
           ),
@@ -758,7 +828,7 @@ class _SegmentOptionState extends State<_SegmentOption> {
               fontWeight: widget.active ? FontWeight.w800 : FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
               color: widget.active
-                  ? RLTokens.textOnLight
+                  ? RLTokens.textOnAccent
                   : (_hovered ? RLTokens.textPrimary : RLTokens.textSecondary),
             ),
           ),
@@ -768,7 +838,7 @@ class _SegmentOptionState extends State<_SegmentOption> {
   }
 }
 
-/// Full-bleed refractive loading screen used on launcher boot and game launch.
+/// Full-bleed minimal loading screen used on launcher boot and game launch.
 class LauncherLoadingOverlay extends StatefulWidget {
   final String eyebrow;
   final String title;
@@ -813,22 +883,22 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
 
     final logo = SizedBox(
-      width: 88,
-      height: 88,
+      width: 92,
+      height: 92,
       child: Image.asset(
         'assets/images/rl_logo.png',
         fit: BoxFit.contain,
         errorBuilder: (_, _, _) => Container(
           decoration: BoxDecoration(
             color: RLTokens.bgElevated,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(20),
             border: Border.all(color: RLTokens.borderActive),
           ),
           alignment: Alignment.center,
           child: const Text(
             'RL',
             style: TextStyle(
-              color: RLTokens.accentGold,
+              color: RLTokens.accent,
               fontSize: 28,
               fontWeight: FontWeight.w900,
             ),
@@ -838,13 +908,13 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
     );
 
     return ColoredBox(
-      color: const Color(0xEB0A0B0F),
+      color: const Color(0xF00B0E14),
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
         child: SafeArea(
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
+              constraints: const BoxConstraints(maxWidth: 380),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 28),
                 child: Column(
@@ -856,18 +926,18 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
                       AnimatedBuilder(
                         animation: _pulse,
                         builder: (context, child) {
-                          final scale = 0.98 +
-                              (Curves.easeInOut.transform(_pulse.value) * 0.04);
+                          final scale = 0.985 +
+                              (Curves.easeInOut.transform(_pulse.value) * 0.03);
                           return Transform.scale(scale: scale, child: child);
                         },
                         child: logo,
                       ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 20),
                     Text(
                       widget.eyebrow,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        color: RLTokens.accentGold,
+                        color: RLTokens.accent,
                         fontSize: 10.5,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 2.2,
@@ -897,15 +967,15 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
                         height: 1.4,
                       ),
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 24),
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
+                      borderRadius: BorderRadius.circular(2),
                       child: LinearProgressIndicator(
                         value: widget.progress?.clamp(0.0, 1.0),
-                        minHeight: 3,
-                        backgroundColor: const Color(0x24FFFFFF),
+                        minHeight: 2.5,
+                        backgroundColor: const Color(0x1FFFFFFF),
                         valueColor: const AlwaysStoppedAnimation<Color>(
-                          RLTokens.accentGold,
+                          RLTokens.accent,
                         ),
                       ),
                     ),
@@ -916,10 +986,12 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
                         semanticLabel: 'Hide loading screen',
                         child: Container(
                           height: 36,
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
                           decoration: BoxDecoration(
                             color: const Color(0x14FFFFFF),
-                            borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                            borderRadius: BorderRadius.circular(
+                              RLTokens.radiusSm,
+                            ),
                             border: Border.all(color: RLTokens.borderSubtle),
                           ),
                           alignment: Alignment.center,
@@ -928,7 +1000,7 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
                             style: TextStyle(
                               color: RLTokens.textSecondary,
                               fontSize: 11,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w700,
                               letterSpacing: 1.0,
                             ),
                           ),

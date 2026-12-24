@@ -1,44 +1,47 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Calibrated Obsidian & Burnished Amber design tokens for Real Life Roleplay.
-/// Single primary accent (<75% saturation), off-black neutral ramp, no neon glows.
+/// Midnight Slate & Sapphire Crown design tokens for Real Life Roleplay.
+/// Tailored to the faceted sapphire R & gold crown emblem:
+/// - Off-black midnight slate neutral ramp (never pure #000000)
+/// - Single primary signature accent: Cobalt Sapphire (#2589F5)
+/// - Zero neon glows, zero purple/lila gradients, WCAG AA+ ink contrast
 abstract final class RLTokens {
-  // Off-black obsidian neutral ramp (never pure #000000)
-  static const Color bgBase = Color(0xFF0A0B0F);
-  static const Color bgElevated = Color(0xFF11131A);
-  static const Color railBg = Color(0xDE0B0D13);
-  static const Color surfaceCard = Color(0xC210131C);
-  static const Color surfaceElevated = Color(0xE6161A26);
-  static const Color surfaceHover = Color(0x18FFFFFF);
-  static const Color surfaceInset = Color(0x94080A0F);
+  // Midnight slate neutral ramp
+  static const Color bgBase = Color(0xFF0B0E14);
+  static const Color bgElevated = Color(0xFF121722);
+  static const Color navBg = Color(0xCC0D111A);
+  static const Color surfaceCard = Color(0xCC121723);
+  static const Color surfaceElevated = Color(0xE8171D2B);
+  static const Color surfaceHover = Color(0x16FFFFFF);
+  static const Color surfaceInset = Color(0xAD0A0D14);
 
-  // Refractive glass borders & hairlines
-  static const Color borderSubtle = Color(0x1CFFFFFF);
-  static const Color borderMedium = Color(0x30FFFFFF);
-  static const Color borderSpecular = Color(0x42FFFFFF);
-  static const Color borderActive = Color(0x94E0A43E);
-  static const Color borderFocus = Color(0xCCE0A43E);
+  // Crisp hairline borders & specular edges
+  static const Color borderSubtle = Color(0x18FFFFFF);
+  static const Color borderMedium = Color(0x2BFFFFFF);
+  static const Color borderActive = Color(0x992589F5);
+  static const Color borderFocus = Color(0xCC3B9BFF);
 
-  // Single calibrated signature accent (Burnished Amber Gold, <75% saturation)
-  static const Color accentGold = Color(0xFFE0A43E);
-  static const Color accentGoldSoft = Color(0x26E0A43E);
-  static const Color accentGoldMuted = Color(0x99E0A43E);
+  // Primary signature accent: Cobalt Sapphire (matches the R emblem)
+  static const Color accent = Color(0xFF2589F5);
+  static const Color accentHover = Color(0xFF3B9BFF);
+  static const Color accentSoft = Color(0x262589F5);
 
-  // Semantic-only status tones (desaturated, WCAG AA+ contrast on obsidian)
-  static const Color statusOnline = Color(0xFF34B37A);
-  static const Color statusOnlineSoft = Color(0x2434B37A);
-  static const Color statusDanger = Color(0xFFE05A5A);
-  static const Color statusDangerSoft = Color(0x28E05A5A);
-  static const Color statusInfo = Color(0xFF5BA4CF);
-  static const Color statusInfoSoft = Color(0x245BA4CF);
+  // Subtle crown gold (used strictly for update/warning micro-accents)
+  static const Color crownGold = Color(0xFFE5A93B);
+  static const Color crownGoldSoft = Color(0x24E5A93B);
 
-  // Typography ink hierarchy
-  static const Color textPrimary = Color(0xFFF5F6F8);
-  static const Color textSecondary = Color(0xCCE4E7EE);
-  static const Color textMuted = Color(0x999AA3B5);
-  static const Color textOnLight = Color(0xFF0A0B0F);
-  static const Color ctaSurface = Color(0xFFF4F5F7);
-  static const Color ctaHover = Color(0xFFFFFFFF);
+  // Semantic-only status tones
+  static const Color statusOnline = Color(0xFF2ECC85);
+  static const Color statusOnlineSoft = Color(0x222ECC85);
+  static const Color statusDanger = Color(0xFFE55353);
+  static const Color statusDangerSoft = Color(0x26E55353);
+
+  // High-contrast ink hierarchy
+  static const Color textPrimary = Color(0xFFF8FAFC);
+  static const Color textSecondary = Color(0xC9CBD5E1);
+  static const Color textMuted = Color(0x998492A6);
+  static const Color textOnAccent = Color(0xFFFFFFFF);
+  static const Color textOnLight = Color(0xFF0B0E14);
 
   // Geometry & responsive breakpoints
   static const double radiusSm = 8;
@@ -47,7 +50,7 @@ abstract final class RLTokens {
   static const double radiusPill = 999;
   static const double minTouchTarget = 44;
   static const double compactBreakpoint = 680;
-  static const double wideBreakpoint = 920;
+  static const double maxContentWidth = 960;
 
   // Motion
   static const Duration fast = Duration(milliseconds: 140);

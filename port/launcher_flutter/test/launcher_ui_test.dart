@@ -4,7 +4,7 @@ import 'package:launcher_flutter/bridge/launcher_bridge.dart';
 import 'package:launcher_flutter/main.dart';
 
 void main() {
-  testWidgets('boot loading screen, no Store tab, and play loading overlay',
+  testWidgets('boot loading screen, top-bar nav, and play loading overlay',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1.0;
@@ -29,20 +29,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1200));
     await tester.pump(const Duration(milliseconds: 400));
 
-    // 2. Main shell visible, Store tab removed
+    // 2. Main shell visible with top-bar nav and no Store tab
     expect(find.text('PLAY'), findsOneWidget);
-    expect(find.text('CONFIG'), findsOneWidget);
+    expect(find.text('SETTINGS'), findsOneWidget);
     expect(find.text('LOGS'), findsOneWidget);
     expect(find.text('STORE'), findsNothing);
-    expect(find.text('SERVER TELEMETRY'), findsOneWidget);
+    expect(find.text('PLAY NOW'), findsOneWidget);
 
-    // 3. Tapping PLAY NOW activates the launch loading screen
+    // 3. Launch loading overlay activates and dismisses cleanly
     LauncherBridge.instance.state.value =
         LauncherBridge.instance.state.value.copyWith(isLaunching: true);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('LAUNCHING CLIENT'), findsOneWidget);
 
-    // Dismiss launch overlay
     LauncherBridge.instance.dismissLaunchOverlay();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -58,9 +58,9 @@ void main() {
     await tester.pumpWidget(const RealLifeLauncherApp(skipBootSplash: true));
     await tester.pump(const Duration(milliseconds: 200));
 
-    await tester.tap(find.text('CONFIG'));
+    await tester.tap(find.text('SETTINGS'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('SETTINGS'), findsOneWidget);
+    expect(find.text('CONNECTION & PERFORMANCE'), findsOneWidget);
 
     await tester.tap(find.text('LOGS'));
     await tester.pump(const Duration(milliseconds: 300));

@@ -32,8 +32,8 @@ class RealLifeLauncherApp extends StatelessWidget {
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: RLTokens.bgBase,
         colorScheme: const ColorScheme.dark(
-          primary: RLTokens.accentGold,
-          secondary: RLTokens.ctaSurface,
+          primary: RLTokens.accent,
+          secondary: RLTokens.crownGold,
           surface: RLTokens.bgElevated,
         ),
       ),
@@ -83,16 +83,16 @@ class _LauncherShellState extends State<LauncherShell> {
       if (!initDone.isCompleted) initDone.complete();
     });
 
-    await Future<void>.delayed(const Duration(milliseconds: 260));
+    await Future<void>.delayed(const Duration(milliseconds: 240));
     if (!mounted) return;
     setState(() {
-      _bootProgress = 0.62;
-      _bootStatus = 'Checking game data & server status...';
+      _bootProgress = 0.65;
+      _bootStatus = 'Verifying game data & server telemetry...';
     });
 
     await Future.wait<void>([
       initDone.future,
-      Future<void>.delayed(const Duration(milliseconds: 480)),
+      Future<void>.delayed(const Duration(milliseconds: 460)),
     ]);
     _bootTimeout?.cancel();
     if (!mounted) return;
@@ -100,7 +100,7 @@ class _LauncherShellState extends State<LauncherShell> {
       _bootProgress = 1.0;
       _bootStatus = 'Ready to enter Los Santos';
     });
-    await Future<void>.delayed(const Duration(milliseconds: 180));
+    await Future<void>.delayed(const Duration(milliseconds: 160));
     if (!mounted) return;
     setState(() => _booting = false);
   }
@@ -114,23 +114,23 @@ class _LauncherShellState extends State<LauncherShell> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Isolated Ken Burns cinematic backdrop (zero parent rebuilds)
+          // Full-bleed cinematic backdrop (isolated animation)
           const AmbientBackdrop(
             assetPath: 'assets/images/bg_launcher_cinematic.jpg',
           ),
 
-          // Directional editorial vignette: legible left stage, open right artwork
+          // Clean directional midnight-slate scrim: open sky top-right, crisp contrast bottom-left
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
                 colors: [
-                  Color(0xEB0A0B0F),
-                  Color(0xA60A0B0F),
-                  Color(0x280A0B0F),
+                  Color(0x330B0E14),
+                  Color(0xA60B0E14),
+                  Color(0xF00B0E14),
                 ],
-                stops: [0.0, 0.52, 1.0],
+                stops: [0.0, 0.55, 1.0],
               ),
             ),
           ),
@@ -140,177 +140,86 @@ class _LauncherShellState extends State<LauncherShell> {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0x8A0A0B0F),
-                  Color(0x000A0B0F),
-                  Color(0xE60A0B0F),
+                  Color(0x990B0E14),
+                  Color(0x000B0E14),
+                  Color(0xEB0B0E14),
                 ],
-                stops: [0.0, 0.42, 1.0],
+                stops: [0.0, 0.36, 1.0],
               ),
             ),
           ),
 
-          // Main Console Shell: Left Vertical Rail + Right Editorial Stage
+          // Main Shell: Floating Top Command Bar + Full-Width Stage
           SafeArea(
             child: ValueListenableBuilder<LauncherState>(
               valueListenable: LauncherBridge.instance.state,
               builder: (context, st, _) {
-                final railItems = [
-                  const RailNavItem(
+                final navItems = [
+                  const TopNavItem(
                     label: 'PLAY',
                     icon: Icons.play_arrow_rounded,
                   ),
-                  const RailNavItem(
-                    label: 'CONFIG',
+                  const TopNavItem(
+                    label: 'SETTINGS',
                     icon: Icons.tune_rounded,
                   ),
-                  RailNavItem(
+                  TopNavItem(
                     label: 'LOGS',
-                    icon: Icons.bug_report_rounded,
+                    icon: Icons.terminal_rounded,
                     hasAlertDot: st.hasCrashLog,
                   ),
                 ];
 
+                final statusLabel = st.serverOnline
+                    ? '${st.onlinePlayers}/${st.maxPlayers}  ·  ${st.pingMs} ms'
+                    : '${st.serverHost}:${st.serverPort}';
+
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    Row(
+                    Column(
                       children: [
-                        ConsoleSidebarRail(
+                        TopCommandBar(
                           selectedIndex: _tabIndex,
                           onSelected: (i) => setState(() => _tabIndex = i),
-                          items: railItems,
+                          items: navItems,
+                          serverOnline: st.serverOnline,
+                          statusLabel: statusLabel,
+                          versionLabel:
+                              '${st.platform.toUpperCase()}  ·  v${st.appVersion}',
+                          onRefreshStatus: () =>
+                              LauncherBridge.instance.queryServerStatus(),
+                          onCheckUpdate: () =>
+                              LauncherBridge.instance.checkForUpdates(),
                           onDiscordTap: () => LauncherBridge.instance
                               .openUrl('https://discord.gg/realliferoleplay'),
                         ),
 
                         Expanded(
-                          child: Column(
-                            children: [
-                              // Top Refractive Telemetry Strip
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  24,
-                                  12,
-                                  24,
-                                  0,
+                          child: AnimatedSwitcher(
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : RLTokens.smooth,
+                            switchInCurve: RLTokens.easeOut,
+                            switchOutCurve: Curves.easeIn,
+                            transitionBuilder: (child, animation) {
+                              if (reducedMotion) return child;
+                              final slide = Tween<Offset>(
+                                begin: const Offset(0, 0.018),
+                                end: Offset.zero,
+                              ).animate(animation);
+                              return FadeTransition(
+                                opacity: animation,
+                                child: SlideTransition(
+                                  position: slide,
+                                  child: child,
                                 ),
-                                child: Row(
-                                  children: [
-                                    Flexible(
-                                      child: ScaleTap(
-                                        onTap: () => LauncherBridge.instance
-                                            .queryServerStatus(),
-                                        semanticLabel: 'Refresh server status',
-                                        focusBorderRadius: RLTokens.radiusPill,
-                                        child: EditorialPanel(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 7,
-                                          ),
-                                          borderRadius: RLTokens.radiusPill,
-                                          color: RLTokens.surfaceCard,
-                                          borderColor: RLTokens.borderSubtle,
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              LiveStatusDot(
-                                                color: st.serverOnline
-                                                    ? RLTokens.statusOnline
-                                                    : RLTokens.accentGold,
-                                                size: 7,
-                                              ),
-                                              const SizedBox(width: 7),
-                                              Flexible(
-                                                child: Text(
-                                                  st.serverOnline
-                                                      ? 'ONLINE  ·  ${st.onlinePlayers}/${st.maxPlayers}  ·  ${st.pingMs} MS'
-                                                      : 'READY  ·  ${st.serverHost}:${st.serverPort}',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    color: RLTokens.textPrimary,
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w700,
-                                                    letterSpacing: 0.9,
-                                                    fontFeatures: [
-                                                      FontFeature.tabularFigures(),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    ScaleTap(
-                                      onTap: () => LauncherBridge.instance
-                                          .checkForUpdates(),
-                                      semanticLabel: 'Check for launcher updates',
-                                      focusBorderRadius: RLTokens.radiusPill,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0x660A0B0F),
-                                          borderRadius: BorderRadius.circular(
-                                            RLTokens.radiusPill,
-                                          ),
-                                          border: Border.all(
-                                            color: RLTokens.borderSubtle,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          '${st.platform.toUpperCase()}  ·  v${st.appVersion}',
-                                          style: const TextStyle(
-                                            color: RLTokens.textMuted,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
-                                            letterSpacing: 1.0,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              // Active Tab with Shared-Axis Transition
-                              Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: reducedMotion
-                                      ? Duration.zero
-                                      : RLTokens.smooth,
-                                  switchInCurve: RLTokens.easeOut,
-                                  switchOutCurve: Curves.easeIn,
-                                  transitionBuilder: (child, animation) {
-                                    if (reducedMotion) return child;
-                                    final slide = Tween<Offset>(
-                                      begin: const Offset(0, 0.02),
-                                      end: Offset.zero,
-                                    ).animate(animation);
-                                    return FadeTransition(
-                                      opacity: animation,
-                                      child: SlideTransition(
-                                        position: slide,
-                                        child: child,
-                                      ),
-                                    );
-                                  },
-                                  child: KeyedSubtree(
-                                    key: ValueKey<int>(_tabIndex),
-                                    child: _buildTab(st),
-                                  ),
-                                ),
-                              ),
-                            ],
+                              );
+                            },
+                            child: KeyedSubtree(
+                              key: ValueKey<int>(_tabIndex),
+                              child: _buildTab(st),
+                            ),
                           ),
                         ),
                       ],
@@ -338,7 +247,7 @@ class _LauncherShellState extends State<LauncherShell> {
             ),
           ),
 
-          // Boot Splash / Loading Screen
+          // Boot Loading Screen
           AnimatedSwitcher(
             duration: reducedMotion ? Duration.zero : RLTokens.standard,
             child: _booting
