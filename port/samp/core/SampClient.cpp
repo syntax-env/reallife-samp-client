@@ -1844,6 +1844,11 @@ static void RPC_OnGivePlayerWeapon(RPCParameters *params) {
     bs.Read(weaponId);
     bs.Read(ammo);
     GiveLocalWeapon(weaponId, ammo);
+    if (CPlayerPed *ped = GetLocalPed()) {
+        if (!ped->m_nPedFlags.bInVehicle && weaponId > 0 && weaponId <= 46) {
+            ped->MakeChangesForNewWeapon((eWeaponType)weaponId);
+        }
+    }
     SAMP_LOGI("RPC_ScrGivePlayerWeapon: id=%d ammo=%d", weaponId, ammo);
 }
 
