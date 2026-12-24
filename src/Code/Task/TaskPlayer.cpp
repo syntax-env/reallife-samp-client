@@ -743,6 +743,10 @@ LOOK_AT:
 
 void CTaskSimplePlayerOnFoot::PlayIdleAnimations(CPlayerPed *pPlayerPed)
 {
+#ifdef SAMP_BUILD
+    (void)pPlayerPed;
+    return;
+#endif
     CAnimBlendAssociation *pAnim;
     CPad *pPad = pPlayerPed->GetPadFromPlayer();
 
