@@ -297,8 +297,8 @@ static bool EnsureModelLoaded(int modelId, bool requireColModel = false) {
         if (!CStreaming::HasValidStreamEntry(modelId)) {
             return false;
         }
-        CStreaming::RequestModel(modelId, 2);
-        CStreaming::LoadAllRequestedModels(false);
+        CStreaming::RequestModel(modelId, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
+        CStreaming::LoadAllRequestedModels(true);
     }
     if (!CStreaming::HasModelLoaded(modelId)) {
         return false;
@@ -2355,7 +2355,7 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                 CStreaming::LoadAllRequestedModels(true);
             }
             CStreaming::RequestAnimations(blockIdx, STRFLAG_PRIORITY_LOAD | STRFLAG_MISSION_REQUIRED);
-            CStreaming::LoadAllRequestedModels(false);
+            CStreaming::LoadAllRequestedModels(true);
         }
         if (!blk || !blk->m_loaded) {
             POOL_LOGW("ApplyPlayerAnimation: block '%s' (idx=%d) failed to load", animLib, blockIdx);

@@ -296,7 +296,13 @@ static void ApplyPlayerPos(float x, float y, float z) {
     CPlayerPed *ped = GetLocalPed();
     if (!ped) return;
     CVector pos(x, y, z);
-    CStreaming::LoadScene(pos);
+    const CVector curPos = ped->GetPosition();
+    const float dx = pos.x - curPos.x;
+    const float dy = pos.y - curPos.y;
+    const float dz = pos.z - curPos.z;
+    if ((dx * dx + dy * dy + dz * dz) > (80.0f * 80.0f)) {
+        CStreaming::LoadScene(pos);
+    }
     ped->Teleport(pos, false);
 }
 
@@ -318,12 +324,12 @@ static void GiveLocalWeapon(int weaponId, int ammo) {
         int m1 = wi->GetModelId();
         int m2 = wi->GetModelId2();
         if (m1 > 0 && !CStreaming::HasModelLoaded(m1) && CStreaming::HasValidStreamEntry(m1)) {
-            CStreaming::RequestModel(m1, 2);
-            CStreaming::LoadAllRequestedModels(false);
+            CStreaming::RequestModel(m1, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
+            CStreaming::LoadAllRequestedModels(true);
         }
         if (m2 > 0 && !CStreaming::HasModelLoaded(m2) && CStreaming::HasValidStreamEntry(m2)) {
-            CStreaming::RequestModel(m2, 2);
-            CStreaming::LoadAllRequestedModels(false);
+            CStreaming::RequestModel(m2, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
+            CStreaming::LoadAllRequestedModels(true);
         }
     }
     ped->GiveWeapon((eWeaponType)weaponId, (UInt32)ammo, true);

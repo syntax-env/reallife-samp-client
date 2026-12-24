@@ -1720,7 +1720,11 @@ void CStreaming::LoadAllRequestedModels(bool bPriorityRequestsOnly)
     FlushChannels();
     bInsideLoadAll = false;
 
+#ifdef SAMP_BUILD
+    TextureDatabaseRuntime::UpdateStreaming(0.0f, !bPriorityRequestsOnly);
+#else
     TextureDatabaseRuntime::UpdateStreaming(0.0f, true);
+#endif
 }
 
 void CStreaming::SetLoadVehiclesInLoadScene(bool bLoad)
