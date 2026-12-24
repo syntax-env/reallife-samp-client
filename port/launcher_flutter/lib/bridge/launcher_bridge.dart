@@ -257,6 +257,12 @@ class LauncherBridge {
       }
     } catch (_) {}
     unawaited(checkForUpdates());
+    final st = state.value;
+    if (!st.dataReady &&
+        st.dataDir.trim().isNotEmpty &&
+        st.apiBaseUrl.trim().isNotEmpty) {
+      unawaited(syncGameData());
+    }
   }
 
   Future<void> checkForUpdates() async {
@@ -406,6 +412,7 @@ class LauncherBridge {
 
   Future<void> syncGameData() async {
     final st = state.value;
+    if (st.isSyncing) return;
     state.value = st.copyWith(
       isSyncing: true,
       syncProgress: 0.02,

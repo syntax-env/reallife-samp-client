@@ -184,78 +184,114 @@ class UpdateService {
       int downloadedBytes = 0;
       int completedFiles = 0;
       final totalFiles = toDownload.length;
+      int lastEmitMs = 0;
+      int nextIndex = 0;
+      Object? firstError;
 
-      for (final f in toDownload) {
-        final relPath = (f['path'] as String).replaceAll('\\', '/');
-        final expectedSize = (f['size'] as num).toInt();
-        final expectedSha = (f['sha256'] as String).toLowerCase();
-        final rawUrl = (f['url'] as String?) ?? '/api/v1/files/$plat/$relPath';
-        final fileUri = Uri.parse(rawUrl.startsWith('http') ? rawUrl : '$base$rawUrl');
-
-        final destFile = File('${rootDir.path}${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}');
-        if (!destFile.parent.existsSync()) {
-          destFile.parent.createSync(recursive: true);
-        }
-        final partFile = File('${destFile.path}.part');
-        int existing = 0;
-        if (partFile.existsSync()) {
-          final st = partFile.statSync();
-          if (st.size > 0 && st.size < expectedSize) {
-            existing = st.size;
-            downloadedBytes += existing;
-          } else {
-            partFile.deleteSync();
-          }
-        }
-
-        final fReq = await client.getUrl(fileUri);
-        if (existing > 0) {
-          fReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
-        }
-        final fRes = await fReq.close();
-        if (fRes.statusCode != 200 && fRes.statusCode != 206) {
-          throw HttpException('HTTP ${fRes.statusCode} downloading $relPath');
-        }
-
-        final appendMode = (fRes.statusCode == 206 && existing > 0);
-        if (!appendMode && existing > 0) {
-          downloadedBytes -= existing;
-        }
-        final sink = partFile.openWrite(mode: appendMode ? FileMode.append : FileMode.write);
-        await for (final chunk in fRes) {
-          sink.add(chunk);
-          downloadedBytes += chunk.length;
-          final frac = totalDownloadBytes > 0
-              ? (downloadedBytes / totalDownloadBytes).clamp(0.0, 1.0)
-              : ((completedFiles + 1) / totalFiles);
-          final dlMb = (downloadedBytes / 1048576.0).toStringAsFixed(1);
-          final totMb = (totalDownloadBytes / 1048576.0).toStringAsFixed(1);
-          onProgress?.call(
-            0.08 + frac * 0.90,
-            'Updating ${completedFiles + 1}/$totalFiles ($dlMb / $totMb MB)',
-          );
-        }
-        await sink.flush();
-        await sink.close();
-
-        final actualSha = await sha256File(partFile);
-        if (actualSha != expectedSha) {
-          partFile.deleteSync();
-          throw StateError('SHA-256 verification failed for $relPath');
-        }
-
-        if (destFile.existsSync()) destFile.deleteSync();
-        partFile.renameSync(destFile.path);
-        final st = destFile.statSync();
-        hashCache[relPath] = {
-          'size': st.size,
-          'mtime': st.modified.millisecondsSinceEpoch,
-          'sha256': actualSha,
-        };
-        completedFiles++;
+      void emitProgress({bool force = false}) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (!force && (now - lastEmitMs) < 120) return;
+        lastEmitMs = now;
+        final frac = totalDownloadBytes > 0
+            ? (downloadedBytes / totalDownloadBytes).clamp(0.0, 1.0)
+            : (completedFiles / totalFiles);
+        final dlMb = (downloadedBytes / 1048576.0).toStringAsFixed(1);
+        final totMb = (totalDownloadBytes / 1048576.0).toStringAsFixed(1);
+        onProgress?.call(
+          0.08 + frac * 0.90,
+          'Downloading $completedFiles/$totalFiles ($dlMb / $totMb MB)',
+        );
       }
 
+      client.maxConnectionsPerHost = 6;
+      const int maxWorkers = 6;
+      final workerCount = totalFiles < maxWorkers ? totalFiles : maxWorkers;
+
+      Future<void> worker() async {
+        while (firstError == null) {
+          final idx = nextIndex++;
+          if (idx >= totalFiles) break;
+          final f = toDownload[idx];
+          try {
+            final relPath = (f['path'] as String).replaceAll('\\', '/');
+            final expectedSize = (f['size'] as num).toInt();
+            final expectedSha = (f['sha256'] as String).toLowerCase();
+            final rawUrl = (f['url'] as String?) ?? '/api/v1/files/$plat/$relPath';
+            final fileUri = Uri.parse(rawUrl.startsWith('http') ? rawUrl : '$base$rawUrl');
+
+            final destFile = File('${rootDir.path}${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}');
+            if (!destFile.parent.existsSync()) {
+              destFile.parent.createSync(recursive: true);
+            }
+            final partFile = File('${destFile.path}.part');
+            int existing = 0;
+            if (partFile.existsSync()) {
+              final st = partFile.statSync();
+              if (st.size > 0 && st.size < expectedSize) {
+                existing = st.size;
+                downloadedBytes += existing;
+              } else {
+                partFile.deleteSync();
+              }
+            }
+
+            final fReq = await client.getUrl(fileUri);
+            if (existing > 0) {
+              fReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
+            }
+            final fRes = await fReq.close();
+            if (fRes.statusCode != 200 && fRes.statusCode != 206) {
+              throw HttpException('HTTP ${fRes.statusCode} downloading $relPath');
+            }
+
+            final appendMode = (fRes.statusCode == 206 && existing > 0);
+            if (!appendMode && existing > 0) {
+              downloadedBytes -= existing;
+            }
+            final sink = partFile.openWrite(mode: appendMode ? FileMode.append : FileMode.write);
+            await for (final chunk in fRes) {
+              sink.add(chunk);
+              downloadedBytes += chunk.length;
+              emitProgress();
+            }
+            await sink.flush();
+            await sink.close();
+
+            final actualSha = await sha256File(partFile);
+            if (actualSha != expectedSha) {
+              partFile.deleteSync();
+              throw StateError('SHA-256 verification failed for $relPath');
+            }
+
+            if (destFile.existsSync()) destFile.deleteSync();
+            partFile.renameSync(destFile.path);
+            final st = destFile.statSync();
+            hashCache[relPath] = {
+              'size': st.size,
+              'mtime': st.modified.millisecondsSinceEpoch,
+              'sha256': actualSha,
+            };
+            completedFiles++;
+            emitProgress();
+            if (completedFiles % 200 == 0) {
+              try {
+                await cacheFile.writeAsString(jsonEncode(hashCache));
+              } catch (_) {}
+            }
+          } catch (e) {
+            firstError ??= e;
+            break;
+          }
+        }
+      }
+
+      emitProgress(force: true);
+      await Future.wait(List.generate(workerCount, (_) => worker()));
       await cacheFile.writeAsString(jsonEncode(hashCache));
+      if (firstError != null) {
+        throw firstError!;
+      }
+
       onProgress?.call(1.0, 'Updated $completedFiles file(s) successfully!');
     } finally {
       client.close(force: true);
