@@ -13,7 +13,11 @@ static const char *DefaultMainScmDir() { return "SAMP"; }
 static const char *DefaultMainScmFile() { return "main.scm"; }
 static const char *DefaultScriptImgPath() { return "SAMP\\script.img"; }
 static bool DefaultWantSkipFrontend() { return true; }
+#if defined(_WIN32)
+static int DefaultGetMaxFps() { return 0; }  // 0 = unlocked FPS on PC
+#else
 static int DefaultGetMaxFps() { return 60; }
+#endif
 
 static void DefaultOnGameInitOnce() {
     SAMP_LOGI("OnGameInitOnce: core engine initialized, skipping frontend straight to SAMP world");
@@ -76,7 +80,7 @@ bool SampHook_WantSkipFrontend() {
 int SampHook_GetMaxFps(int fallbackFps) {
     if (g_hooks.get_max_fps) {
         int fps = g_hooks.get_max_fps();
-        if (fps > 0) return fps;
+        if (fps >= 0) return fps;
     }
     return fallbackFps;
 }

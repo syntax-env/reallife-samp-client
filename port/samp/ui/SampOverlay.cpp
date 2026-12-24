@@ -22,6 +22,7 @@
 #include "RWMBR/SDK/src/baraster.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
 
+#include <chrono>
 #include <ctype.h>
 #include <math.h>
 #include <mutex>
@@ -1806,7 +1807,7 @@ static void DrawTextDraws(float sw, float sh) {
 
 static void DrawGameText(float sw, float sh) {
     if (!g_gameTextActive || g_gameTextBuf[0] == '\0') return;
-    g_gameTextTimer -= (1.0f / 60.0f);
+    g_gameTextTimer -= ImGui::GetIO().DeltaTime;
     if (g_gameTextTimer <= 0.0f) {
         g_gameTextActive = false;
         return;
@@ -2518,7 +2519,15 @@ void Render(int screenWidth, int screenHeight) {
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)screenWidth, (float)screenHeight);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-    io.DeltaTime = 1.0f / 60.0f;
+    {
+        static auto s_lastFrameTime = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        float dt = std::chrono::duration<float>(now - s_lastFrameTime).count();
+        s_lastFrameTime = now;
+        if (dt < 0.0001f) dt = 0.0001f;
+        if (dt > 0.25f) dt = 0.25f;
+        io.DeltaTime = dt;
+    }
 
     // Scale font nicely for high-DPI screens
     float scale = (float)screenHeight / 720.0f;

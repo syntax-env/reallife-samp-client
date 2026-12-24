@@ -41,6 +41,9 @@ static uint32 gSuspendDepth;
 static bool gTimerRunning;
 static uint64 oldTimerValue;
 static uint64 suspendTimerValue;
+#ifdef SAMP_BUILD
+static float s_msRemainder = 0.0f;
+#endif
 
 uint64 GetOSWPerformanceTime()
 {
@@ -75,6 +78,9 @@ void CTimer::Initialise()
     gSuspendDepth = 0;
     gTimerRunning = false;
     game_FPS = 0.0f;
+#ifdef SAMP_BUILD
+    s_msRemainder = 0.0f;
+#endif
 
     timerDef.GetTime = GetOSWPerformanceTime;
     timerDef.millisecondRatio = 1000;
@@ -93,7 +99,13 @@ void CTimer::Update()
         return;
 
     gTimerRunning = true;
+#ifdef SAMP_BUILD
+    uint32 dtMs = m_snTimeInMillisecondsNonClipped - m_snPreviousTimeInMillisecondsNonClipped;
+    if (dtMs > 0)
+        game_FPS = 1000.0f / dtMs;
+#else
     game_FPS = 1000.0f / (m_snTimeInMillisecondsNonClipped - m_snPreviousTimeInMillisecondsNonClipped);
+#endif
 
     m_snPPPPreviousTimeInMilliseconds = m_snPPPreviousTimeInMilliseconds;
     m_snPPPreviousTimeInMilliseconds = m_snPPreviousTimeInMilliseconds;
@@ -125,10 +137,21 @@ void CTimer::UpdateVariables(float timeElapsed)
 {
     float millisecondsElapsed = timeElapsed / timerDef.millisecondRatio;
 
+#ifdef SAMP_BUILD
+    s_msRemainder += millisecondsElapsed;
+    uint32 wholeMs = (uint32)s_msRemainder;
+    s_msRemainder -= (float)wholeMs;
+
+    m_snTimeInMillisecondsNonClipped += wholeMs;
+    ms_fTimeStepNonClipped = millisecondsElapsed / TIMER_MS_PER_STEP;
+
+    m_snTimeInMilliseconds += MIN(TIMER_MAX_FRAME_MS, wholeMs);
+#else
     m_snTimeInMillisecondsNonClipped += millisecondsElapsed;
     ms_fTimeStepNonClipped = millisecondsElapsed / TIMER_MS_PER_STEP;
 
     m_snTimeInMilliseconds += MIN(TIMER_MAX_FRAME_MS, (uint32)millisecondsElapsed);
+#endif
 
     if (ms_fTimeStepNonClipped < TIMER_MIN_STEP && !m_UserPause && !m_CodePause && !CSpecialFX::bSnapShotActive)
         ms_fTimeStepNonClipped = TIMER_MIN_STEP;

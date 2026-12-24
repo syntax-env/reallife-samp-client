@@ -34,7 +34,7 @@ class WindowsPcBackend {
   int serverPort = lockedServerPort;
   static const String defaultApiBaseUrl = 'http://199.119.136.178:15070';
   String apiBaseUrl = defaultApiBaseUrl;
-  int fpsLimit = 60;
+  int fpsLimit = 0;
   String graphicsQuality = 'High';
   bool voiceEnabled = true;
 
@@ -147,6 +147,10 @@ class WindowsPcBackend {
         final k = line.substring(0, eq).trim().toLowerCase();
         final v = line.substring(eq + 1).trim();
         if (k == 'name' && v.isNotEmpty) nickname = v;
+        if (k == 'fpslimit' || k == 'fps_limit' || k == 'maxfps') {
+          final parsed = int.tryParse(v);
+          if (parsed != null && parsed >= 0) fpsLimit = parsed;
+        }
         serverHost = lockedServerHost;
         serverPort = lockedServerPort;
       }
@@ -160,7 +164,7 @@ class WindowsPcBackend {
     final ini = File('${sampDir.path}\\settings.ini');
 
     final lines = <String>[];
-    bool hasName = false, hasHost = false, hasPort = false, hasOnline = false;
+    bool hasName = false, hasHost = false, hasPort = false, hasOnline = false, hasFps = false;
     if (ini.existsSync()) {
       for (final raw in await ini.readAsLines()) {
         final trimmed = raw.trim();
@@ -183,6 +187,10 @@ class WindowsPcBackend {
             lines.add('online = 1');
             hasOnline = true;
             continue;
+          } else if (k == 'fpslimit' || k == 'fps_limit' || k == 'maxfps') {
+            lines.add('fpslimit = $fpsLimit');
+            hasFps = true;
+            continue;
           }
         }
         lines.add(raw);
@@ -194,6 +202,7 @@ class WindowsPcBackend {
     if (!hasHost) lines.add('host = $serverHost');
     if (!hasPort) lines.add('port = $serverPort');
     if (!hasOnline) lines.add('online = 1');
+    if (!hasFps) lines.add('fpslimit = $fpsLimit');
     await ini.writeAsString('${lines.join('\r\n')}\r\n');
   }
 

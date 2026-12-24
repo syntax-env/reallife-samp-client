@@ -82,6 +82,11 @@ struct ClientConfig {
     char name[32] = "RealLife_Player";
     char password[64] = "";
     bool online = true;
+#if defined(_WIN32)
+    int fpsLimit = 0;  // 0 = unlocked FPS on PC
+#else
+    int fpsLimit = 60;
+#endif
 };
 
 #pragma pack(push, 1)
@@ -248,11 +253,17 @@ static void LoadSettingsIni() {
             snprintf(g_cfg.password, sizeof(g_cfg.password), "%s", val);
         } else if (strcasecmp(key, "online") == 0) {
             g_cfg.online = (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0);
+        } else if (strcasecmp(key, "fpslimit") == 0 || strcasecmp(key, "fps_limit") == 0 || strcasecmp(key, "maxfps") == 0) {
+            int v = atoi(val);
+            if (v <= 0) g_cfg.fpsLimit = 0;
+            else if (v < 20) g_cfg.fpsLimit = 20;
+            else if (v > 999) g_cfg.fpsLimit = 999;
+            else g_cfg.fpsLimit = v;
         }
     }
 
-    SAMP_LOGI("Loaded SAMP/settings.ini: host=%s port=%d name=%s online=%d",
-              g_cfg.host, g_cfg.port, g_cfg.name, g_cfg.online ? 1 : 0);
+    SAMP_LOGI("Loaded SAMP/settings.ini: host=%s port=%d name=%s online=%d fpslimit=%d",
+              g_cfg.host, g_cfg.port, g_cfg.name, g_cfg.online ? 1 : 0, g_cfg.fpsLimit);
 }
 
 // --- Direct Engine Helpers (zero hooks!) ---
@@ -1619,7 +1630,35 @@ static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listI
 }
 
 static void SendChatOrCommand(const char *text) {
-    if (!g_rakClient || !text || text[0] == '\0') return;
+    if (!text || text[0] == '\0') return;
+    if (strncasecmp(text, "/fpslimit", 9) == 0 && (text[9] == '\0' || text[9] == ' ')) {
+        const char *arg = text + 9;
+        while (*arg == ' ') ++arg;
+        if (*arg == '\0') {
+            char msg[96];
+            if (g_cfg.fpsLimit <= 0)
+                snprintf(msg, sizeof(msg), "-> FPS limit: Unlimited (use /fpslimit <0|20-999>)");
+            else
+                snprintf(msg, sizeof(msg), "-> FPS limit: %d (use /fpslimit 0 to unlock)", g_cfg.fpsLimit);
+            SampOverlay::AddChatMessage(0xA9C4E4FF, msg);
+            return;
+        }
+        int val = atoi(arg);
+        if (val <= 0) {
+            g_cfg.fpsLimit = 0;
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> FPS limit unlocked (Unlimited).");
+        } else {
+            if (val < 20) val = 20;
+            if (val > 999) val = 999;
+            g_cfg.fpsLimit = val;
+            char msg[64];
+            snprintf(msg, sizeof(msg), "-> Frame limiter: %d FPS", g_cfg.fpsLimit);
+            SampOverlay::AddChatMessage(0xA9C4E4FF, msg);
+        }
+        SAMP_LOGI("Client /fpslimit set to %d", g_cfg.fpsLimit);
+        return;
+    }
+    if (!g_rakClient) return;
     if (text[0] == '/') {
         uint32_t len = (uint32_t)strlen(text);
         RakNet::BitStream bs;
@@ -2957,7 +2996,9 @@ static void OnGameProcess() {
     }
 
     // Smoothly interpolate all streamed remote players & vehicles
-    SampWorldPools::UpdateAll(1.0f / 60.0f);
+    float frameDt = CTimer::GetTimeStepInSecondsNonClipped();
+    if (frameDt < 0.0001f || frameDt > 0.1f) frameDt = 1.0f / 60.0f;
+    SampWorldPools::UpdateAll(frameDt);
     TickSpectateAndCamera();
     TickWorldRpcs(g_frameCount);
     RealLifeProtocols::Process();
@@ -3122,8 +3163,13 @@ static bool OnRenderPed(void *ped) {
     return replaced;
 }
 
+static int GetConfiguredMaxFps() {
+    return g_cfg.fpsLimit;
+}
+
 void RegisterClientHooks() {
     SampEngineHooks &h = SampGetEngineHooks();
+    h.get_max_fps = GetConfiguredMaxFps;
     h.on_game_init_once = OnGameInitOnce;
     h.on_game_initialised = OnGameInitialised;
     h.on_game_process = OnGameProcess;

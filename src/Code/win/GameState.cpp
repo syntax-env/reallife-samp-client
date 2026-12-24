@@ -212,9 +212,15 @@ void DoGameState()
 #endif
 
         float microsecondsPassed = CTimer::GetCurrentTimeInCycles() / (CTimer::GetCyclesPerMillisecond() * 0.001f);
+#ifdef SAMP_BUILD
+        float targetUs = (RsGlobal.maxFPS > 0) ? (1000000.0f / RsGlobal.maxFPS) : 0.0f;
+
+        if (RwInitialized && (targetUs <= 0.0f || microsecondsPassed >= targetUs))
+#else
         float targetUs = 1000000.0f / RsGlobal.maxFPS;
 
         if (RwInitialized && microsecondsPassed >= targetUs)
+#endif
         {
             UpdateInput();
 

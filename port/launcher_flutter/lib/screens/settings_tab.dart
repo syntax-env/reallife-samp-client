@@ -13,7 +13,7 @@ class SettingsTab extends StatefulWidget {
 }
 
 class _SettingsTabState extends State<SettingsTab> {
-  static const List<int> _fpsOptions = [30, 60, 90, 120];
+  static const List<int> _fpsOptions = [60, 90, 120, 0];
   static const List<String> _qualityOptions = ['Low', 'Med', 'High', 'Ultra'];
 
   bool _cacheCleared = false;
@@ -177,8 +177,8 @@ class _SettingsTabState extends State<SettingsTab> {
         const SizedBox(height: 6),
         CleanSegmented<int>(
           options: _fpsOptions,
-          selected: _fpsOptions.contains(st.fpsLimit) ? st.fpsLimit : 60,
-          labelBuilder: (v) => '$v FPS',
+          selected: _fpsOptions.contains(st.fpsLimit) ? st.fpsLimit : 0,
+          labelBuilder: (v) => v == 0 ? 'MAX' : '$v FPS',
           onChanged: (v) => LauncherBridge.instance.saveSettings(fpsLimit: v),
         ),
         const SizedBox(height: 16),
