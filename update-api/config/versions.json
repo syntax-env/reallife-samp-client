@@ -4,7 +4,7 @@
     "message": "Server is currently undergoing scheduled maintenance. Please check back shortly."
   },
   "server": {
-    "host": "127.0.0.1",
+    "host": "199.119.136.178",
     "port": 7777,
     "name": "Real Life Roleplay"
   },

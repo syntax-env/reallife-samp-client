@@ -28,8 +28,10 @@ class WindowsPcBackend {
   String dataDir = '';
   String gtasaExePath = '';
   String nickname = 'Player_RL';
-  String serverHost = '127.0.0.1';
-  int serverPort = 7777;
+  static const String lockedServerHost = '199.119.136.178';
+  static const int lockedServerPort = 7777;
+  String serverHost = lockedServerHost;
+  int serverPort = lockedServerPort;
   static const String defaultApiBaseUrl = 'http://199.119.136.178:15070';
   String apiBaseUrl = defaultApiBaseUrl;
   int fpsLimit = 60;
@@ -59,8 +61,8 @@ class WindowsPcBackend {
       try {
         final map = jsonDecode(await _configFile.readAsString()) as Map<String, dynamic>;
         nickname = (map['nickname'] as String?) ?? nickname;
-        serverHost = (map['serverHost'] as String?) ?? serverHost;
-        serverPort = (map['serverPort'] as num?)?.toInt() ?? serverPort;
+        serverHost = lockedServerHost;
+        serverPort = lockedServerPort;
         final savedApi = (map['apiBaseUrl'] as String?)?.trim() ?? '';
         if (savedApi.isNotEmpty &&
             savedApi != 'http://127.0.0.1:8080' &&
@@ -145,11 +147,8 @@ class WindowsPcBackend {
         final k = line.substring(0, eq).trim().toLowerCase();
         final v = line.substring(eq + 1).trim();
         if (k == 'name' && v.isNotEmpty) nickname = v;
-        if (k == 'host' && v.isNotEmpty) serverHost = v;
-        if (k == 'port') {
-          final p = int.tryParse(v);
-          if (p != null && p > 0 && p <= 65535) serverPort = p;
-        }
+        serverHost = lockedServerHost;
+        serverPort = lockedServerPort;
       }
     } catch (_) {}
   }
@@ -224,8 +223,8 @@ class WindowsPcBackend {
     bool? voiceEnabled,
   }) async {
     if (nickname != null) this.nickname = nickname;
-    if (serverHost != null) this.serverHost = serverHost;
-    if (serverPort != null) this.serverPort = serverPort;
+    this.serverHost = lockedServerHost;
+    this.serverPort = lockedServerPort;
     if (apiBaseUrl != null) this.apiBaseUrl = apiBaseUrl;
     if (fpsLimit != null) this.fpsLimit = fpsLimit;
     if (graphicsQuality != null) this.graphicsQuality = graphicsQuality;

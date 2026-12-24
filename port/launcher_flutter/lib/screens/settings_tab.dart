@@ -13,60 +13,10 @@ class SettingsTab extends StatefulWidget {
 }
 
 class _SettingsTabState extends State<SettingsTab> {
-  late final TextEditingController _serverCtrl;
   static const List<int> _fpsOptions = [30, 60, 90, 120];
   static const List<String> _qualityOptions = ['Low', 'Med', 'High', 'Ultra'];
 
-  bool _endpointSaved = false;
   bool _cacheCleared = false;
-  String? _endpointError;
-
-  @override
-  void initState() {
-    super.initState();
-    _serverCtrl = TextEditingController(
-      text: '${widget.state.serverHost}:${widget.state.serverPort}',
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant SettingsTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final oldAddr = '${oldWidget.state.serverHost}:${oldWidget.state.serverPort}';
-    final newAddr = '${widget.state.serverHost}:${widget.state.serverPort}';
-    if (oldAddr != newAddr && _serverCtrl.text == oldAddr) {
-      _serverCtrl.text = newAddr;
-    }
-  }
-
-  @override
-  void dispose() {
-    _serverCtrl.dispose();
-    super.dispose();
-  }
-
-  void _applyServerAddress() {
-    final raw = _serverCtrl.text.trim();
-    if (raw.isEmpty) {
-      setState(() => _endpointError = 'Enter host:port (e.g. 192.168.137.1:7777)');
-      return;
-    }
-    final parts = raw.split(':');
-    final host = parts[0].trim();
-    final port = parts.length > 1 ? int.tryParse(parts[1].trim()) : 7777;
-    if (host.isEmpty || port == null || port < 1 || port > 65535) {
-      setState(() => _endpointError = 'Invalid server address or port');
-      return;
-    }
-    setState(() {
-      _endpointError = null;
-      _endpointSaved = true;
-    });
-    LauncherBridge.instance.saveSettings(serverHost: host, serverPort: port);
-    Future<void>.delayed(const Duration(milliseconds: 1800), () {
-      if (mounted) setState(() => _endpointSaved = false);
-    });
-  }
 
   void _handleClearCache() {
     LauncherBridge.instance.clearCache();
@@ -166,92 +116,54 @@ class _SettingsTabState extends State<SettingsTab> {
           ),
         ),
         const SizedBox(height: 6),
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(
-                height: RLTokens.minTouchTarget,
-                child: TextField(
-                  controller: _serverCtrl,
-                  onChanged: (_) {
-                    if (_endpointError != null) {
-                      setState(() => _endpointError = null);
-                    }
-                  },
-                  onSubmitted: (_) => _applyServerAddress(),
+        Container(
+          height: RLTokens.minTouchTarget,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: RLTokens.surfaceInset,
+            borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+            border: Border.all(color: RLTokens.borderSubtle),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.lock_outline_rounded,
+                color: RLTokens.textMuted,
+                size: 16,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${LauncherBridge.lockedServerHost}:${LauncherBridge.lockedServerPort}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: RLTokens.textPrimary,
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
                     fontFeatures: [FontFeature.tabularFigures()],
                   ),
-                  decoration: InputDecoration(
-                    filled: true,
-                    fillColor: RLTokens.surfaceInset,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 11,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                      borderSide: const BorderSide(
-                        color: RLTokens.borderSubtle,
-                      ),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                      borderSide: BorderSide(
-                        color: _endpointError != null
-                            ? RLTokens.statusDanger
-                            : RLTokens.borderSubtle,
-                      ),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                      borderSide: const BorderSide(color: RLTokens.accent),
-                    ),
-                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            ScaleTap(
-              onTap: _applyServerAddress,
-              semanticLabel: 'Save server endpoint',
-              child: Container(
-                height: RLTokens.minTouchTarget,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: _endpointSaved
-                      ? RLTokens.statusOnline
-                      : RLTokens.accent,
+                  color: RLTokens.accent.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(RLTokens.radiusSm),
                 ),
-                alignment: Alignment.center,
-                child: Text(
-                  _endpointSaved ? 'SAVED' : 'APPLY',
-                  style: const TextStyle(
-                    color: RLTokens.textOnAccent,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.7,
+                child: const Text(
+                  'OFFICIAL',
+                  style: TextStyle(
+                    color: RLTokens.accent,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
-        if (_endpointError != null) ...[
-          const SizedBox(height: 5),
-          Text(
-            _endpointError!,
-            style: const TextStyle(
-              color: RLTokens.statusDanger,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-            ),
+            ],
           ),
-        ],
+        ),
         const SizedBox(height: 16),
         const Text(
           'FRAME RATE LIMIT',

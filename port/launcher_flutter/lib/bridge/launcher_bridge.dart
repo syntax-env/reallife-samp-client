@@ -42,8 +42,8 @@ class LauncherState {
   const LauncherState({
     this.platform = 'mobile',
     this.nickname = '',
-    this.serverHost = '192.168.100.210',
-    this.serverPort = 7777,
+    this.serverHost = LauncherBridge.lockedServerHost,
+    this.serverPort = LauncherBridge.lockedServerPort,
     this.serverName = 'Real Life Roleplay',
     this.gamemode = 'RL-RP v2.6',
     this.onlinePlayers = 0,
@@ -148,8 +148,8 @@ class LauncherState {
     return copyWith(
       platform: map['platform'] as String?,
       nickname: map['nickname'] as String?,
-      serverHost: map['serverHost'] as String?,
-      serverPort: (map['serverPort'] as num?)?.toInt(),
+      serverHost: LauncherBridge.lockedServerHost,
+      serverPort: LauncherBridge.lockedServerPort,
       serverName: map['serverName'] as String?,
       gamemode: map['gamemode'] as String?,
       onlinePlayers: (map['onlinePlayers'] as num?)?.toInt(),
@@ -190,6 +190,8 @@ class LauncherBridge {
 
   static final LauncherBridge instance = LauncherBridge._();
   static const MethodChannel _channel = MethodChannel('reallife.launcher/bridge');
+  static const String lockedServerHost = '199.119.136.178';
+  static const int lockedServerPort = 7777;
 
   final ValueNotifier<LauncherState> state = ValueNotifier<LauncherState>(
     const LauncherState(),
@@ -314,37 +316,29 @@ class LauncherBridge {
     bool? voiceEnabled,
   }) async {
     state.value = state.value.copyWith(
-      serverHost: serverHost,
-      serverPort: serverPort,
+      serverHost: lockedServerHost,
+      serverPort: lockedServerPort,
       fpsLimit: fpsLimit,
       graphicsQuality: graphicsQuality,
       voiceEnabled: voiceEnabled,
     );
     if (_isWindowsStandalone) {
       await _winBackend.saveSettings(
-        serverHost: serverHost,
-        serverPort: serverPort,
         fpsLimit: fpsLimit,
         graphicsQuality: graphicsQuality,
         voiceEnabled: voiceEnabled,
       );
-      if (serverHost != null || serverPort != null) {
-        unawaited(queryServerStatus());
-      }
       return;
     }
     if (!_attachedToNative) return;
     try {
       await _channel.invokeMethod('saveSettings', {
-        'serverHost': state.value.serverHost,
-        'serverPort': state.value.serverPort,
+        'serverHost': lockedServerHost,
+        'serverPort': lockedServerPort,
         'fpsLimit': state.value.fpsLimit,
         'graphicsQuality': state.value.graphicsQuality,
         'voiceEnabled': state.value.voiceEnabled,
       });
-      if (serverHost != null || serverPort != null) {
-        unawaited(queryServerStatus());
-      }
     } catch (_) {}
   }
 
