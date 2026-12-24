@@ -240,10 +240,21 @@ extern "C" FILE *gtasa_ios_fopen(const char *path, const char *mode)
     FILE *fp = fopen(norm, mode);
     if (fp) return fp;
 
-    // Split into starting root ('/' or '.') and relative components
+    // Split into starting root and relative components.
+    // CRITICAL on iOS: App Sandbox forbids stat()/opendir() on parent container dirs
+    // like /var/mobile/Containers/Data/Application, so never walk from '/' if the path
+    // is already rooted under g_iosDataDir (start directly at g_iosDataDir instead!).
     char current[1024];
     const char *p = norm;
-    if (p[0] == '/') {
+    size_t dataLen = strlen(g_iosDataDir);
+    if (dataLen > 0 && strncmp(norm, g_iosDataDir, dataLen) == 0) {
+        size_t copyLen = dataLen;
+        while (copyLen > 1 && g_iosDataDir[copyLen - 1] == '/') --copyLen;
+        memcpy(current, g_iosDataDir, copyLen);
+        current[copyLen] = '\0';
+        p = norm + dataLen;
+        while (*p == '/') ++p;
+    } else if (p[0] == '/') {
         current[0] = '/';
         current[1] = '\0';
         while (*p == '/') ++p;
