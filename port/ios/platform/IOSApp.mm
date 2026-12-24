@@ -92,8 +92,10 @@ enum {
 @property (nonatomic, assign) CGFloat renderScale;
 @end
 
+static constexpr int kIOSMaxTouchSlots = 4;
+
 @implementation GTASAGLView {
-    UITouch *_slots[2];
+    UITouch *_slots[kIOSMaxTouchSlots];
 }
 
 + (Class)layerClass {
@@ -118,18 +120,19 @@ enum {
             kEAGLDrawablePropertyRetainedBacking: @NO,
             kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8,
         };
-        _slots[0] = nil;
-        _slots[1] = nil;
+        for (int i = 0; i < kIOSMaxTouchSlots; ++i) {
+            _slots[i] = nil;
+        }
     }
     return self;
 }
 
 - (int)slotForTouch:(UITouch *)touch allocate:(BOOL)allocate {
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kIOSMaxTouchSlots; ++i) {
         if (_slots[i] == touch) return i;
     }
     if (!allocate) return -1;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kIOSMaxTouchSlots; ++i) {
         if (_slots[i] == nil) {
             _slots[i] = touch;
             return i;
@@ -139,7 +142,7 @@ enum {
 }
 
 - (void)releaseSlot:(int)slot {
-    if (slot >= 0 && slot < 2) _slots[slot] = nil;
+    if (slot >= 0 && slot < kIOSMaxTouchSlots) _slots[slot] = nil;
 }
 
 - (void)dispatchTouches:(NSSet<UITouch *> *)touches action:(int)actionType {

@@ -42,6 +42,7 @@ void CAudioEngine::Service()
     TrackPlayTime = AEAudioHardware.GetTrackPlayTime();
     AEAudioHardware.GetChannelPlayTimes(m_nAudioStreamClientHandle, NULL);
 
+#ifndef SAMP_BUILD
     if (m_bPlayingMissionCompleteTrack && TrackPlayTime == STREAM_STATUS_STARVED)
     {
         m_bStoppingMissionCompleteTrack = true;
@@ -60,6 +61,7 @@ void CAudioEngine::Service()
 
     if (FindPlayerPed(0) && m_pGlobalWeaponAudioEntity)
         m_pGlobalWeaponAudioEntity->ServiceAmbientGunFire();
+#endif
 
     m_CollisionAudioEntity.Service();
 
@@ -75,11 +77,15 @@ void CAudioEngine::Service()
         SetNonStreamFaderScalingFactor(1.0f);
 
     m_ScriptAudioEntity.Service();
+#ifndef SAMP_BUILD
     CAEPedSpeechAudioEntity::Service();
+#endif
 
     AESoundManager.Service();
 
+#ifndef SAMP_BUILD
     CAEPoliceScannerAudioEntity::Service();
+#endif
 }
 
 void CAudioEngine::ServiceLoadingTune(float fVolume)
@@ -362,12 +368,21 @@ void CAudioEngine::ReportDoorMovement(CPhysical *pDoor)
 
 void CAudioEngine::StartRadio(Int8 Station, Int8 BassSetting)
 {
+#ifdef SAMP_BUILD
+    (void)Station;
+    (void)BassSetting;
+    return;
+#endif
     if (GetBeatTrackStatus() == CUTSCENE_TRACK_STOPPED)
         AERadioTrackManager.StartRadio(Station, BassSetting, 0.0f, false);
 }
 
 void CAudioEngine::StartRadio(tVehicleAudioSettings *pSettings)
 {
+#ifdef SAMP_BUILD
+    (void)pSettings;
+    return;
+#endif
     if (GetBeatTrackStatus() == CUTSCENE_TRACK_STOPPED || m_bPlayingMissionCompleteTrack)
         AERadioTrackManager.StartRadio(pSettings);
 }
@@ -379,6 +394,10 @@ void CAudioEngine::StopRadio(tVehicleAudioSettings *pSettings, Bool8 bForceStop)
 
 void CAudioEngine::RetuneRadio(Int8 Station)
 {
+#ifdef SAMP_BUILD
+    (void)Station;
+    return;
+#endif
     if (GetBeatTrackStatus() == CUTSCENE_TRACK_STOPPED)
         AERadioTrackManager.RetuneRadio(Station);
 }
@@ -435,6 +454,9 @@ Int32 *CAudioEngine::GetRadioStationListenTimes()
 
 void CAudioEngine::DisplayRadioStationName()
 {
+#ifdef SAMP_BUILD
+    return;
+#endif
     AERadioTrackManager.DisplayRadioStationName();
 }
 
@@ -717,6 +739,17 @@ void CAudioEngine::SayPedless(tAudioEvent AudioEvent, Int16 GlobalSpeechContext,
                               UInt32 StartTimeDelay, float Probability, Bool8 OverideSilence, Bool8 bForceAudible,
                               Bool8 bFrontEnd)
 {
+#ifdef SAMP_BUILD
+    (void)AudioEvent;
+    (void)GlobalSpeechContext;
+    (void)pEntityAttachedTo;
+    (void)StartTimeDelay;
+    (void)Probability;
+    (void)OverideSilence;
+    (void)bForceAudible;
+    (void)bFrontEnd;
+    return;
+#endif
     m_PedlessSpeechAudioEntity.AddSayEvent(AudioEvent, GlobalSpeechContext, pEntityAttachedTo, StartTimeDelay,
                                            Probability, OverideSilence, bForceAudible, bFrontEnd);
 }

@@ -9,6 +9,9 @@ CWidgetRegionSwipeRadio::CWidgetRegionSwipeRadio(const char *pszSprite, const Wi
 
 bool CWidgetRegionSwipeRadio::IsSwipedLeft()
 {
+#ifdef SAMP_BUILD
+    return false;
+#endif
     if (CHID::Replaces(HID_MAPPING_RADIO_PREV_STATION) == true)
         return CHID::IsReleased(HID_MAPPING_RADIO_PREV_STATION);
 
@@ -20,6 +23,9 @@ bool CWidgetRegionSwipeRadio::IsSwipedLeft()
 
 bool CWidgetRegionSwipeRadio::IsSwipedRight()
 {
+#ifdef SAMP_BUILD
+    return false;
+#endif
     if (CHID::Replaces(HID_MAPPING_RADIO_NEXT_STATION) == true)
         return CHID::IsReleased(HID_MAPPING_RADIO_NEXT_STATION);
 

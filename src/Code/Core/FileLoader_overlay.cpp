@@ -251,7 +251,9 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     {
         CIplStore::LoadAllRemainingIpls();
         CColStore::BoundingBoxesPostProcess();
+#ifndef SAMP_BUILD
         CTrain::InitTrains();
+#endif
         CColStore::RemoveAllCollision();
 #ifdef SAMP_BUILD
         extern void LoadReallifeColSlots();

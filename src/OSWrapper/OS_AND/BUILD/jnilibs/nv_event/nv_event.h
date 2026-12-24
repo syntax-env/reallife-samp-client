@@ -26,6 +26,9 @@ enum NVEventType
     NV_EVENT_PAUSE,
     NV_EVENT_RESUME,
     NV_EVENT_LOMEM,
+#ifdef SAMP_BUILD
+    NV_EVENT_MULTITOUCH4,
+#endif
     NV_EVENT_NUM_EVENT_DUMMY_DONTUSEME,
     NV_EVENT_NUM_EVENTS = 10,
     NV_EVENT_FORCE_32BITS = 2147483647,
@@ -153,6 +156,17 @@ struct NVEventMultiTouch
 
 typedef struct NVEventMultiTouch NVEventMultiTouch;
 
+#ifdef SAMP_BUILD
+struct NVEventMultiTouch4
+{
+    int32_t m_action;      // low 8 bits: 0=move, 1=up, 2=down, 4=cancel; bits 8..11: target slot (0..3)
+    int32_t m_activeMask;  // bitmask of currently active slots (bits 0..3)
+    int32_t m_x[4];
+    int32_t m_y[4];
+};
+typedef struct NVEventMultiTouch4 NVEventMultiTouch4;
+#endif
+
 struct NVEventKey
 {
     NVKeyEventType m_action;  // 0x0
@@ -193,6 +207,9 @@ struct NVEvent
     {
         NVEventTouch m_touch;  // 0x0
         NVEventMultiTouch m_multi;  // 0x0
+#ifdef SAMP_BUILD
+        NVEventMultiTouch4 m_multi4;
+#endif
         NVEventKey m_key;  // 0x0
         NVEventChar m_char;  // 0x0
         NVEventAccel m_accel;  // 0x0

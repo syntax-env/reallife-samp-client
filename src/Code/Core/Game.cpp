@@ -443,13 +443,17 @@ void CGame::ReInitGameObjectVariables()
 
     if (!gMobileMenu.WantsToLoad)
     {
+#ifndef SAMP_BUILD
         CCranes::InitCranes();
+#endif
 
         CTheScripts::StartTestScript();
         CTheScripts::Process();
 
         TheCamera.Process();
+#ifndef SAMP_BUILD
         CTrain::InitTrains();
+#endif
     }
 
     CPad::GetPad(0)->Clear(true, true);
@@ -552,7 +556,9 @@ void CGame::InitialiseWhenRestarting()
 
     CWeaponEffects::Init();
 
+#ifndef SAMP_BUILD
     CPlane::InitPlaneGenerationAndRemoval();
+#endif
 
     if (gMobileMenu.WantsToLoad)
     {
@@ -563,7 +569,9 @@ void CGame::InitialiseWhenRestarting()
 
         if (CGenericGameStorage::GenericLoad(bWrongVersion))
         {
+#ifndef SAMP_BUILD
             CTrain::InitTrains();
+#endif
         }
         else
         {
@@ -631,7 +639,9 @@ void CGame::Process()
 
     CTheZones::Update();
     CCover::Update();
+#ifndef SAMP_BUILD
     CAudioZones::Update(false, TheCamera.GetPosition());
+#endif
 
     CWindModifiers::Update();
 
@@ -641,7 +651,9 @@ void CGame::Process()
         CSprite2d::InitPerFrame();
         CFont::InitPerFrame();
 
+#ifndef SAMP_BUILD
         CCheat::DoCheats();
+#endif
 
         CClock::Update();
 
@@ -653,9 +665,8 @@ void CGame::Process()
 
         ThePaths.UpdateStreaming(false);
 
-        CTrain::UpdateTrains();
-
 #ifndef SAMP_BUILD
+        CTrain::UpdateTrains();
         CHeli::UpdateHelis();
         CDarkel::Update();
 #endif
@@ -663,10 +674,14 @@ void CGame::Process()
         CSkidmarks::Update();
 
         CGlass::Update();
+#ifndef SAMP_BUILD
         CWanted::UpdateEachFrame();
+#endif
         CCreepingFire::Update();
 
+#ifndef SAMP_BUILD
         CSetPieces::Update();
+#endif
 
         gFireManager.Update();
 
@@ -692,9 +707,9 @@ void CGame::Process()
 #ifndef SAMP_BUILD
         if (!CCutsceneMgr::IsCutsceneRunning())
             CTheCarGenerators::Process();
-#endif
 
         CCranes::UpdateCranes();
+#endif
 
         CClouds::Update();
 
@@ -760,9 +775,9 @@ void CGame::Process()
 #ifndef SAMP_BUILD
             CGarages::Update();
             CEntryExitManager::Update();
-#endif
             CStuntJumpManager::Update();
             CBirds::Update();
+#endif
 
             CSpecialFX::Update();
             CRopes::Update();
@@ -771,20 +786,24 @@ void CGame::Process()
         CPostEffects::Update();
 
         CTimeCycle::Update();
+#ifndef SAMP_BUILD
         CPopCycle::Update();
 
         if (g_InterestingEvents.IsActive())
             g_InterestingEvents.ScanForNearbyEntities();
+#endif
 
         TheCamera.Process();
 
         CCullZones::Update();
 
         CGameLogic::Update();
+#ifndef SAMP_BUILD
         CGangWars::Update();
 
         CConversations::Update();
         CPedToPlayerConversations::Update();
+#endif
 
         CBridge::Update();
 
@@ -816,7 +835,9 @@ void CGame::Process()
 
         g_procObjMan.Update();
 
+#ifndef SAMP_BUILD
         g_waterCreatureMan.Update(CTimer::GetTimeStepInSeconds());
+#endif
     }
 
     if (CTimer::m_UserPause || CTimer::m_CodePause)
@@ -829,7 +850,9 @@ void CGame::Process()
 #endif
     }
 
+#ifndef SAMP_BUILD
     CCheat::ProcessAllCheats();
+#endif
 
     CWaterLevel::PreRenderWater();
 

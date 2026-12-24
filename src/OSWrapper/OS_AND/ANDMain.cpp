@@ -248,6 +248,67 @@ bool ProcessEvents(bool hasInput)
             lastY[1] = y[1];
             break;
         }
+#ifdef SAMP_BUILD
+        case NV_EVENT_MULTITOUCH4:
+        {
+            static bool s_slotDown[4] = {false, false, false, false};
+            static int s_slotX[4] = {0, 0, 0, 0};
+            static int s_slotY[4] = {0, 0, 0, 0};
+
+            const int actionOnly = ev.m_data.m_multi4.m_action & 0xFF;
+            const int targetSlot = (ev.m_data.m_multi4.m_action >> 8) & 0x3;
+            const int activeMask = ev.m_data.m_multi4.m_activeMask;
+
+            if (actionOnly == NV_MULTITOUCH_CANCEL)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    if (s_slotDown[i])
+                    {
+                        AND_TouchEvent(4, i, s_slotX[i], s_slotY[i]);
+                        s_slotDown[i] = false;
+                    }
+                }
+                break;
+            }
+
+            if (actionOnly == NV_MULTITOUCH_UP && s_slotDown[targetSlot])
+            {
+                const int ux = ev.m_data.m_multi4.m_x[targetSlot];
+                const int uy = ev.m_data.m_multi4.m_y[targetSlot];
+                AND_TouchEvent(1, targetSlot, (ux || uy) ? ux : s_slotX[targetSlot],
+                               (ux || uy) ? uy : s_slotY[targetSlot]);
+                s_slotDown[targetSlot] = false;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                const bool isActive = (activeMask & (1 << i)) != 0;
+                const int px = ev.m_data.m_multi4.m_x[i];
+                const int py = ev.m_data.m_multi4.m_y[i];
+                if (isActive)
+                {
+                    if (!s_slotDown[i])
+                    {
+                        AND_TouchEvent(2, i, px, py);
+                        s_slotDown[i] = true;
+                    }
+                    else if (px != s_slotX[i] || py != s_slotY[i])
+                    {
+                        AND_TouchEvent(3, i, px, py);
+                    }
+                    s_slotX[i] = px;
+                    s_slotY[i] = py;
+                }
+                else if (s_slotDown[i])
+                {
+                    AND_TouchEvent(1, i, s_slotX[i], s_slotY[i]);
+                    s_slotDown[i] = false;
+                }
+            }
+            break;
+        }
+#endif
         case NV_EVENT_LOMEM:
             OS_ApplicationEvent(OSET_LowMemory, NULL);
             break;

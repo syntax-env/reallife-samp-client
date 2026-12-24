@@ -92,6 +92,16 @@ Int16 CAEPedSpeechAudioEntity::AddSayEvent(tAudioEvent AudioEvent, Int16 GlobalS
                                            float Probability, Bool8 OverideSilence, Bool8 bForceAudible,
                                            Bool8 bFrontEnd)
 {
+#ifdef SAMP_BUILD
+    (void)AudioEvent;
+    (void)GlobalSpeechContext;
+    (void)StartTimeDelay;
+    (void)Probability;
+    (void)OverideSilence;
+    (void)bForceAudible;
+    (void)bFrontEnd;
+    return -1;
+#endif
     Int16 FreeSlot;
     Int16 PedTypeSpecificSpeechContext;
     Int16 SoundVariation;

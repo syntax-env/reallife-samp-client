@@ -29,7 +29,13 @@ struct AND_TouchPoint
     }
 };
 
-AND_TouchPoint Points[2];
+#ifdef SAMP_BUILD
+#define AND_MAX_TOUCH_POINTS 4
+#else
+#define AND_MAX_TOUCH_POINTS 2
+#endif
+
+AND_TouchPoint Points[AND_MAX_TOUCH_POINTS];
 int updateCount;
 float doubleClickDelay;
 
@@ -45,6 +51,10 @@ void AND_TouchInitialize()
 void AND_TouchEvent(int actionType, int trackNum, int x, int y)
 {
 #ifdef SAMP_BUILD
+    if (trackNum < 0 || trackNum >= AND_MAX_TOUCH_POINTS)
+    {
+        return;
+    }
     if (SampHook_OnTouchEvent(actionType, trackNum, x, y))
     {
         return;
@@ -98,7 +108,7 @@ void AND_TouchEvent(int actionType, int trackNum, int x, int y)
 
 int OS_PointerGetNumber()
 {
-    return 2;
+    return AND_MAX_TOUCH_POINTS;
 }
 
 void OS_PointerLock(bool bLock)
@@ -107,7 +117,7 @@ void OS_PointerLock(bool bLock)
 
 OSPointingDevice OS_PointerGetType(int deviceIndex)
 {
-    if (deviceIndex >= 0 && deviceIndex < 2)
+    if (deviceIndex >= 0 && deviceIndex < AND_MAX_TOUCH_POINTS)
         return OSPD_TouchScreen;
     return OSPD_Invalid;
 }

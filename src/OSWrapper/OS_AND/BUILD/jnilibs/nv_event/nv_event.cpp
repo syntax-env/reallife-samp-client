@@ -641,6 +641,21 @@ static jboolean NVEventTouchEvent(JNIEnv *env, jobject thiz, jint action, jint m
 static jboolean NVEventMultiTouchEvent4(JNIEnv *env, jobject thiz, jint action, jint count, jint mx1, jint my1,
                                         jint mx2, jint my2, jint mx3, jint my3, jint mx4, jint my4)
 {
+#ifdef SAMP_BUILD
+    NVEvent ev;
+    ev.m_type = NV_EVENT_MULTITOUCH4;
+    ev.m_data.m_multi4.m_action = action;
+    ev.m_data.m_multi4.m_activeMask = count;
+    ev.m_data.m_multi4.m_x[0] = mx1;
+    ev.m_data.m_multi4.m_y[0] = my1;
+    ev.m_data.m_multi4.m_x[1] = mx2;
+    ev.m_data.m_multi4.m_y[1] = my2;
+    ev.m_data.m_multi4.m_x[2] = mx3;
+    ev.m_data.m_multi4.m_y[2] = my3;
+    ev.m_data.m_multi4.m_x[3] = mx4;
+    ev.m_data.m_multi4.m_y[3] = my4;
+    NVEventInsertNewest(&s_eventQueue, &ev);
+#endif
     return true;
 }
 
