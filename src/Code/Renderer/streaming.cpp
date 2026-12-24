@@ -497,6 +497,26 @@ void CStreaming::RetryLoadFile(int32 ch)
         {
         case STATUS_ERROR:
             ms_channel[ch].attempts++;
+#ifdef SAMP_BUILD
+            if (ms_channel[ch].attempts > 3)
+            {
+                // Avoid infinite 100% CPU hang when an archive read permanently fails
+                for (int32 k = 0; k < 16; k++)
+                {
+                    int32 mid = ms_channel[ch].currentLoading[k];
+                    if (mid != -1)
+                    {
+                        RemoveModel(mid);
+                        ms_channel[ch].currentLoading[k] = -1;
+                    }
+                }
+                ms_channel[ch].status = STATUS_IDLE;
+                ms_channel[ch].loadSize = 0;
+                ms_channel[ch].attempts = 0;
+                ms_channelError = -1;
+                break;
+            }
+#endif
             cdStreamStatus = CdStreamGetStatus(ch);
             if (cdStreamStatus == CDSTREAM_STATUS_QUEUED)
                 break;
@@ -781,6 +801,10 @@ bool CStreaming::IsObjectInCdImage(int32 index)
 
 void CStreaming::RequestModel(int32 index, int32 flags)
 {
+#ifdef SAMP_BUILD
+    if (index < 0 || index >= RESOURCE_ID_LISTS)
+        return;
+#endif
     if (ms_aInfoForModel[index].GetStatus() == STRINFO_LOADREQUESTED)
     {
         if ((flags & STRFLAG_PRIORITY_LOAD) && !ms_aInfoForModel[index].IsFlagSet(STRFLAG_PRIORITY_LOAD))
@@ -821,9 +845,18 @@ void CStreaming::RequestModel(int32 index, int32 flags)
         if (index < RESOURCE_ID_TXD)
         {
             CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(index);
+#ifdef SAMP_BUILD
+            if (pModelInfo)
+            {
+                int32 animFileIndex = pModelInfo->GetAnimFileIndex();
+                if (animFileIndex >= 0 && animFileIndex < (RESOURCE_ID_RRR - RESOURCE_ID_IFP))
+                    RequestAnimations(animFileIndex, STRFLAG_FORCE_LOAD);
+            }
+#else
             int32 animFileIndex = pModelInfo->GetAnimFileIndex();
             if (animFileIndex != -1)
                 RequestAnimations(animFileIndex, STRFLAG_FORCE_LOAD);
+#endif
         }
         ms_aInfoForModel[index].AddToList(ms_pStartRequestedList);
         ms_numModelsRequested++;
@@ -840,6 +873,10 @@ void CStreaming::RequestModel(int32 index, int32 flags)
 
 void CStreaming::RemoveModel(int32 index)
 {
+#ifdef SAMP_BUILD
+    if (index < 0 || index >= RESOURCE_ID_LISTS)
+        return;
+#endif
     if (ms_aInfoForModel[index].GetStatus() == STRINFO_NOTLOADED)
         return;
 
