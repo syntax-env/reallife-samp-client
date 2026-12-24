@@ -30,6 +30,16 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   @override
+  void didUpdateWidget(covariant SettingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldAddr = '${oldWidget.state.serverHost}:${oldWidget.state.serverPort}';
+    final newAddr = '${widget.state.serverHost}:${widget.state.serverPort}';
+    if (oldAddr != newAddr && _serverCtrl.text == oldAddr) {
+      _serverCtrl.text = newAddr;
+    }
+  }
+
+  @override
   void dispose() {
     _serverCtrl.dispose();
     super.dispose();
@@ -69,7 +79,8 @@ class _SettingsTabState extends State<SettingsTab> {
   @override
   Widget build(BuildContext context) {
     final st = widget.state;
-    final normQuality = st.graphicsQuality == 'Medium' ? 'Med' : st.graphicsQuality;
+    final normQuality =
+        st.graphicsQuality == 'Medium' ? 'Med' : st.graphicsQuality;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
@@ -97,384 +108,408 @@ class _SettingsTabState extends State<SettingsTab> {
           ),
           const SizedBox(height: 12),
 
-          // Unified Refractive Workspace (Anti-Card Overuse: hairline 58/42 split)
+          // Unified Refractive Workspace (58/42 split on wide, stacked on narrow)
           Expanded(
             child: EditorialPanel(
               padding: const EdgeInsets.all(18),
               borderRadius: RLTokens.radiusMd,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Left (58%): Endpoint, Performance & Voice
-                  Expanded(
-                    flex: 58,
-                    child: SingleChildScrollView(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact =
+                      constraints.maxWidth < RLTokens.compactBreakpoint;
+                  final leftSection = _buildLeftControls(st, normQuality);
+                  final rightSection = _buildRightSystem(st, compact: compact);
+
+                  if (compact) {
+                    return SingleChildScrollView(
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text(
-                            'SERVER ENDPOINT',
-                            style: TextStyle(
-                              color: RLTokens.textMuted,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.2,
+                          leftSection,
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 16),
+                            child: Divider(
+                              height: 1,
+                              color: RLTokens.borderSubtle,
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: SizedBox(
-                                  height: RLTokens.minTouchTarget,
-                                  child: TextField(
-                                    controller: _serverCtrl,
-                                    onChanged: (_) {
-                                      if (_endpointError != null) {
-                                        setState(() => _endpointError = null);
-                                      }
-                                    },
-                                    onSubmitted: (_) => _applyServerAddress(),
-                                    style: const TextStyle(
-                                      color: RLTokens.textPrimary,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                      fontFeatures: [FontFeature.tabularFigures()],
-                                    ),
-                                    decoration: InputDecoration(
-                                      filled: true,
-                                      fillColor: RLTokens.surfaceInset,
-                                      contentPadding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 11,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                                        borderSide: const BorderSide(color: RLTokens.borderSubtle),
-                                      ),
-                                      enabledBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                                        borderSide: BorderSide(
-                                          color: _endpointError != null
-                                              ? RLTokens.statusDanger
-                                              : RLTokens.borderSubtle,
-                                        ),
-                                      ),
-                                      focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                                        borderSide: const BorderSide(color: RLTokens.accentGold),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              ScaleTap(
-                                onTap: _applyServerAddress,
-                                semanticLabel: 'Save server endpoint',
-                                child: Container(
-                                  height: RLTokens.minTouchTarget,
-                                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                                  decoration: BoxDecoration(
-                                    color: _endpointSaved
-                                        ? RLTokens.statusOnline
-                                        : RLTokens.ctaSurface,
-                                    borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    _endpointSaved ? 'SAVED' : 'APPLY',
-                                    style: const TextStyle(
-                                      color: RLTokens.textOnLight,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 0.7,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (_endpointError != null) ...[
-                            const SizedBox(height: 5),
-                            Text(
-                              _endpointError!,
-                              style: const TextStyle(
-                                color: RLTokens.statusDanger,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 14),
-
-                          const Text(
-                            'FRAME RATE LIMIT',
-                            style: TextStyle(
-                              color: RLTokens.textMuted,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          EditorialSegmented<int>(
-                            options: _fpsOptions,
-                            selected: _fpsOptions.contains(st.fpsLimit)
-                                ? st.fpsLimit
-                                : 60,
-                            labelBuilder: (v) => '$v FPS',
-                            onChanged: (v) =>
-                                LauncherBridge.instance.saveSettings(fpsLimit: v),
-                          ),
-                          const SizedBox(height: 14),
-
-                          const Text(
-                            'GRAPHICS PRESET',
-                            style: TextStyle(
-                              color: RLTokens.textMuted,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          EditorialSegmented<String>(
-                            options: _qualityOptions,
-                            selected: _qualityOptions.contains(normQuality)
-                                ? normQuality
-                                : 'High',
-                            labelBuilder: (v) => v,
-                            onChanged: (v) => LauncherBridge.instance.saveSettings(
-                              graphicsQuality: v == 'Med' ? 'Medium' : v,
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          const Divider(height: 1, color: RLTokens.borderSubtle),
-                          const SizedBox(height: 10),
-
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'SampVoice Audio',
-                                      style: TextStyle(
-                                        color: RLTokens.textPrimary,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      st.micPermissionGranted
-                                          ? 'Microphone active · 48 kHz Opus'
-                                          : 'Microphone permission required',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: st.micPermissionGranted
-                                            ? RLTokens.statusOnline
-                                            : RLTokens.accentGold,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Switch.adaptive(
-                                value: st.voiceEnabled,
-                                activeThumbColor: RLTokens.accentGold,
-                                onChanged: (v) {
-                                  LauncherBridge.instance
-                                      .saveSettings(voiceEnabled: v);
-                                  if (v && !st.micPermissionGranted) {
-                                    LauncherBridge.instance
-                                        .requestMicPermission();
-                                  }
-                                },
-                              ),
-                            ],
-                          ),
+                          rightSection,
                         ],
                       ),
-                    ),
-                  ),
+                    );
+                  }
 
-                  // Crisp 1px vertical architectural divider
-                  Container(
-                    width: 1,
-                    margin: const EdgeInsets.symmetric(horizontal: 18),
-                    color: RLTokens.borderSubtle,
-                  ),
-
-                  // Right (42%): System Telemetry & Maintenance Actions
-                  Expanded(
-                    flex: 42,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Text(
-                          'SYSTEM & GAME DATA',
-                          style: TextStyle(
-                            color: RLTokens.textMuted,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-
-                        _MetricRow(label: 'Client Build', value: 'v${st.appVersion}'),
-                        const Divider(height: 16, color: RLTokens.borderSubtle),
-                        _MetricRow(label: 'Platform', value: st.platform.toUpperCase()),
-                        const Divider(height: 16, color: RLTokens.borderSubtle),
-                        _MetricRow(
-                          label: 'Game Data',
-                          value: st.dataReady ? 'VERIFIED' : 'SYNC NEEDED',
-                          valueColor: st.dataReady
-                              ? RLTokens.statusOnline
-                              : RLTokens.accentGold,
-                        ),
-
-                        const Spacer(),
-
-                        ScaleTap(
-                          onTap: st.isSyncing
-                              ? null
-                              : () => LauncherBridge.instance.syncGameData(),
-                          semanticLabel: 'Verify or repair game files',
-                          child: Container(
-                            height: RLTokens.minTouchTarget,
-                            decoration: BoxDecoration(
-                              color: st.isSyncing
-                                  ? const Color(0x66F4F5F7)
-                                  : RLTokens.ctaSurface,
-                              borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: const [
-                                Icon(
-                                  Icons.verified_outlined,
-                                  color: RLTokens.textOnLight,
-                                  size: 17,
-                                ),
-                                SizedBox(width: 7),
-                                Text(
-                                  'VERIFY / REPAIR FILES',
-                                  style: TextStyle(
-                                    color: RLTokens.textOnLight,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 0.8,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-
-                        Row(
-                          children: [
-                            Expanded(
-                              child: ScaleTap(
-                                onTap: _handleClearCache,
-                                semanticLabel: 'Clear launcher cache',
-                                child: Container(
-                                  height: RLTokens.minTouchTarget,
-                                  decoration: BoxDecoration(
-                                    color: _cacheCleared
-                                        ? RLTokens.statusOnlineSoft
-                                        : RLTokens.statusDangerSoft,
-                                    borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                                    border: Border.all(
-                                      color: (_cacheCleared
-                                              ? RLTokens.statusOnline
-                                              : RLTokens.statusDanger)
-                                          .withValues(alpha: 0.45),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(
-                                        _cacheCleared
-                                            ? Icons.check_rounded
-                                            : Icons.cleaning_services_outlined,
-                                        color: _cacheCleared
-                                            ? RLTokens.statusOnline
-                                            : RLTokens.statusDanger,
-                                        size: 15,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        _cacheCleared ? 'CLEARED' : 'CACHE',
-                                        style: TextStyle(
-                                          color: _cacheCleared
-                                              ? RLTokens.statusOnline
-                                              : RLTokens.statusDanger,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: 0.7,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: ScaleTap(
-                                onTap: () => LauncherBridge.instance
-                                    .requestMicPermission(),
-                                semanticLabel: 'Check microphone permission',
-                                child: Container(
-                                  height: RLTokens.minTouchTarget,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0x14FFFFFF),
-                                    borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                                    border: Border.all(color: RLTokens.borderSubtle),
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: const [
-                                      Icon(
-                                        Icons.mic_none_rounded,
-                                        color: RLTokens.statusOnline,
-                                        size: 16,
-                                      ),
-                                      SizedBox(width: 5),
-                                      Text(
-                                        'MIC CHECK',
-                                        style: TextStyle(
-                                          color: RLTokens.textPrimary,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: 0.7,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        flex: 58,
+                        child: SingleChildScrollView(child: leftSection),
+                      ),
+                      Container(
+                        width: 1,
+                        margin: const EdgeInsets.symmetric(horizontal: 18),
+                        color: RLTokens.borderSubtle,
+                      ),
+                      Expanded(flex: 42, child: rightSection),
+                    ],
+                  );
+                },
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildLeftControls(LauncherState st, String normQuality) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'SERVER ENDPOINT',
+          style: TextStyle(
+            color: RLTokens.textMuted,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.2,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: RLTokens.minTouchTarget,
+                child: TextField(
+                  controller: _serverCtrl,
+                  onChanged: (_) {
+                    if (_endpointError != null) {
+                      setState(() => _endpointError = null);
+                    }
+                  },
+                  onSubmitted: (_) => _applyServerAddress(),
+                  style: const TextStyle(
+                    color: RLTokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: RLTokens.surfaceInset,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                      borderSide: const BorderSide(
+                        color: RLTokens.borderSubtle,
+                      ),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                      borderSide: BorderSide(
+                        color: _endpointError != null
+                            ? RLTokens.statusDanger
+                            : RLTokens.borderSubtle,
+                      ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                      borderSide: const BorderSide(color: RLTokens.accentGold),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ScaleTap(
+              onTap: _applyServerAddress,
+              semanticLabel: 'Save server endpoint',
+              child: Container(
+                height: RLTokens.minTouchTarget,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: _endpointSaved
+                      ? RLTokens.statusOnline
+                      : RLTokens.ctaSurface,
+                  borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  _endpointSaved ? 'SAVED' : 'APPLY',
+                  style: const TextStyle(
+                    color: RLTokens.textOnLight,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_endpointError != null) ...[
+          const SizedBox(height: 5),
+          Text(
+            _endpointError!,
+            style: const TextStyle(
+              color: RLTokens.statusDanger,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
+        const Text(
+          'FRAME RATE LIMIT',
+          style: TextStyle(
+            color: RLTokens.textMuted,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.2,
+          ),
+        ),
+        const SizedBox(height: 6),
+        EditorialSegmented<int>(
+          options: _fpsOptions,
+          selected: _fpsOptions.contains(st.fpsLimit) ? st.fpsLimit : 60,
+          labelBuilder: (v) => '$v FPS',
+          onChanged: (v) => LauncherBridge.instance.saveSettings(fpsLimit: v),
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          'GRAPHICS PRESET',
+          style: TextStyle(
+            color: RLTokens.textMuted,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.2,
+          ),
+        ),
+        const SizedBox(height: 6),
+        EditorialSegmented<String>(
+          options: _qualityOptions,
+          selected:
+              _qualityOptions.contains(normQuality) ? normQuality : 'High',
+          labelBuilder: (v) => v,
+          onChanged: (v) => LauncherBridge.instance.saveSettings(
+            graphicsQuality: v == 'Med' ? 'Medium' : v,
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Divider(height: 1, color: RLTokens.borderSubtle),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'SampVoice Audio',
+                    style: TextStyle(
+                      color: RLTokens.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    st.micPermissionGranted
+                        ? 'Microphone active · 48 kHz Opus'
+                        : 'Microphone permission required',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: st.micPermissionGranted
+                          ? RLTokens.statusOnline
+                          : RLTokens.accentGold,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Switch.adaptive(
+              value: st.voiceEnabled,
+              activeThumbColor: RLTokens.accentGold,
+              onChanged: (v) {
+                LauncherBridge.instance.saveSettings(voiceEnabled: v);
+                if (v && !st.micPermissionGranted) {
+                  LauncherBridge.instance.requestMicPermission();
+                }
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRightSystem(LauncherState st, {required bool compact}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'SYSTEM & GAME DATA',
+          style: TextStyle(
+            color: RLTokens.textMuted,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.2,
+          ),
+        ),
+        const SizedBox(height: 10),
+        _MetricRow(label: 'Client Build', value: 'v${st.appVersion}'),
+        const Divider(height: 16, color: RLTokens.borderSubtle),
+        _MetricRow(label: 'Platform', value: st.platform.toUpperCase()),
+        const Divider(height: 16, color: RLTokens.borderSubtle),
+        _MetricRow(
+          label: 'Game Data',
+          value: st.dataReady ? 'VERIFIED' : 'SYNC NEEDED',
+          valueColor:
+              st.dataReady ? RLTokens.statusOnline : RLTokens.accentGold,
+        ),
+        if (st.gamedataVersion.trim().isNotEmpty) ...[
+          const Divider(height: 16, color: RLTokens.borderSubtle),
+          _MetricRow(label: 'Data Version', value: st.gamedataVersion),
+        ],
+        if (st.dataDir.trim().isNotEmpty) ...[
+          const Divider(height: 16, color: RLTokens.borderSubtle),
+          Tooltip(
+            message: st.dataDir,
+            child: _MetricRow(label: 'Install Path', value: st.dataDir),
+          ),
+        ],
+        if (compact) const SizedBox(height: 16) else const Spacer(),
+        ScaleTap(
+          onTap: st.isSyncing
+              ? null
+              : () => LauncherBridge.instance.syncGameData(),
+          semanticLabel: 'Verify or repair game files',
+          child: Container(
+            height: RLTokens.minTouchTarget,
+            decoration: BoxDecoration(
+              color: st.isSyncing
+                  ? const Color(0x66F4F5F7)
+                  : RLTokens.ctaSurface,
+              borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: const [
+                Icon(
+                  Icons.verified_outlined,
+                  color: RLTokens.textOnLight,
+                  size: 17,
+                ),
+                SizedBox(width: 7),
+                Text(
+                  'VERIFY / REPAIR FILES',
+                  style: TextStyle(
+                    color: RLTokens.textOnLight,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: ScaleTap(
+                onTap: _handleClearCache,
+                semanticLabel: 'Clear launcher cache',
+                child: Container(
+                  height: RLTokens.minTouchTarget,
+                  decoration: BoxDecoration(
+                    color: _cacheCleared
+                        ? RLTokens.statusOnlineSoft
+                        : RLTokens.statusDangerSoft,
+                    borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                    border: Border.all(
+                      color: (_cacheCleared
+                              ? RLTokens.statusOnline
+                              : RLTokens.statusDanger)
+                          .withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        _cacheCleared
+                            ? Icons.check_rounded
+                            : Icons.cleaning_services_outlined,
+                        color: _cacheCleared
+                            ? RLTokens.statusOnline
+                            : RLTokens.statusDanger,
+                        size: 15,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _cacheCleared ? 'CLEARED' : 'CACHE',
+                        style: TextStyle(
+                          color: _cacheCleared
+                              ? RLTokens.statusOnline
+                              : RLTokens.statusDanger,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ScaleTap(
+                onTap: () => LauncherBridge.instance.requestMicPermission(),
+                semanticLabel: 'Check microphone permission',
+                child: Container(
+                  height: RLTokens.minTouchTarget,
+                  decoration: BoxDecoration(
+                    color: const Color(0x14FFFFFF),
+                    borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                    border: Border.all(color: RLTokens.borderSubtle),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: const [
+                      Icon(
+                        Icons.mic_none_rounded,
+                        color: RLTokens.statusOnline,
+                        size: 16,
+                      ),
+                      SizedBox(width: 5),
+                      Text(
+                        'MIC CHECK',
+                        style: TextStyle(
+                          color: RLTokens.textPrimary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -499,13 +534,19 @@ class _MetricRow extends StatelessWidget {
             fontWeight: FontWeight.w500,
           ),
         ),
-        Text(
-          value,
-          style: TextStyle(
-            color: valueColor ?? RLTokens.textPrimary,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w800,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              color: valueColor ?? RLTokens.textPrimary,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
       ],

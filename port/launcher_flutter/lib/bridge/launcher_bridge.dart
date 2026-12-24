@@ -18,6 +18,7 @@ class LauncherState {
   final bool serverOnline;
   final bool dataReady;
   final bool isSyncing;
+  final bool isLaunching;
   final double syncProgress;
   final String syncStatus;
   final String appVersion;
@@ -51,6 +52,7 @@ class LauncherState {
     this.serverOnline = false,
     this.dataReady = false,
     this.isSyncing = false,
+    this.isLaunching = false,
     this.syncProgress = 0.0,
     this.syncStatus = 'Ready to play',
     this.appVersion = '1.0.0',
@@ -85,6 +87,7 @@ class LauncherState {
     bool? serverOnline,
     bool? dataReady,
     bool? isSyncing,
+    bool? isLaunching,
     double? syncProgress,
     String? syncStatus,
     String? appVersion,
@@ -118,6 +121,7 @@ class LauncherState {
       serverOnline: serverOnline ?? this.serverOnline,
       dataReady: dataReady ?? this.dataReady,
       isSyncing: isSyncing ?? this.isSyncing,
+      isLaunching: isLaunching ?? this.isLaunching,
       syncProgress: syncProgress ?? this.syncProgress,
       syncStatus: syncStatus ?? this.syncStatus,
       appVersion: appVersion ?? this.appVersion,
@@ -154,6 +158,7 @@ class LauncherState {
       serverOnline: map['serverOnline'] as bool?,
       dataReady: map['dataReady'] as bool?,
       isSyncing: map['isSyncing'] as bool?,
+      isLaunching: map['isLaunching'] as bool?,
       syncProgress: (map['syncProgress'] as num?)?.toDouble(),
       syncStatus: map['syncStatus'] as String?,
       appVersion: map['appVersion'] as String?,
@@ -196,7 +201,14 @@ class LauncherBridge {
   final WindowsPcBackend _winBackend = WindowsPcBackend();
   bool get _isWindowsStandalone => !kIsWeb && !_attachedToNative && Platform.isWindows;
 
-  Future<void> initialize() async {
+  Future<void>? _initFuture;
+  Future<void> get ready => _initFuture ?? initialize();
+
+  Future<void> initialize() {
+    return _initFuture ??= _doInitialize();
+  }
+
+  Future<void> _doInitialize() async {
     try {
       final res = await _channel.invokeMapMethod<dynamic, dynamic>('getInitialState');
       if (res != null) {
@@ -336,11 +348,21 @@ class LauncherBridge {
     } catch (_) {}
   }
 
+  void dismissLaunchOverlay() {
+    if (state.value.isLaunching) {
+      state.value = state.value.copyWith(isLaunching: false);
+    }
+  }
+
   Future<void> startPlay(String nickname) async {
     final clean = nickname.trim();
-    state.value = state.value.copyWith(nickname: clean);
+    state.value = state.value.copyWith(
+      nickname: clean,
+      isLaunching: true,
+      syncStatus: 'Connecting as $clean to ${state.value.serverHost}:${state.value.serverPort}...',
+    );
     if (_isWindowsStandalone) {
-      state.value = state.value.copyWith(syncStatus: 'Launching gtasa.exe as $clean...');
+      await Future<void>.delayed(const Duration(milliseconds: 450));
       final err = await _winBackend.launchGame(
         nickname: clean,
         serverHost: state.value.serverHost,
@@ -350,14 +372,28 @@ class LauncherBridge {
         },
       );
       if (err != null) {
-        state.value = state.value.copyWith(syncStatus: err);
+        state.value = state.value.copyWith(isLaunching: false, syncStatus: err);
       } else {
-        state.value = state.value.copyWith(syncStatus: 'Game launched as $clean');
+        state.value = state.value.copyWith(syncStatus: 'Launching gtasa.exe as $clean...');
+        unawaited(
+          Future<void>.delayed(const Duration(milliseconds: 2200), () {
+            if (state.value.isLaunching) {
+              state.value = state.value.copyWith(
+                isLaunching: false,
+                syncStatus: 'Game launched as $clean',
+              );
+            }
+          }),
+        );
       }
       return;
     }
     if (!_attachedToNative) {
-      state.value = state.value.copyWith(syncStatus: 'Launching as $clean (Preview)...');
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      state.value = state.value.copyWith(
+        isLaunching: false,
+        syncStatus: 'Launching as $clean (Preview)...',
+      );
       return;
     }
     try {
@@ -366,7 +402,12 @@ class LauncherBridge {
         'serverHost': state.value.serverHost,
         'serverPort': state.value.serverPort,
       });
-    } catch (_) {}
+    } catch (e) {
+      state.value = state.value.copyWith(
+        isLaunching: false,
+        syncStatus: 'Launch error: $e',
+      );
+    }
   }
 
   Future<void> syncGameData() async {

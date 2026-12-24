@@ -55,29 +55,37 @@ class _CrashLogTabState extends State<CrashLogTab> {
   @override
   Widget build(BuildContext context) {
     final hasLog = _logText.trim().isNotEmpty;
+    final lineCount = hasLog ? _logText.trim().split('\n').length : 0;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Editorial Section Header + 44px Action Controls
-          Row(
+          // Responsive Editorial Section Header + 44px Action Controls
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
+                children: [
                   Text(
-                    'DIAGNOSTICS',
-                    style: TextStyle(
+                    hasLog
+                        ? 'DIAGNOSTICS  ·  $lineCount LINES'
+                        : 'DIAGNOSTICS',
+                    style: const TextStyle(
                       color: RLTokens.accentGold,
                       fontSize: 10.5,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 1.8,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
-                  SizedBox(height: 2),
-                  Text(
+                  const SizedBox(height: 2),
+                  const Text(
                     'CRASH LOGS',
                     style: TextStyle(
                       color: RLTokens.textPrimary,
@@ -88,103 +96,112 @@ class _CrashLogTabState extends State<CrashLogTab> {
                   ),
                 ],
               ),
-              const Spacer(),
-              ScaleTap(
-                onTap: _loadLog,
-                semanticLabel: 'Refresh crash logs',
-                child: SizedBox(
-                  height: RLTokens.minTouchTarget,
-                  child: EditorialPanel(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    borderRadius: RLTokens.radiusSm,
-                    child: Row(
-                      children: const [
-                        Icon(
-                          Icons.refresh_rounded,
-                          color: RLTokens.textSecondary,
-                          size: 16,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ScaleTap(
+                    onTap: _loadLog,
+                    semanticLabel: 'Refresh crash logs',
+                    child: SizedBox(
+                      height: RLTokens.minTouchTarget,
+                      child: EditorialPanel(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        borderRadius: RLTokens.radiusSm,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: const [
+                            Icon(
+                              Icons.refresh_rounded,
+                              color: RLTokens.textSecondary,
+                              size: 16,
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              'REFRESH',
+                              style: TextStyle(
+                                color: RLTokens.textPrimary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.7,
+                              ),
+                            ),
+                          ],
                         ),
-                        SizedBox(width: 6),
-                        Text(
-                          'REFRESH',
-                          style: TextStyle(
-                            color: RLTokens.textPrimary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.7,
+                      ),
+                    ),
+                  ),
+                  ScaleTap(
+                    onTap: hasLog ? _clearLog : null,
+                    semanticLabel: 'Clear crash logs',
+                    child: SizedBox(
+                      height: RLTokens.minTouchTarget,
+                      child: EditorialPanel(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        borderRadius: RLTokens.radiusSm,
+                        color: hasLog
+                            ? RLTokens.statusDangerSoft
+                            : RLTokens.surfaceCard,
+                        borderColor: hasLog
+                            ? RLTokens.statusDanger.withValues(alpha: 0.5)
+                            : RLTokens.borderSubtle,
+                        child: Center(
+                          child: Text(
+                            'CLEAR',
+                            style: TextStyle(
+                              color: hasLog
+                                  ? RLTokens.statusDanger
+                                  : RLTokens.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.7,
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ScaleTap(
-                onTap: hasLog ? _clearLog : null,
-                semanticLabel: 'Clear crash logs',
-                child: SizedBox(
-                  height: RLTokens.minTouchTarget,
-                  child: EditorialPanel(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    borderRadius: RLTokens.radiusSm,
-                    color: hasLog
-                        ? RLTokens.statusDangerSoft
-                        : RLTokens.surfaceCard,
-                    borderColor: hasLog
-                        ? RLTokens.statusDanger.withValues(alpha: 0.5)
-                        : RLTokens.borderSubtle,
-                    child: Center(
-                      child: Text(
-                        'CLEAR',
-                        style: TextStyle(
-                          color: hasLog
-                              ? RLTokens.statusDanger
-                              : RLTokens.textMuted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.7,
-                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ScaleTap(
-                onTap: hasLog ? _copyLog : null,
-                semanticLabel: 'Copy crash log to clipboard',
-                child: Container(
-                  height: RLTokens.minTouchTarget,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  decoration: BoxDecoration(
-                    color: hasLog
-                        ? (_copied ? RLTokens.statusOnline : RLTokens.ctaSurface)
-                        : const Color(0x26FFFFFF),
-                    borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _copied ? Icons.check_rounded : Icons.copy_rounded,
-                        size: 15,
-                        color: hasLog ? RLTokens.textOnLight : RLTokens.textMuted,
+                  ScaleTap(
+                    onTap: hasLog ? _copyLog : null,
+                    semanticLabel: 'Copy crash log to clipboard',
+                    child: Container(
+                      height: RLTokens.minTouchTarget,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      decoration: BoxDecoration(
+                        color: hasLog
+                            ? (_copied
+                                ? RLTokens.statusOnline
+                                : RLTokens.ctaSurface)
+                            : const Color(0x26FFFFFF),
+                        borderRadius: BorderRadius.circular(RLTokens.radiusSm),
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _copied ? 'COPIED' : 'COPY LOG',
-                        style: TextStyle(
-                          color: hasLog
-                              ? RLTokens.textOnLight
-                              : RLTokens.textMuted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.7,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _copied ? Icons.check_rounded : Icons.copy_rounded,
+                            size: 15,
+                            color: hasLog
+                                ? RLTokens.textOnLight
+                                : RLTokens.textMuted,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _copied ? 'COPIED' : 'COPY LOG',
+                            style: TextStyle(
+                              color: hasLog
+                                  ? RLTokens.textOnLight
+                                  : RLTokens.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.7,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),

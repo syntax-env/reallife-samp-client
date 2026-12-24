@@ -82,7 +82,11 @@ else()
   set(OPUS_DIR "${opus_SOURCE_DIR}")
 endif()
 
+file(GLOB IOS_APP_ICONS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/icons/*.png")
+set_source_files_properties(${IOS_APP_ICONS} PROPERTIES MACOSX_PACKAGE_LOCATION ".")
+
 add_executable(RealLifeSA MACOSX_BUNDLE
+  ${IOS_APP_ICONS}
   ${GAME_SOURCES}
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/OSWrapperIOS.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/IOSApp.mm"

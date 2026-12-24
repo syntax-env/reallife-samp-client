@@ -32,9 +32,9 @@ class EditorialPanel extends StatelessWidget {
         boxShadow: elevated
             ? const [
                 BoxShadow(
-                  color: Color(0x5205060A),
-                  blurRadius: 24,
-                  offset: Offset(0, 10),
+                  color: Color(0x5A05060A),
+                  blurRadius: 28,
+                  offset: Offset(0, 12),
                 ),
               ]
             : null,
@@ -56,10 +56,10 @@ class EditorialPanel extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0x12FFFFFF),
+                  Color(0x16FFFFFF),
                   Color(0x00FFFFFF),
                 ],
-                stops: [0.0, 0.28],
+                stops: [0.0, 0.30],
               ),
             ),
             child: child,
@@ -70,17 +70,20 @@ class EditorialPanel extends StatelessWidget {
   }
 }
 
-/// Tactile press-scale wrapper with subtle physical push & iOS haptic click.
+/// Tactile press-scale wrapper with pointer cursor, hover highlight,
+/// keyboard focus ring, and subtle physical push.
 class ScaleTap extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
   final String? semanticLabel;
+  final double focusBorderRadius;
 
   const ScaleTap({
     super.key,
     required this.child,
     this.onTap,
     this.semanticLabel,
+    this.focusBorderRadius = RLTokens.radiusSm,
   });
 
   @override
@@ -89,21 +92,13 @@ class ScaleTap extends StatefulWidget {
 
 class _ScaleTapState extends State<ScaleTap> {
   bool _pressed = false;
+  bool _hovered = false;
+  bool _focused = false;
 
-  void _handleTapDown(TapDownDetails _) {
+  void _trigger() {
     if (widget.onTap == null) return;
-    setState(() => _pressed = true);
-  }
-
-  void _handleTapUp(TapUpDetails _) {
-    if (widget.onTap == null) return;
-    setState(() => _pressed = false);
     HapticFeedback.selectionClick();
     widget.onTap?.call();
-  }
-
-  void _handleTapCancel() {
-    if (_pressed) setState(() => _pressed = false);
   }
 
   @override
@@ -111,19 +106,58 @@ class _ScaleTapState extends State<ScaleTap> {
     final disabled = widget.onTap == null;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
 
-    Widget content = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: disabled ? null : _handleTapDown,
-      onTapUp: disabled ? null : _handleTapUp,
-      onTapCancel: _handleTapCancel,
-      child: AnimatedScale(
-        scale: (_pressed && !reducedMotion) ? 0.975 : 1.0,
-        duration: const Duration(milliseconds: 100),
-        curve: Curves.easeOut,
-        child: AnimatedOpacity(
-          opacity: disabled ? 0.55 : (_pressed ? 0.9 : 1.0),
+    Widget content = FocusableActionDetector(
+      enabled: !disabled,
+      mouseCursor: disabled
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      onShowHoverHighlight: (h) {
+        if (_hovered != h) setState(() => _hovered = h);
+      },
+      onShowFocusHighlight: (f) {
+        if (_focused != f) setState(() => _focused = f);
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            _trigger();
+            return null;
+          },
+        ),
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: disabled ? null : (_) => setState(() => _pressed = true),
+        onTapUp: disabled
+            ? null
+            : (_) {
+                setState(() => _pressed = false);
+                _trigger();
+              },
+        onTapCancel: () {
+          if (_pressed) setState(() => _pressed = false);
+        },
+        child: AnimatedScale(
+          scale: (_pressed && !reducedMotion) ? 0.978 : 1.0,
           duration: const Duration(milliseconds: 100),
-          child: widget.child,
+          curve: Curves.easeOut,
+          child: AnimatedContainer(
+            duration: RLTokens.fast,
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(widget.focusBorderRadius),
+              color: (!disabled && _hovered && !_pressed)
+                  ? const Color(0x0FFFFFFF)
+                  : Colors.transparent,
+              border: _focused
+                  ? Border.all(color: RLTokens.borderFocus, width: 1.5)
+                  : null,
+            ),
+            child: AnimatedOpacity(
+              opacity: disabled ? 0.52 : (_pressed ? 0.90 : 1.0),
+              duration: const Duration(milliseconds: 100),
+              child: widget.child,
+            ),
+          ),
         ),
       ),
     );
@@ -264,8 +298,7 @@ class _SkeletonShimmerState extends State<SkeletonShimmer>
 
   @override
   Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    if (reducedMotion) {
+    if (MediaQuery.disableAnimationsOf(context)) {
       return Container(
         width: widget.width,
         height: widget.height,
@@ -312,7 +345,7 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     super.initState();
     _bgMotion = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 26),
+      duration: const Duration(seconds: 28),
     )..repeat(reverse: true);
   }
 
@@ -337,7 +370,7 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     return AnimatedBuilder(
       animation: _bgMotion,
       builder: (context, child) {
-        final scale = 1.0 + (_bgMotion.value * 0.045);
+        final scale = 1.0 + (_bgMotion.value * 0.04);
         return Transform.scale(scale: scale, child: child);
       },
       child: img,
@@ -357,7 +390,8 @@ class RailNavItem {
   });
 }
 
-/// Calibrated Vertical Navigation Rail with >= 48x48 touch targets and amber indicator.
+/// Calibrated Vertical Navigation Rail with >= 48x48 touch targets, hover/focus
+/// states, amber active indicator, and compact-height safety.
 class ConsoleSidebarRail extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
@@ -385,167 +419,86 @@ class ConsoleSidebarRail extends StatelessWidget {
               right: BorderSide(color: RLTokens.borderSubtle, width: 1),
             ),
           ),
-          child: Column(
-            children: [
-              const SizedBox(height: 14),
-              // Minimal Editorial RL Monogram (no neon glow)
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: RLTokens.bgElevated,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: RLTokens.borderActive, width: 1.2),
-                ),
-                alignment: Alignment.center,
-                child: const Text(
-                  'RL',
-                  style: TextStyle(
-                    color: RLTokens.accentGold,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.4,
-                  ),
-                ),
-              ),
-
-              const Spacer(),
-
-              // Navigation Items (54x50 touch targets)
-              ...List.generate(items.length, (i) {
-                final item = items[i];
-                final active = i == selectedIndex;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Semantics(
-                    button: true,
-                    selected: active,
-                    label: item.label,
-                    child: GestureDetector(
-                      onTap: () {
-                        if (!active) {
-                          HapticFeedback.selectionClick();
-                          onSelected(i);
-                        }
-                      },
-                      behavior: HitTestBehavior.opaque,
-                      child: SizedBox(
-                        width: 78,
-                        height: 52,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            // Left active indicator bar
-                            Positioned(
-                              left: 0,
-                              child: AnimatedContainer(
-                                duration: RLTokens.smooth,
-                                curve: RLTokens.easeOut,
-                                width: active ? 3 : 0,
-                                height: active ? 26 : 0,
-                                decoration: const BoxDecoration(
-                                  color: RLTokens.accentGold,
-                                  borderRadius: BorderRadius.horizontal(
-                                    right: Radius.circular(3),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            AnimatedContainer(
-                              duration: RLTokens.fast,
-                              width: 56,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                color: active
-                                    ? const Color(0x1CFFFFFF)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(11),
-                                border: active
-                                    ? Border.all(
-                                        color: RLTokens.borderSubtle,
-                                        width: 1,
-                                      )
-                                    : null,
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Stack(
-                                    clipBehavior: Clip.none,
-                                    children: [
-                                      Icon(
-                                        item.icon,
-                                        size: 20,
-                                        color: active
-                                            ? RLTokens.textPrimary
-                                            : RLTokens.textMuted,
-                                      ),
-                                      if (item.hasAlertDot)
-                                        Positioned(
-                                          top: -2,
-                                          right: -4,
-                                          child: Container(
-                                            width: 7,
-                                            height: 7,
-                                            decoration: const BoxDecoration(
-                                              color: RLTokens.statusDanger,
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    item.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      fontWeight: active
-                                          ? FontWeight.w800
-                                          : FontWeight.w600,
-                                      letterSpacing: 0.6,
-                                      color: active
-                                          ? RLTokens.textPrimary
-                                          : RLTokens.textMuted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final compactHeight = constraints.maxHeight < 380;
+              return Column(
+                children: [
+                  SizedBox(height: compactHeight ? 8 : 14),
+                  // Real Life Roleplay Brand Emblem
+                  Container(
+                    width: 44,
+                    height: 44,
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                      color: RLTokens.bgElevated,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: RLTokens.borderMedium,
+                        width: 1.0,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Image.asset(
+                      'assets/images/rl_logo.png',
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Text(
+                        'RL',
+                        style: TextStyle(
+                          color: RLTokens.accentGold,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.4,
                         ),
                       ),
                     ),
                   ),
-                );
-              }),
-
-              const Spacer(),
-
-              // Bottom Discord Shortcut (44x44 minimum touch target)
-              ScaleTap(
-                onTap: onDiscordTap,
-                semanticLabel: 'Open Discord Community',
-                child: Container(
-                  width: RLTokens.minTouchTarget,
-                  height: RLTokens.minTouchTarget,
-                  decoration: BoxDecoration(
-                    color: const Color(0x14FFFFFF),
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: RLTokens.borderSubtle),
+                  Expanded(
+                    child: Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: List.generate(items.length, (i) {
+                            return _RailButton(
+                              item: items[i],
+                              active: i == selectedIndex,
+                              compact: compactHeight,
+                              onTap: () => onSelected(i),
+                            );
+                          }),
+                        ),
+                      ),
+                    ),
                   ),
-                  alignment: Alignment.center,
-                  child: const Icon(
-                    Icons.forum_rounded,
-                    color: RLTokens.textSecondary,
-                    size: 19,
+                  // Bottom Discord Shortcut (44x44 minimum touch target)
+                  Tooltip(
+                    message: 'Discord Community',
+                    child: ScaleTap(
+                      onTap: onDiscordTap,
+                      semanticLabel: 'Open Discord Community',
+                      focusBorderRadius: 11,
+                      child: Container(
+                        width: RLTokens.minTouchTarget,
+                        height: RLTokens.minTouchTarget,
+                        decoration: BoxDecoration(
+                          color: const Color(0x14FFFFFF),
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(color: RLTokens.borderSubtle),
+                        ),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          Icons.forum_rounded,
+                          color: RLTokens.textSecondary,
+                          size: 19,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              const SizedBox(height: 14),
-            ],
+                  SizedBox(height: compactHeight ? 8 : 14),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -553,7 +506,167 @@ class ConsoleSidebarRail extends StatelessWidget {
   }
 }
 
-/// Editorial segmented selector with 44px touch height and crisp active contrast.
+class _RailButton extends StatefulWidget {
+  final RailNavItem item;
+  final bool active;
+  final bool compact;
+  final VoidCallback onTap;
+
+  const _RailButton({
+    required this.item,
+    required this.active,
+    required this.compact,
+    required this.onTap,
+  });
+
+  @override
+  State<_RailButton> createState() => _RailButtonState();
+}
+
+class _RailButtonState extends State<_RailButton> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  void _activate() {
+    if (!widget.active) {
+      HapticFeedback.selectionClick();
+      widget.onTap();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.active;
+    final tileHeight = widget.compact ? 46.0 : 52.0;
+
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
+      child: Semantics(
+        button: true,
+        selected: active,
+        label: widget.item.label,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          onShowHoverHighlight: (h) {
+            if (_hovered != h) setState(() => _hovered = h);
+          },
+          onShowFocusHighlight: (f) {
+            if (_focused != f) setState(() => _focused = f);
+          },
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                _activate();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            onTap: _activate,
+            behavior: HitTestBehavior.opaque,
+            child: SizedBox(
+              width: 78,
+              height: tileHeight,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned(
+                    left: 0,
+                    child: AnimatedContainer(
+                      duration: RLTokens.smooth,
+                      curve: RLTokens.easeOut,
+                      width: active ? 3 : 0,
+                      height: active ? 26 : 0,
+                      decoration: const BoxDecoration(
+                        color: RLTokens.accentGold,
+                        borderRadius: BorderRadius.horizontal(
+                          right: Radius.circular(3),
+                        ),
+                      ),
+                    ),
+                  ),
+                  AnimatedContainer(
+                    duration: RLTokens.fast,
+                    width: 56,
+                    height: tileHeight - 4,
+                    decoration: BoxDecoration(
+                      color: active
+                          ? const Color(0x1EFFFFFF)
+                          : (_hovered
+                              ? RLTokens.surfaceHover
+                              : Colors.transparent),
+                      borderRadius: BorderRadius.circular(11),
+                      border: _focused
+                          ? Border.all(color: RLTokens.borderFocus, width: 1.4)
+                          : (active
+                              ? Border.all(
+                                  color: RLTokens.borderMedium,
+                                  width: 1,
+                                )
+                              : null),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Icon(
+                              widget.item.icon,
+                              size: 20,
+                              color: active
+                                  ? RLTokens.accentGold
+                                  : (_hovered
+                                      ? RLTokens.textPrimary
+                                      : RLTokens.textMuted),
+                            ),
+                            if (widget.item.hasAlertDot)
+                              Positioned(
+                                top: -2,
+                                right: -4,
+                                child: Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: const BoxDecoration(
+                                    color: RLTokens.statusDanger,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          widget.item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: active
+                                ? FontWeight.w800
+                                : FontWeight.w600,
+                            letterSpacing: 0.6,
+                            color: active
+                                ? RLTokens.textPrimary
+                                : (_hovered
+                                    ? RLTokens.textSecondary
+                                    : RLTokens.textMuted),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Editorial segmented selector with 44px touch height, pointer cursor, and hover feedback.
 class EditorialSegmented<T> extends StatelessWidget {
   final List<T> options;
   final T selected;
@@ -582,37 +695,252 @@ class EditorialSegmented<T> extends StatelessWidget {
         children: options.map((opt) {
           final active = opt == selected;
           return Expanded(
-            child: GestureDetector(
+            child: _SegmentOption(
+              label: labelBuilder(opt),
+              active: active,
               onTap: () {
                 if (!active) {
                   HapticFeedback.selectionClick();
                   onChanged(opt);
                 }
               },
-              behavior: HitTestBehavior.opaque,
-              child: AnimatedContainer(
-                duration: RLTokens.fast,
-                curve: RLTokens.easeOut,
-                decoration: BoxDecoration(
-                  color: active ? RLTokens.ctaSurface : Colors.transparent,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  labelBuilder(opt),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: active ? RLTokens.textOnLight : RLTokens.textSecondary,
-                  ),
-                ),
-              ),
             ),
           );
         }).toList(),
+      ),
+    );
+  }
+}
+
+class _SegmentOption extends StatefulWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _SegmentOption({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  State<_SegmentOption> createState() => _SegmentOptionState();
+}
+
+class _SegmentOptionState extends State<_SegmentOption> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: RLTokens.fast,
+          curve: RLTokens.easeOut,
+          decoration: BoxDecoration(
+            color: widget.active
+                ? RLTokens.ctaSurface
+                : (_hovered ? RLTokens.surfaceHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            widget.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: widget.active ? FontWeight.w800 : FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: widget.active
+                  ? RLTokens.textOnLight
+                  : (_hovered ? RLTokens.textPrimary : RLTokens.textSecondary),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Full-bleed refractive loading screen used on launcher boot and game launch.
+class LauncherLoadingOverlay extends StatefulWidget {
+  final String eyebrow;
+  final String title;
+  final String subtitle;
+  final double? progress;
+  final VoidCallback? onCancel;
+
+  const LauncherLoadingOverlay({
+    super.key,
+    required this.eyebrow,
+    required this.title,
+    required this.subtitle,
+    this.progress,
+    this.onCancel,
+  });
+
+  @override
+  State<LauncherLoadingOverlay> createState() => _LauncherLoadingOverlayState();
+}
+
+class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+
+    final logo = SizedBox(
+      width: 88,
+      height: 88,
+      child: Image.asset(
+        'assets/images/rl_logo.png',
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => Container(
+          decoration: BoxDecoration(
+            color: RLTokens.bgElevated,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: RLTokens.borderActive),
+          ),
+          alignment: Alignment.center,
+          child: const Text(
+            'RL',
+            style: TextStyle(
+              color: RLTokens.accentGold,
+              fontSize: 28,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return ColoredBox(
+      color: const Color(0xEB0A0B0F),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (reducedMotion)
+                      logo
+                    else
+                      AnimatedBuilder(
+                        animation: _pulse,
+                        builder: (context, child) {
+                          final scale = 0.98 +
+                              (Curves.easeInOut.transform(_pulse.value) * 0.04);
+                          return Transform.scale(scale: scale, child: child);
+                        },
+                        child: logo,
+                      ),
+                    const SizedBox(height: 18),
+                    Text(
+                      widget.eyebrow,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: RLTokens.accentGold,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 2.2,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      widget.title,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: RLTokens.textPrimary,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.4,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      widget.subtitle,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: RLTokens.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: widget.progress?.clamp(0.0, 1.0),
+                        minHeight: 3,
+                        backgroundColor: const Color(0x24FFFFFF),
+                        valueColor: const AlwaysStoppedAnimation<Color>(
+                          RLTokens.accentGold,
+                        ),
+                      ),
+                    ),
+                    if (widget.onCancel != null) ...[
+                      const SizedBox(height: 18),
+                      ScaleTap(
+                        onTap: widget.onCancel,
+                        semanticLabel: 'Hide loading screen',
+                        child: Container(
+                          height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          decoration: BoxDecoration(
+                            color: const Color(0x14FFFFFF),
+                            borderRadius: BorderRadius.circular(RLTokens.radiusSm),
+                            border: Border.all(color: RLTokens.borderSubtle),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            'HIDE',
+                            style: TextStyle(
+                              color: RLTokens.textSecondary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

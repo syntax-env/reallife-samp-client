@@ -45,6 +45,7 @@ flutter:
 
   assets:
     - assets/images/bg_launcher_cinematic.jpg
+    - assets/images/rl_logo.png
 
   # To add Flutter specific assets to your application, add an assets section,
   # like this:
