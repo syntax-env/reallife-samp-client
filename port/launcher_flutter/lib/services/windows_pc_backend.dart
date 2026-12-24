@@ -30,7 +30,8 @@ class WindowsPcBackend {
   String nickname = 'Player_RL';
   String serverHost = '127.0.0.1';
   int serverPort = 7777;
-  String apiBaseUrl = 'http://127.0.0.1:8080';
+  static const String defaultApiBaseUrl = 'http://199.119.136.178:15070';
+  String apiBaseUrl = defaultApiBaseUrl;
   int fpsLimit = 60;
   String graphicsQuality = 'High';
   bool voiceEnabled = true;
@@ -60,7 +61,12 @@ class WindowsPcBackend {
         nickname = (map['nickname'] as String?) ?? nickname;
         serverHost = (map['serverHost'] as String?) ?? serverHost;
         serverPort = (map['serverPort'] as num?)?.toInt() ?? serverPort;
-        apiBaseUrl = (map['apiBaseUrl'] as String?) ?? apiBaseUrl;
+        final savedApi = (map['apiBaseUrl'] as String?)?.trim() ?? '';
+        if (savedApi.isNotEmpty &&
+            savedApi != 'http://127.0.0.1:8080' &&
+            savedApi != 'http://localhost:8080') {
+          apiBaseUrl = savedApi;
+        }
         dataDir = (map['dataDir'] as String?) ?? '';
         gtasaExePath = (map['gtasaExePath'] as String?) ?? '';
         fpsLimit = (map['fpsLimit'] as num?)?.toInt() ?? fpsLimit;

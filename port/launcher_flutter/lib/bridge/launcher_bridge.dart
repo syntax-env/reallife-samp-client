@@ -63,7 +63,7 @@ class LauncherState {
     this.updateUrl = '',
     this.maintenance = false,
     this.maintenanceMessage = '',
-    this.apiBaseUrl = 'http://127.0.0.1:8080',
+    this.apiBaseUrl = 'http://199.119.136.178:15070',
     this.dataDir = '',
     this.gamedataVersion = '',
     this.fpsLimit = 60,
