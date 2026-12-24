@@ -103,8 +103,8 @@ char *CFileLoader::LoadLine(u_native fid)
 
     for (linePosn = 0; ms_line[linePosn] != '\0'; linePosn++)
     {
-#ifdef GTASA_WINDOWS
-        // On x86_64 Windows, char is signed, so Latin-1 0xA3 ('£', melee prefix in weapon.dat)
+#if defined(GTASA_WINDOWS) || defined(GTASA_IOS)
+        // On x86_64 Windows and arm64 iOS, char is signed, so Latin-1 0xA3 ('£', melee prefix in weapon.dat)
         // is negative (< ' ') and was being wiped to space, breaking ALL melee weapons & fist!
         if ((unsigned char)ms_line[linePosn] < ' ' || ms_line[linePosn] == ',')
 #else
@@ -114,7 +114,7 @@ char *CFileLoader::LoadLine(u_native fid)
     }
 
     // skip the leading blanks (the line table's columns fit a while loop)
-#ifdef GTASA_WINDOWS
+#if defined(GTASA_WINDOWS) || defined(GTASA_IOS)
     while ((unsigned char)*pLineStart <= ' ' && *pLineStart != '\0')
 #else
     while (*pLineStart <= ' ' && *pLineStart != '\0')
@@ -149,7 +149,7 @@ char *CFileLoader::LoadLine(uint8 **ppData, int32 &size)
     *pLineStart = '\0';
 
     pLineStart = (char *)PC_Scratch;
-#ifdef GTASA_WINDOWS
+#if defined(GTASA_WINDOWS) || defined(GTASA_IOS)
     while ((unsigned char)*pLineStart <= ' ' && *pLineStart != '\0')
 #else
     while (*pLineStart <= ' ' && *pLineStart != '\0')

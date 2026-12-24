@@ -459,7 +459,9 @@ static void *GameThreadMain(void *arg)
 
     // 1. Check Documents/ directly
     if (docsDir && [self directoryHasGameData:docsDir]) {
-        printf("[GTASA-iOS] Found game data in Documents/: %s\n", docsDir.UTF8String);
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:docsDir error:nil];
+        printf("[GTASA-iOS] Found game data in Documents/: %s (entries: %s)\n",
+               docsDir.UTF8String, [[entries componentsJoinedByString:@", "] UTF8String]);
         return docsDir;
     }
 

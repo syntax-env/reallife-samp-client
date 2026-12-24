@@ -138,6 +138,10 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     }
 
     fd = CFileMgr::OpenFile(pDatFilename, "r");
+#ifdef SAMP_BUILD
+    if (!fd)
+        printf("[GTASA] ERROR: CFileLoader::LoadLevel failed to open '%s'\n", pDatFilename ? pDatFilename : "(null)");
+#endif
 
     while ((pLine = LoadLine(fd)) != NULL)
     {
@@ -410,6 +414,10 @@ void CFileLoader::LoadObjectTypes(const char *pFilename)
     int32 index;
 
     u_native id = CFileMgr::OpenFile(pFilename, "rb");
+#ifdef SAMP_BUILD
+    if (!id)
+        printf("[GTASA] ERROR: CFileLoader::LoadObjectTypes failed to open '%s'\n", pFilename ? pFilename : "(null)");
+#endif
 
     char strFilename[255];
     strcpy(strFilename, pFilename);
@@ -2830,7 +2838,14 @@ void CVehicleModelInfo::SetupCommonData()
     for (int i = 0; i < 36; i++)
     {
         CBaseModelInfo *pModel = CModelInfo::GetModelInfo(infos[i].name, MODEL_VEHICLE_FIRST, 630);
+#ifdef SAMP_BUILD
+        if (pModel)
+            ((CVehicleModelInfo *)pModel)->AddRemap(infos[i].texture);
+        else
+            printf("[GTASA] WARNING: SetupCommonData: vehicle model '%s' not found in 400..630 (check data/default.dat & data/vehicles.ide)\n", infos[i].name);
+#else
         ((CVehicleModelInfo *)pModel)->AddRemap(infos[i].texture);
+#endif
     }
 }
 
