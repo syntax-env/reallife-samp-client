@@ -190,6 +190,10 @@ bool CFileMgr::Seek(u_native id, int32 offset, int32 origin)
 
 bool CFileMgr::ReadLine(u_native id, char *pLine, int32 maxLen)
 {
+#ifdef SAMP_BUILD
+    if (!id || !pLine || maxLen <= 1)
+        return false;
+#endif
     int curFilePos = OS_FileGetPosition((OSFile)id);
     OSFileError err = OS_FileRead((OSFile)id, pLine, maxLen - 1);
 
