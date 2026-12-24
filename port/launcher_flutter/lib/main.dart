@@ -199,24 +199,17 @@ class _LauncherShellState extends State<LauncherShell> {
                           child: AnimatedSwitcher(
                             duration: reducedMotion
                                 ? Duration.zero
-                                : RLTokens.smooth,
-                            switchInCurve: RLTokens.easeOut,
-                            switchOutCurve: Curves.easeIn,
+                                : const Duration(milliseconds: 160),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
                             transitionBuilder: (child, animation) {
                               if (reducedMotion) return child;
-                              final slide = Tween<Offset>(
-                                begin: const Offset(0, 0.018),
-                                end: Offset.zero,
-                              ).animate(animation);
                               return FadeTransition(
                                 opacity: animation,
-                                child: SlideTransition(
-                                  position: slide,
-                                  child: child,
-                                ),
+                                child: child,
                               );
                             },
-                            child: KeyedSubtree(
+                            child: RepaintBoundary(
                               key: ValueKey<int>(_tabIndex),
                               child: _buildTab(st),
                             ),

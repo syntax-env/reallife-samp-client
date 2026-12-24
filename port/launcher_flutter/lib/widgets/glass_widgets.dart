@@ -1,10 +1,10 @@
-import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../theme/rl_tokens.dart';
 
-/// Frosted midnight-slate surface with subtle top specular hairline.
-/// Zero neon outer glow; soft dark elevation shadow only when requested.
+/// High-performance frosted-look midnight-slate surface.
+/// Uses crisp alpha-blended slate + top specular hairline instead of per-frame
+/// BackdropFilter GPU blur passes so all animations stay locked at 60–120 FPS.
 class GlassSurface extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -27,51 +27,40 @@ class GlassSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(borderRadius);
     return Container(
+      padding: padding,
       decoration: BoxDecoration(
+        color: color ?? const Color(0xE8121723),
         borderRadius: radius,
+        border: Border.all(
+          color: borderColor ?? RLTokens.borderSubtle,
+          width: 1.0,
+        ),
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0x14FFFFFF),
+            Color(0x00FFFFFF),
+          ],
+          stops: [0.0, 0.24],
+        ),
         boxShadow: elevated
             ? const [
                 BoxShadow(
-                  color: Color(0x5204060A),
-                  blurRadius: 28,
-                  offset: Offset(0, 12),
+                  color: Color(0x4D04060A),
+                  blurRadius: 20,
+                  offset: Offset(0, 8),
                 ),
               ]
             : null,
       ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: color ?? RLTokens.surfaceCard,
-              borderRadius: radius,
-              border: Border.all(
-                color: borderColor ?? RLTokens.borderSubtle,
-                width: 1.0,
-              ),
-              gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x12FFFFFF),
-                  Color(0x00FFFFFF),
-                ],
-                stops: [0.0, 0.25],
-              ),
-            ),
-            child: child,
-          ),
-        ),
-      ),
+      child: child,
     );
   }
 }
 
-/// Tactile interactive wrapper with pointer cursor, hover wash, keyboard focus ring,
-/// and subtle press scale.
+/// Lightweight tactile interactive wrapper with pointer cursor, crisp hover
+/// highlight, keyboard focus ring, and fast press scale (single implicit tween).
 class ScaleTap extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -106,6 +95,29 @@ class _ScaleTapState extends State<ScaleTap> {
     final disabled = widget.onTap == null;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
 
+    Widget inner = DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(widget.focusBorderRadius),
+        color: (!disabled && _hovered && !_pressed)
+            ? const Color(0x12FFFFFF)
+            : Colors.transparent,
+        border: _focused
+            ? Border.all(color: RLTokens.borderFocus, width: 1.5)
+            : null,
+      ),
+      child: disabled ? Opacity(opacity: 0.48, child: widget.child) : widget.child,
+    );
+
+    if (!reducedMotion) {
+      inner = AnimatedScale(
+        scale: _pressed ? 0.975 : 1.0,
+        duration: const Duration(milliseconds: 80),
+        curve: Curves.easeOutCubic,
+        child: inner,
+      );
+    }
+
     Widget content = FocusableActionDetector(
       enabled: !disabled,
       mouseCursor: disabled
@@ -137,28 +149,7 @@ class _ScaleTapState extends State<ScaleTap> {
         onTapCancel: () {
           if (_pressed) setState(() => _pressed = false);
         },
-        child: AnimatedScale(
-          scale: (_pressed && !reducedMotion) ? 0.98 : 1.0,
-          duration: const Duration(milliseconds: 95),
-          curve: Curves.easeOut,
-          child: AnimatedContainer(
-            duration: RLTokens.fast,
-            foregroundDecoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(widget.focusBorderRadius),
-              color: (!disabled && _hovered && !_pressed)
-                  ? const Color(0x10FFFFFF)
-                  : Colors.transparent,
-              border: _focused
-                  ? Border.all(color: RLTokens.borderFocus, width: 1.5)
-                  : null,
-            ),
-            child: AnimatedOpacity(
-              opacity: disabled ? 0.50 : (_pressed ? 0.90 : 1.0),
-              duration: const Duration(milliseconds: 95),
-              child: widget.child,
-            ),
-          ),
-        ),
+        child: inner,
       ),
     );
 
@@ -175,7 +166,7 @@ class _ScaleTapState extends State<ScaleTap> {
   }
 }
 
-/// Isolated perpetual breathing indicator dot (zero parent rebuilds).
+/// Isolated RepaintBoundary status dot with gentle opacity breathing.
 class LiveStatusDot extends StatefulWidget {
   final Color color;
   final double size;
@@ -199,7 +190,7 @@ class _LiveStatusDotState extends State<LiveStatusDot>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1900),
+      duration: const Duration(milliseconds: 2200),
     )..repeat(reverse: true);
   }
 
@@ -211,55 +202,28 @@ class _LiveStatusDotState extends State<LiveStatusDot>
 
   @override
   Widget build(BuildContext context) {
+    final dot = Container(
+      width: widget.size,
+      height: widget.size,
+      decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
+    );
+
     if (MediaQuery.disableAnimationsOf(context)) {
-      return Container(
-        width: widget.size,
-        height: widget.size,
-        decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
-      );
+      return dot;
     }
 
-    return SizedBox(
-      width: widget.size * 2.0,
-      height: widget.size * 2.0,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          AnimatedBuilder(
-            animation: _ctrl,
-            builder: (context, _) {
-              final t = Curves.easeInOut.transform(_ctrl.value);
-              return Transform.scale(
-                scale: 1.0 + (t * 0.9),
-                child: Opacity(
-                  opacity: (1.0 - t) * 0.36,
-                  child: Container(
-                    width: widget.size,
-                    height: widget.size,
-                    decoration: BoxDecoration(
-                      color: widget.color,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-          Container(
-            width: widget.size,
-            height: widget.size,
-            decoration: BoxDecoration(
-              color: widget.color,
-              shape: BoxShape.circle,
-            ),
-          ),
-        ],
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: Tween<double>(begin: 0.45, end: 1.0).animate(
+          CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
+        ),
+        child: dot,
       ),
     );
   }
 }
 
-/// Isolated animated skeleton shimmer block for loading states.
+/// Isolated RepaintBoundary skeleton shimmer block for loading states.
 class SkeletonShimmer extends StatefulWidget {
   final double height;
   final double? width;
@@ -285,7 +249,7 @@ class _SkeletonShimmerState extends State<SkeletonShimmer>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
   }
 
@@ -297,82 +261,47 @@ class _SkeletonShimmerState extends State<SkeletonShimmer>
 
   @override
   Widget build(BuildContext context) {
+    final box = Container(
+      width: widget.width,
+      height: widget.height,
+      decoration: BoxDecoration(
+        color: const Color(0x1CFFFFFF),
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+      ),
+    );
+
     if (MediaQuery.disableAnimationsOf(context)) {
-      return Container(
-        width: widget.width,
-        height: widget.height,
-        decoration: BoxDecoration(
-          color: const Color(0x14FFFFFF),
-          borderRadius: BorderRadius.circular(widget.borderRadius),
-        ),
-      );
+      return box;
     }
 
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (context, _) {
-        final alpha = 0.06 + (Curves.easeInOut.transform(_ctrl.value) * 0.08);
-        return Container(
-          width: widget.width,
-          height: widget.height,
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: alpha),
-            borderRadius: BorderRadius.circular(widget.borderRadius),
-          ),
-        );
-      },
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: Tween<double>(begin: 0.35, end: 0.95).animate(
+          CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
+        ),
+        child: box,
+      ),
     );
   }
 }
 
-/// Isolated slow Ken Burns backdrop (zero parent rebuilds).
-class AmbientBackdrop extends StatefulWidget {
+/// Cached full-bleed static backdrop wrapped in RepaintBoundary.
+/// Eliminates continuous 60fps full-screen image re-rasterization lag.
+class AmbientBackdrop extends StatelessWidget {
   final String assetPath;
 
   const AmbientBackdrop({super.key, required this.assetPath});
 
   @override
-  State<AmbientBackdrop> createState() => _AmbientBackdropState();
-}
-
-class _AmbientBackdropState extends State<AmbientBackdrop>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _bgMotion;
-
-  @override
-  void initState() {
-    super.initState();
-    _bgMotion = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 30),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _bgMotion.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final img = Image.asset(
-      widget.assetPath,
-      fit: BoxFit.cover,
-      errorBuilder: (_, _, _) => Container(color: RLTokens.bgBase),
-    );
-
-    if (MediaQuery.disableAnimationsOf(context)) {
-      return img;
-    }
-
-    return AnimatedBuilder(
-      animation: _bgMotion,
-      builder: (context, child) {
-        final scale = 1.0 + (_bgMotion.value * 0.038);
-        return Transform.scale(scale: scale, child: child);
-      },
-      child: img,
+    return RepaintBoundary(
+      child: Image.asset(
+        assetPath,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.medium,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const ColoredBox(color: RLTokens.bgBase),
+      ),
     );
   }
 }
@@ -389,7 +318,7 @@ class TopNavItem {
   });
 }
 
-/// Sleek floating top command bar replacing the chunky sidebar rail.
+/// Sleek floating top command bar (wrapped in RepaintBoundary for zero overdraw).
 class TopCommandBar extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
@@ -416,195 +345,197 @@ class TopCommandBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < RLTokens.compactBreakpoint;
-        final hPad = compact ? 14.0 : 24.0;
+    return RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < RLTokens.compactBreakpoint;
+          final hPad = compact ? 14.0 : 24.0;
 
-        return Padding(
-          padding: EdgeInsets.fromLTRB(hPad, compact ? 10 : 16, hPad, 0),
-          child: GlassSurface(
-            padding: EdgeInsets.symmetric(
-              horizontal: compact ? 10 : 14,
-              vertical: 6,
-            ),
-            borderRadius: RLTokens.radiusMd,
-            color: RLTokens.navBg,
-            borderColor: RLTokens.borderSubtle,
-            child: Row(
-              children: [
-                // Brand Emblem + Wordmark
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 30,
-                      height: 30,
-                      child: Image.asset(
-                        'assets/images/rl_logo.png',
-                        fit: BoxFit.contain,
-                        errorBuilder: (_, _, _) => Container(
-                          decoration: BoxDecoration(
-                            color: RLTokens.accentSoft,
-                            borderRadius: BorderRadius.circular(7),
-                          ),
-                          alignment: Alignment.center,
-                          child: const Text(
-                            'RL',
-                            style: TextStyle(
-                              color: RLTokens.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
+          return Padding(
+            padding: EdgeInsets.fromLTRB(hPad, compact ? 10 : 16, hPad, 0),
+            child: GlassSurface(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 10 : 14,
+                vertical: 6,
+              ),
+              borderRadius: RLTokens.radiusMd,
+              color: const Color(0xEB0D111A),
+              borderColor: RLTokens.borderSubtle,
+              child: Row(
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 30,
+                        height: 30,
+                        child: Image.asset(
+                          'assets/images/rl_logo.png',
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => Container(
+                            decoration: BoxDecoration(
+                              color: RLTokens.accentSoft,
+                              borderRadius: BorderRadius.circular(7),
                             ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (!compact) ...[
-                      const SizedBox(width: 9),
-                      const Text(
-                        'REAL LIFE',
-                        style: TextStyle(
-                          color: RLTokens.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-
-                Container(
-                  width: 1,
-                  height: 20,
-                  margin: EdgeInsets.symmetric(horizontal: compact ? 10 : 16),
-                  color: RLTokens.borderSubtle,
-                ),
-
-                // Horizontal Clean Pill Tabs
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: List.generate(items.length, (i) {
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: _TopTabPill(
-                        item: items[i],
-                        active: i == selectedIndex,
-                        compact: compact,
-                        onTap: () => onSelected(i),
-                      ),
-                    );
-                  }),
-                ),
-
-                const Spacer(),
-
-                // Live Server Status Pill
-                Flexible(
-                  child: ScaleTap(
-                    onTap: onRefreshStatus,
-                    semanticLabel: 'Refresh server status',
-                    focusBorderRadius: RLTokens.radiusPill,
-                    child: Container(
-                      height: 34,
-                      padding: const EdgeInsets.symmetric(horizontal: 11),
-                      decoration: BoxDecoration(
-                        color: RLTokens.surfaceInset,
-                        borderRadius: BorderRadius.circular(RLTokens.radiusPill),
-                        border: Border.all(color: RLTokens.borderSubtle),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          LiveStatusDot(
-                            color: serverOnline
-                                ? RLTokens.statusOnline
-                                : RLTokens.crownGold,
-                            size: 6,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              statusLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: RLTokens.textPrimary,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.5,
-                                fontFeatures: [FontFeature.tabularFigures()],
+                            alignment: Alignment.center,
+                            child: const Text(
+                              'RL',
+                              style: TextStyle(
+                                color: RLTokens.accent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w900,
                               ),
                             ),
                           ),
-                        ],
+                        ),
+                      ),
+                      if (!compact) ...[
+                        const SizedBox(width: 9),
+                        const Text(
+                          'REAL LIFE',
+                          style: TextStyle(
+                            color: RLTokens.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+
+                  Container(
+                    width: 1,
+                    height: 20,
+                    margin: EdgeInsets.symmetric(horizontal: compact ? 10 : 16),
+                    color: RLTokens.borderSubtle,
+                  ),
+
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: List.generate(items.length, (i) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: _TopTabPill(
+                          item: items[i],
+                          active: i == selectedIndex,
+                          compact: compact,
+                          onTap: () => onSelected(i),
+                        ),
+                      );
+                    }),
+                  ),
+
+                  const Spacer(),
+
+                  Flexible(
+                    child: ScaleTap(
+                      onTap: onRefreshStatus,
+                      semanticLabel: 'Refresh server status',
+                      focusBorderRadius: RLTokens.radiusPill,
+                      child: Container(
+                        height: 34,
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        decoration: BoxDecoration(
+                          color: RLTokens.surfaceInset,
+                          borderRadius: BorderRadius.circular(
+                            RLTokens.radiusPill,
+                          ),
+                          border: Border.all(color: RLTokens.borderSubtle),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            LiveStatusDot(
+                              color: serverOnline
+                                  ? RLTokens.statusOnline
+                                  : RLTokens.crownGold,
+                              size: 6,
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                statusLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: RLTokens.textPrimary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.5,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
 
-                if (!compact) ...[
-                  const SizedBox(width: 8),
+                  if (!compact) ...[
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Check for updates',
+                      child: ScaleTap(
+                        onTap: onCheckUpdate,
+                        semanticLabel: 'Check for launcher updates',
+                        focusBorderRadius: RLTokens.radiusSm,
+                        child: Container(
+                          height: 34,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(
+                              RLTokens.radiusSm,
+                            ),
+                            border: Border.all(color: RLTokens.borderSubtle),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            versionLabel,
+                            style: const TextStyle(
+                              color: RLTokens.textMuted,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.7,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(width: 6),
                   Tooltip(
-                    message: 'Check for updates',
+                    message: 'Discord Community',
                     child: ScaleTap(
-                      onTap: onCheckUpdate,
-                      semanticLabel: 'Check for launcher updates',
+                      onTap: onDiscordTap,
+                      semanticLabel: 'Open Discord Community',
                       focusBorderRadius: RLTokens.radiusSm,
                       child: Container(
+                        width: 34,
                         height: 34,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
                         decoration: BoxDecoration(
-                          color: Colors.transparent,
                           borderRadius: BorderRadius.circular(RLTokens.radiusSm),
                           border: Border.all(color: RLTokens.borderSubtle),
                         ),
                         alignment: Alignment.center,
-                        child: Text(
-                          versionLabel,
-                          style: const TextStyle(
-                            color: RLTokens.textMuted,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.7,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
+                        child: const Icon(
+                          Icons.forum_outlined,
+                          color: RLTokens.textSecondary,
+                          size: 16,
                         ),
                       ),
                     ),
                   ),
                 ],
-
-                const SizedBox(width: 6),
-                Tooltip(
-                  message: 'Discord Community',
-                  child: ScaleTap(
-                    onTap: onDiscordTap,
-                    semanticLabel: 'Open Discord Community',
-                    focusBorderRadius: RLTokens.radiusSm,
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: Colors.transparent,
-                        borderRadius: BorderRadius.circular(RLTokens.radiusSm),
-                        border: Border.all(color: RLTokens.borderSubtle),
-                      ),
-                      alignment: Alignment.center,
-                      child: const Icon(
-                        Icons.forum_outlined,
-                        color: RLTokens.textSecondary,
-                        size: 16,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
@@ -665,8 +596,8 @@ class _TopTabPillState extends State<_TopTabPill> {
           onTap: _activate,
           behavior: HitTestBehavior.opaque,
           child: AnimatedContainer(
-            duration: RLTokens.fast,
-            curve: RLTokens.easeOut,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOutCubic,
             height: 38,
             padding: EdgeInsets.symmetric(
               horizontal: widget.compact ? 11 : 14,
@@ -810,8 +741,8 @@ class _SegmentOptionState extends State<_SegmentOption> {
         onTap: widget.onTap,
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
-          duration: RLTokens.fast,
-          curve: RLTokens.easeOut,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
           decoration: BoxDecoration(
             color: widget.active
                 ? RLTokens.accent
@@ -838,7 +769,7 @@ class _SegmentOptionState extends State<_SegmentOption> {
   }
 }
 
-/// Full-bleed minimal loading screen used on launcher boot and game launch.
+/// GPU-friendly full-bleed loading screen (no BackdropFilter, RepaintBoundary isolated).
 class LauncherLoadingOverlay extends StatefulWidget {
   final String eyebrow;
   final String title;
@@ -862,14 +793,18 @@ class LauncherLoadingOverlay extends StatefulWidget {
 class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
     with SingleTickerProviderStateMixin {
   late final AnimationController _pulse;
+  late final Animation<double> _scaleAnim;
 
   @override
   void initState() {
     super.initState();
     _pulse = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2200),
+      duration: const Duration(milliseconds: 1800),
     )..repeat(reverse: true);
+    _scaleAnim = Tween<double>(begin: 0.985, end: 1.015).animate(
+      CurvedAnimation(parent: _pulse, curve: Curves.easeInOutSine),
+    );
   }
 
   @override
@@ -888,6 +823,7 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
       child: Image.asset(
         'assets/images/rl_logo.png',
         fit: BoxFit.contain,
+        gaplessPlayback: true,
         errorBuilder: (_, _, _) => Container(
           decoration: BoxDecoration(
             color: RLTokens.bgElevated,
@@ -907,10 +843,9 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
       ),
     );
 
-    return ColoredBox(
-      color: const Color(0xF00B0E14),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+    return RepaintBoundary(
+      child: ColoredBox(
+        color: const Color(0xFA0B0E14),
         child: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -923,14 +858,11 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
                     if (reducedMotion)
                       logo
                     else
-                      AnimatedBuilder(
-                        animation: _pulse,
-                        builder: (context, child) {
-                          final scale = 0.985 +
-                              (Curves.easeInOut.transform(_pulse.value) * 0.03);
-                          return Transform.scale(scale: scale, child: child);
-                        },
-                        child: logo,
+                      RepaintBoundary(
+                        child: ScaleTransition(
+                          scale: _scaleAnim,
+                          child: logo,
+                        ),
                       ),
                     const SizedBox(height: 20),
                     Text(
@@ -970,14 +902,30 @@ class _LauncherLoadingOverlayState extends State<LauncherLoadingOverlay>
                     const SizedBox(height: 24),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(2),
-                      child: LinearProgressIndicator(
-                        value: widget.progress?.clamp(0.0, 1.0),
-                        minHeight: 2.5,
-                        backgroundColor: const Color(0x1FFFFFFF),
-                        valueColor: const AlwaysStoppedAnimation<Color>(
-                          RLTokens.accent,
-                        ),
-                      ),
+                      child: widget.progress != null
+                          ? TweenAnimationBuilder<double>(
+                              tween: Tween<double>(
+                                end: widget.progress!.clamp(0.0, 1.0),
+                              ),
+                              duration: const Duration(milliseconds: 260),
+                              curve: Curves.easeOutCubic,
+                              builder: (context, val, _) =>
+                                  LinearProgressIndicator(
+                                value: val,
+                                minHeight: 2.5,
+                                backgroundColor: const Color(0x1FFFFFFF),
+                                valueColor: const AlwaysStoppedAnimation<Color>(
+                                  RLTokens.accent,
+                                ),
+                              ),
+                            )
+                          : const LinearProgressIndicator(
+                              minHeight: 2.5,
+                              backgroundColor: Color(0x1FFFFFFF),
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                RLTokens.accent,
+                              ),
+                            ),
                     ),
                     if (widget.onCancel != null) ...[
                       const SizedBox(height: 18),
