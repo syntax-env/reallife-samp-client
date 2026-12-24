@@ -130,8 +130,11 @@ void CWidgetPlayerInfo::Draw()
         if (bArmed && pPlayer->IsPedShootable() == true && pPlayer->GetPedState() != PED_ANSWER_MOBILE &&
             !CWorld::Players[CWorld::FindPlayerSlotWithPedPointer(pPlayer)].pRemoteVehicle &&
             !CDarkel::FrenzyOnGoing() && !pPlayer->m_pAttachToEntity &&
-            !pPlayer->GetPedIntelligence()->GetTaskJetPack() && !pPlayer->GetWeaponLockOnTarget() &&
+            !pPlayer->GetPedIntelligence()->GetTaskJetPack() &&
+#ifndef SAMP_BUILD
+            !pPlayer->GetWeaponLockOnTarget() &&
             !pPlayer->GetPlayerData()->m_bFreeAiming && !pPlayer->GetPlayerData()->m_bDontAllowWeaponChange &&
+#endif
             !pPlayer->GetPlayerData()->m_bInVehicleDontAllowWeaponChange &&
             TheCamera.PlayerWeaponMode.Mode != CCam::MODE_SNIPER &&
             TheCamera.PlayerWeaponMode.Mode != CCam::MODE_ROCKETLAUNCHER &&

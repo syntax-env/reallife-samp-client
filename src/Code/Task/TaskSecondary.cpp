@@ -76,6 +76,11 @@ bool CTaskSimpleShakeFist::MakeAbortable(CPed *pPed, const int iPriority, const 
 
 bool CTaskSimpleShakeFist::ProcessPed(CPed *pPed)
 {
+#ifdef SAMP_BUILD
+    (void)pPed;
+    m_bIsFinished = true;
+    return true;
+#else
     if (m_bIsFinished)
         return true;
 
@@ -83,6 +88,7 @@ bool CTaskSimpleShakeFist::ProcessPed(CPed *pPed)
         StartAnim(pPed);
 
     return false;
+#endif
 }
 
 void CTaskSimpleShakeFist::StartAnim(CPed *pPed)

@@ -1088,9 +1088,14 @@ void CPlayerPed::ProcessWeaponSwitch(CPad *pPad)
 {
     if (!CDarkel::FrenzyOnGoing() && m_pAttachToEntity == NULL)
     {
+#ifdef SAMP_BUILD
+        if (!GetPlayerData()->m_bInVehicleDontAllowWeaponChange &&
+            !GetPedIntelligence()->GetTaskJetPack())
+#else
         if (GetWeaponLockOnTarget() == NULL && !GetPlayerData()->m_bFreeAiming &&
             !GetPlayerData()->m_bDontAllowWeaponChange && !GetPlayerData()->m_bInVehicleDontAllowWeaponChange &&
             !GetPedIntelligence()->GetTaskJetPack())
+#endif
         {
             if (pPad->CycleWeaponRightJustDown() == true)
             {
@@ -1140,6 +1145,9 @@ void CPlayerPed::ProcessWeaponSwitch(CPad *pPad)
                     }
                     FindPlayerPed(-1)->ClearWeaponTarget();
                     FindPlayerPed(-1)->GetPlayerData()->m_bFreeAiming = false;
+#ifdef SAMP_BUILD
+                    GetPlayerData()->m_bDontAllowWeaponChange = false;
+#endif
                 }
             }
             else if (pPad->CycleWeaponLeftJustDown() == true)
@@ -1185,6 +1193,9 @@ void CPlayerPed::ProcessWeaponSwitch(CPad *pPad)
                     }
                     FindPlayerPed(-1)->ClearWeaponTarget();
                     FindPlayerPed(-1)->GetPlayerData()->m_bFreeAiming = false;
+#ifdef SAMP_BUILD
+                    GetPlayerData()->m_bDontAllowWeaponChange = false;
+#endif
                 }
             }
         }
@@ -2796,6 +2807,10 @@ CPed *CPlayerPed::FindPedToAttack()
 
 void CPlayerPed::ProcessGroupBehaviour(CPad *pPad)
 {
+#ifdef SAMP_BUILD
+    (void)pPad;
+    return;
+#endif
     CEntity *pTargetEnt = GetWeaponLockOnTarget();
     if (pTargetEnt == NULL)
         pTargetEnt = GetMagnetizeTarget();

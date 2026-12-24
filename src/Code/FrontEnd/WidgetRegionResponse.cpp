@@ -17,6 +17,11 @@ CWidgetRegionResponse::CWidgetRegionResponse(const char *pszSprite, const Widget
 
 void CWidgetRegionResponse::Update()
 {
+#ifdef SAMP_BUILD
+    SetEnabled(false);
+    m_bTapped = m_bDoubleTapped = false;
+    return;
+#endif
     CWidgetRegion::Update();
 
     CWidgetReplay *pWidget = (CWidgetReplay *)CTouchInterface::GetWidget(CTouchInterface::WIDGET_REPLAY);

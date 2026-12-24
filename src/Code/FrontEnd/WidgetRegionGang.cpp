@@ -73,6 +73,23 @@ void CWidgetRegionGang::Update()
 {
     SetEnabled(false);
 
+#ifdef SAMP_BUILD
+    {
+        CTouchInterface::WidgetIDs sampHideIDs[6] = {
+            CTouchInterface::WIDGET_GANG_RECRUIT, CTouchInterface::WIDGET_GANG_IGNORE,
+            CTouchInterface::WIDGET_GANG_FOLLOW,  CTouchInterface::WIDGET_GANG_HOLD_POSITION,
+            CTouchInterface::WIDGET_POSITIVE,     CTouchInterface::WIDGET_NEGATIVE,
+        };
+        for (int ndx = 0; ndx < 6; ndx++)
+        {
+            if (CTouchInterface::GetWidget(sampHideIDs[ndx]))
+                CTouchInterface::GetWidget(sampHideIDs[ndx])->SetEnabled(false);
+        }
+        m_Color.alpha = 0;
+        return;
+    }
+#endif
+
     CTouchInterface::WidgetIDs IDs[6] = {
         CTouchInterface::WIDGET_GANG_RECRUIT, CTouchInterface::WIDGET_GANG_IGNORE,
         CTouchInterface::WIDGET_GANG_FOLLOW,  CTouchInterface::WIDGET_GANG_HOLD_POSITION,

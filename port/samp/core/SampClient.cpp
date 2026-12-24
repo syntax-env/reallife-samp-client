@@ -520,11 +520,11 @@ static uint8_t ConsumeAdditionalKeys() {
     }
     uint8_t ex = g_pendingExKey;
     g_pendingExKey = 0;
-    if (ex == 0) {
-        if (pad->ConversationYesJustDown()) ex = 1;
-        else if (pad->ConversationNoJustDown()) ex = 2;
-        else if (pad->GroupControlBackJustDown(false)) ex = 3;
-    }
+    // NOTE: Do NOT poll pad->ConversationYesJustDown() / ConversationNoJustDown() /
+    // GroupControlBackJustDown() here — those single-player Pad helpers pass nFrameCount=1
+    // to CTouchInterface, which forces the SP thumbs-up (WIDGET_POSITIVE) and middle-finger/no
+    // (WIDGET_NEGATIVE) touch buttons onto the screen every frame. Y/N/H are fed directly via
+    // g_pendingExKey from PC keyboard and mobile Quick-Keys.
     return ex;
 }
 
@@ -1770,7 +1770,7 @@ static void RPC_OnSetArmedWeapon(RPCParameters *params) {
     bs.Read(weaponId);
     if (CPlayerPed *ped = GetLocalPed()) {
         if (weaponId >= 0 && weaponId <= 46) {
-            ped->SetCurrentWeapon((eWeaponType)weaponId);
+            ped->MakeChangesForNewWeapon((eWeaponType)weaponId);
         }
     }
 }
