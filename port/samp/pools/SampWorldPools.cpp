@@ -108,6 +108,8 @@ struct RemotePlayerSlot {
     bool aimingGun = false;
     float lastMeleeTime = 0.0f;
     float lastMeleeHitTime = -10.0f;
+    float meleeSwingUntil = -10.0f;
+    bool meleeSwingHitConsumed = true;
     uint8_t meleeComboIdx = 0;
     bool hasAim = false;
     SampAimSyncData aim{};
@@ -533,6 +535,8 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.aimingGun = false;
     slot.lastMeleeTime = -10.0f;
     slot.lastMeleeHitTime = -10.0f;
+    slot.meleeSwingUntil = -10.0f;
+    slot.meleeSwingHitConsumed = true;
     slot.lastMoveState = PEDMOVE_STILL;
     g_streamedPlayerCount++;
 
@@ -849,7 +853,6 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
             strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
             strncasecmp(l, "FIGHT_", 6) == 0;
         if (!isMeleeLib) return false;
-        if (strcasecmp(n, "knife_part") == 0) return false;
         auto hasSub = [](const char *hay, const char *needle) -> bool {
             size_t nlen = strlen(needle);
             for (const char *p = hay; *p; ++p) {
@@ -872,7 +875,6 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                strcasecmp(n, "fightd_idle") == 0 ||
                strcasecmp(n, "fighte_idle") == 0 ||
                strcasecmp(n, "knife_idle") == 0 ||
-               strcasecmp(n, "knife_part") == 0 ||
                strcasecmp(n, "idle_csaw") == 0 ||
                strcasecmp(n, "fightidle") == 0;
     };
@@ -971,11 +973,18 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
         ApplyPlayerAnimation(ped, lib, anim, 8.0f, false, false, false, false, 0);
     }
 
-    // Victim-side melee hit check: if this remote player just swung a melee weapon (Katana, Bat,
-    // Fist, etc.) within melee reach while facing the local player, notify SampClient to apply
-    // damage & send TakeDamage (matches standard SA-MP client-authoritative melee damage).
-    if ((playedSyncedAttackAnim || triggeredFallbackMelee) && slot.currentWeapon <= 15 &&
-        g_onRemoteMeleeHit && (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
+    // Open a 0.32s active melee strike window on every remote melee swing so lunging/moving
+    // Katana, Bat, Knife, and Fist swings connect even if the attacker closes distance mid-swing.
+    if ((playedSyncedAttackAnim || triggeredFallbackMelee) && slot.currentWeapon <= 15) {
+        slot.meleeSwingUntil = g_worldAnimTime + 0.32f;
+        slot.meleeSwingHitConsumed = false;
+    }
+
+    // Immediate frame-0 victim-side melee hit check (UpdateWorldPools also checks every frame
+    // during the 0.32s active swing window).
+    if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
+        slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
+        (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
         if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
             if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
                 CVector ap = ped->GetPosition();
@@ -987,13 +996,14 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                 float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
                                slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
                                slot.currentWeapon == 15)
-                                  ? 2.25f
-                                  : 1.65f;
-                if (dist2D <= reach && fabsf(dz) < 1.5f) {
+                                  ? 2.45f
+                                  : 1.85f;
+                if (dist2D <= reach && fabsf(dz) < 1.6f) {
                     float fwdX = -sinf(slot.targetHeading);
                     float fwdY = cosf(slot.targetHeading);
                     float dot = (dist2D > 0.05f) ? ((dx * fwdX + dy * fwdY) / dist2D) : 1.0f;
-                    if (dot >= 0.15f) {
+                    if (dot >= 0.0f || dist2D < 1.05f) {
+                        slot.meleeSwingHitConsumed = true;
                         slot.lastMeleeHitTime = g_worldAnimTime;
                         g_onRemoteMeleeHit(playerId, slot.currentWeapon);
                     }
@@ -2630,6 +2640,37 @@ void UpdateAll(float dt) {
         // Disable gravity & zero physics velocity so GTA physics don't fight synced interpolation
         ped->m_nPhysicalFlags.bDoGravity = 0;
         ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+
+        // Per-frame active melee strike window check (handles mid-swing lunges & moving targets)
+        if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
+            !slot.isDead && slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
+            (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
+            if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
+                if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
+                    CVector ap = ped->GetPosition();
+                    CVector lp = localPed->GetPosition();
+                    float mdx = lp.x - ap.x;
+                    float mdy = lp.y - ap.y;
+                    float mdz = lp.z - ap.z;
+                    float dist2D = sqrtf(mdx * mdx + mdy * mdy);
+                    float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
+                                   slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
+                                   slot.currentWeapon == 15)
+                                      ? 2.45f
+                                      : 1.85f;
+                    if (dist2D <= reach && fabsf(mdz) < 1.6f) {
+                        float fwdX = -sinf(slot.targetHeading);
+                        float fwdY = cosf(slot.targetHeading);
+                        float dot = (dist2D > 0.05f) ? ((mdx * fwdX + mdy * fwdY) / dist2D) : 1.0f;
+                        if (dot >= 0.0f || dist2D < 1.05f) {
+                            slot.meleeSwingHitConsumed = true;
+                            slot.lastMeleeHitTime = g_worldAnimTime;
+                            g_onRemoteMeleeHit((uint16_t)i, slot.currentWeapon);
+                        }
+                    }
+                }
+            }
+        }
 
         // Smooth horizontal speed with hysteresis -> native GTA:SA CPed::SetMoveState + SetMoveAnim
         if (ped->m_pRwObject && ped->m_nHealth > 0.0f) {

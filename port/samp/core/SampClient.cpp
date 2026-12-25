@@ -1283,6 +1283,11 @@ static void OnBulletImpact(void *hitEntityPtr, int weaponId,
     RealLifeProtocols::AddBulletTracer(ox, oy, oz, hx, hy, hz, 0xFFDD55FF);
 }
 
+// FiveM-style 2-hit knife combat state (cross-platform: PC LMB + Mobile normal Attack button)
+static bool g_prevKnifeAttackHeld = false;
+static uint32_t g_lastKnifeStabMs = 0;
+static uint8_t g_knifeComboToggle = 0;
+
 static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
                         int weaponId, int hitZone, float damageFactor) {
     if (!g_rakClient || !g_connected || !g_spawned || !victimPedPtr) return;
@@ -1322,8 +1327,9 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
     }
     if (!isLocalInflictor) return;
 
-    // Guns are already reported by OnBulletImpact; FiveM knife is reported by CheckAndProcessFiveMKnife
-    if ((weaponId >= 22 && weaponId <= 34) || weaponId == 38 || weaponId == WEAPONTYPE_KNIFE) return;
+    // Guns are already reported by OnBulletImpact; avoid double-reporting FiveM knife within its stab cooldown
+    if ((weaponId >= 22 && weaponId <= 34) || weaponId == 38) return;
+    if (weaponId == WEAPONTYPE_KNIFE && (nowMs - g_lastKnifeStabMs) < 350) return;
 
     uint16_t pid = SampWorldPools::FindPlayerId(victim);
     if (pid == 0xFFFF) return;
@@ -1351,14 +1357,10 @@ static void OnRemoteMeleeHitLocal(uint16_t attackerId, uint8_t weaponId) {
                      SampWorldPools::GetRemotePlayerTeam(attackerId) == g_localTeam);
     if (sameTeam) return;
 
-    // Record last attacker even for FiveM Knife so when server-side rl_fivem_knife.inc
-    // applies lethal SetPlayerHealth(0), RPC_Death attributes the kill to the stabber (not suicide).
+    // Record last attacker so lethal SetPlayerHealth(0) attributes the kill to the attacker (not suicide).
     g_lastDamagerId = attackerId;
     g_lastDamageReason = weaponId;
     g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
-
-    // FiveM knife damage is applied authoritatively server-side via rl_fivem_knife.inc
-    if (weaponId == WEAPONTYPE_KNIFE) return;
 
     CPlayerPed *ped = GetLocalPed();
     if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle) return;
@@ -1383,11 +1385,6 @@ static void OnRemoteMeleeHitLocal(uint16_t attackerId, uint8_t weaponId) {
     SAMP_LOGI("Took melee hit from pid=%u wpn=%u -> hp=%.1f ar=%.1f",
               attackerId, weaponId, ped->m_nHealth, ped->m_nArmour);
 }
-
-// FiveM-style 2-hit knife combat (cross-platform: PC LMB + Mobile normal Attack button)
-static bool g_prevKnifeAttackHeld = false;
-static uint32_t g_lastKnifeStabMs = 0;
-static uint8_t g_knifeComboToggle = 0;
 
 static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) {
