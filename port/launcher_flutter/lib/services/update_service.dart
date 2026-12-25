@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
@@ -140,15 +141,33 @@ class UpdateService {
       }
 
       final toDownload = <Map<String, dynamic>>[];
+      final toHash = <Map<String, dynamic>>[];
       int totalDownloadBytes = 0;
+      int checkedCount = 0;
+      final totalManifestFiles = rawFiles.length;
+      int lastCheckEmitMs = 0;
 
-      onProgress?.call(0.06, 'Checking ${rawFiles.length} game files...');
+      void emitCheckProgress({bool force = false}) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (!force && (now - lastCheckEmitMs) < 120) return;
+        lastCheckEmitMs = now;
+        final frac = totalManifestFiles > 0
+            ? (checkedCount / totalManifestFiles).clamp(0.0, 1.0)
+            : 1.0;
+        onProgress?.call(
+          0.06 + frac * 0.19,
+          'Verifying $checkedCount / $totalManifestFiles files...',
+        );
+      }
+
+      onProgress?.call(0.06, 'Scanning $totalManifestFiles game files...');
       for (final item in rawFiles) {
         final f = item as Map<String, dynamic>;
         final relPath = (f['path'] as String).replaceAll('\\', '/');
         final expectedSize = (f['size'] as num).toInt();
         final expectedSha = (f['sha256'] as String).toLowerCase();
-        final localFile = File('${rootDir.path}${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}');
+        final localPath = '${rootDir.path}${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}';
+        final localFile = File(localPath);
 
         if (localFile.existsSync()) {
           final st = localFile.statSync();
@@ -158,26 +177,88 @@ class UpdateService {
                 cached['size'] == st.size &&
                 cached['mtime'] == st.modified.millisecondsSinceEpoch &&
                 cached['sha256'] == expectedSha) {
+              checkedCount++;
               continue;
             }
-            final actualSha = await sha256File(localFile);
-            if (actualSha == expectedSha) {
-              hashCache[relPath] = {
-                'size': st.size,
-                'mtime': st.modified.millisecondsSinceEpoch,
-                'sha256': actualSha,
-              };
-              continue;
-            }
+            toHash.add({
+              'file': f,
+              'relPath': relPath,
+              'localPath': localPath,
+              'expectedSha': expectedSha,
+              'size': st.size,
+              'mtime': st.modified.millisecondsSinceEpoch,
+            });
+            continue;
           }
         }
         toDownload.add(f);
         totalDownloadBytes += expectedSize;
+        checkedCount++;
+      }
+
+      emitCheckProgress(force: true);
+
+      // Verify uncached existing files in parallel background isolates so the UI never freezes.
+      if (toHash.isNotEmpty) {
+        final batches = <List<Map<String, dynamic>>>[];
+        var curBatch = <Map<String, dynamic>>[];
+        int curBatchBytes = 0;
+        for (final entry in toHash) {
+          curBatch.add(entry);
+          curBatchBytes += (entry['size'] as int);
+          if (curBatch.length >= 64 || curBatchBytes >= 32 * 1024 * 1024) {
+            batches.add(curBatch);
+            curBatch = <Map<String, dynamic>>[];
+            curBatchBytes = 0;
+          }
+        }
+        if (curBatch.isNotEmpty) batches.add(curBatch);
+
+        int nextBatch = 0;
+        int hashedSinceSave = 0;
+        final hashWorkers = batches.length < 4 ? batches.length : 4;
+
+        Future<void> hashWorker() async {
+          while (true) {
+            final bIdx = nextBatch++;
+            if (bIdx >= batches.length) break;
+            final batch = batches[bIdx];
+            final paths = batch.map((e) => e['localPath'] as String).toList(growable: false);
+            final hashes = await Isolate.run(() => _sha256BatchSync(paths));
+            for (int i = 0; i < batch.length; i++) {
+              final entry = batch[i];
+              final actualSha = hashes[i];
+              if (actualSha == entry['expectedSha']) {
+                hashCache[entry['relPath'] as String] = {
+                  'size': entry['size'],
+                  'mtime': entry['mtime'],
+                  'sha256': actualSha,
+                };
+              } else {
+                final f = entry['file'] as Map<String, dynamic>;
+                toDownload.add(f);
+                totalDownloadBytes += (f['size'] as num).toInt();
+              }
+              checkedCount++;
+              hashedSinceSave++;
+            }
+            emitCheckProgress();
+            if (hashedSinceSave >= 400) {
+              hashedSinceSave = 0;
+              try {
+                await cacheFile.writeAsString(jsonEncode(hashCache));
+              } catch (_) {}
+            }
+          }
+        }
+
+        await Future.wait(List.generate(hashWorkers, (_) => hashWorker()));
+        emitCheckProgress(force: true);
       }
 
       if (toDownload.isEmpty) {
         await cacheFile.writeAsString(jsonEncode(hashCache));
-        onProgress?.call(1.0, 'All ${rawFiles.length} game files verified!');
+        onProgress?.call(1.0, 'All $totalManifestFiles game files verified!');
         return;
       }
 
@@ -198,7 +279,7 @@ class UpdateService {
         final dlMb = (downloadedBytes / 1048576.0).toStringAsFixed(1);
         final totMb = (totalDownloadBytes / 1048576.0).toStringAsFixed(1);
         onProgress?.call(
-          0.08 + frac * 0.90,
+          0.25 + frac * 0.73,
           'Downloading $completedFiles/$totalFiles ($dlMb / $totMb MB)',
         );
       }
@@ -257,7 +338,9 @@ class UpdateService {
             await sink.flush();
             await sink.close();
 
-            final actualSha = await sha256File(partFile);
+            final actualSha = expectedSize >= 1024 * 1024
+                ? await Isolate.run(() => _sha256FileSync(partFile.path))
+                : await sha256File(partFile);
             if (actualSha != expectedSha) {
               partFile.deleteSync();
               throw StateError('SHA-256 verification failed for $relPath');
@@ -308,6 +391,35 @@ class UpdateService {
   }
 }
 
+/// Fast synchronous SHA-256 executed inside background `Isolate.run` workers.
+String _sha256FileSync(String path) {
+  final raf = File(path).openSync();
+  try {
+    final hasher = _Sha256();
+    final buf = Uint8List(512 * 1024);
+    while (true) {
+      final n = raf.readIntoSync(buf);
+      if (n <= 0) break;
+      hasher.addRange(buf, n);
+    }
+    return hasher.closeHex();
+  } finally {
+    raf.closeSync();
+  }
+}
+
+List<String> _sha256BatchSync(List<String> paths) {
+  final out = List<String>.filled(paths.length, '', growable: false);
+  for (int i = 0; i < paths.length; i++) {
+    try {
+      out[i] = _sha256FileSync(paths[i]);
+    } catch (_) {
+      out[i] = '';
+    }
+  }
+  return out;
+}
+
 class _Sha256 {
   static const List<int> _k = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -329,9 +441,10 @@ class _Sha256 {
   int _bufLen = 0;
   int _totalBytes = 0;
 
-  void add(List<int> data) {
+  void add(List<int> data) => addRange(data, data.length);
+
+  void addRange(List<int> data, int len) {
     int offset = 0;
-    final len = data.length;
     _totalBytes += len;
     while (offset < len) {
       final take = (64 - _bufLen) < (len - offset) ? (64 - _bufLen) : (len - offset);
