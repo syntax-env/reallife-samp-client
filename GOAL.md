@@ -75,9 +75,9 @@ gtasa-android-matching/ (origin -> https://github.com/syntax-env/reallife-samp-c
   - Rebuilt & verified `arm64-v8a` + `armeabi-v7a` `libGTASA.so` and Debug APK with balanced outfit lighting, mobile `CMD` quick button, and compact CEF-fitted CMD/Chat bar.
 - [x] **iOS Port (`port/ios/`):**
   - Fixed CMake 4.x compatibility in `thirdparty/opus/CMakeLists.txt` and `.github/workflows/ios-ipa.yml` for GitHub Actions `macos-15` IPA builds.
+- [x] **In-World Shutdown Crash Fixed:** Fixed 64-bit `RwFreeList` alignment & null-freelist teardown crash (`_rwFreeListFreeReal` during `RwEngineStop`) in `src/RWMBR/SDK/src/plcore/bamemory.cpp` and added `SampOverlay::Shutdown()` in `SampClient::OnGameShutdown()` (`ExitCode=0` verified live).
 - [ ] **Remaining Before Public Launch:**
   - Deploy `update-api/` to Pterodactyl (with HTTPS domain) and bake the live `apiBaseUrl` + public SA-MP server `IP:port` into `launcher_bridge.dart` / `windows_pc_backend.dart`, then rebuild the final PC installer, Android Release APK, and iOS IPA.
-  - Fix pre-existing in-world shutdown crash at `gtasa.exe+0x496AA` (`_rwFreeListFreeReal` during `RwEngineStop`).
   - Sideload & verify `RealLifeSA-iOS-arm64.ipa` on a physical iPhone.
 
 ---

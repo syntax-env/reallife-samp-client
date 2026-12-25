@@ -57,6 +57,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Peds/PlayerPed.h"
 #include "Code/Renderer/Streaming.h"
 #include "Code/Renderer/Weather.h"
+#include "Code/Renderer/mblur.h"
 #include "Code/Task/TaskCar.h"
 #include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
@@ -204,6 +205,7 @@ uint16_t g_lastDestroyedVehId = 0xFFFF;
 int32_t g_lastSyncedMoney = 0;
 uint32_t g_drunkLevel = 0;
 uint32_t g_lastSyncedDrunkLevel = 0;
+uint8_t g_lastVisualDrunk = 0;
 uint8_t g_lastSyncedInterior = 0;
 uint8_t g_lastWeaponSlotType[13] = {};
 uint16_t g_lastWeaponSlotAmmo[13] = {};
@@ -2276,12 +2278,32 @@ static void RPC_OnSetGravity(RPCParameters *params) {
     }
 }
 
+static void ApplyDrunkVisual(CPlayerPed *ped) {
+    if (!ped || !ped->GetPlayerData()) return;
+    uint8_t visual = 0;
+    if (g_drunkLevel > 2000) {
+        uint32_t v = (g_drunkLevel - 2000) / 188;
+        visual = (v > 255) ? 255 : (uint8_t)v;
+    }
+    if (visual != g_lastVisualDrunk) {
+        ped->GetPlayerData()->m_nDrunkenness = visual;
+        ped->GetPlayerData()->m_bFadeDrunkenness = false;
+        if (visual == 0) {
+            CMBlur::ClearDrunkBlur();
+        }
+        g_lastVisualDrunk = visual;
+    }
+}
+
 static void RPC_OnSetPlayerDrunkLevel(RPCParameters *params) {
     if (!params || !params->input) return;
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     int32_t level = 0;
     bs.Read(level);
-    g_drunkLevel = (level > 0) ? (uint32_t)level : 0;
+    if (level < 0) level = 0;
+    if (level > 50000) level = 50000;
+    g_drunkLevel = (uint32_t)level;
+    ApplyDrunkVisual(GetLocalPed());
 }
 
 static void RPC_OnGameModeRestart(RPCParameters *) {
@@ -3567,6 +3589,10 @@ static void OnGameProcess() {
     // Detect environmental/local damage + local player death and respawn cleanly
     if (g_spawned) {
         if (CPlayerPed *ped = GetLocalPed()) {
+            if (g_drunkLevel > 0) {
+                g_drunkLevel--;
+            }
+            ApplyDrunkVisual(ped);
             float curHp = ped->m_nHealth;
             float curAr = ped->m_nArmour;
             float lostTotal = (g_prevLocalHealth - curHp) + (g_prevLocalArmour - curAr);
@@ -3664,10 +3690,11 @@ static bool OnTouchEvent(int actionType, int pointerId, int x, int y) {
 }
 
 static void OnGameShutdown() {
-    SAMP_LOGI("SampClient::OnGameShutdown: cleaning up world pools & RakNet");
+    SAMP_LOGI("SampClient::OnGameShutdown: cleaning up world pools, overlay & RakNet");
     SampVoiceClient::OnDisconnect();
     OmpCefHandshake::Stop();
     SampOverlay::ClearAllTextDraws();
+    SampOverlay::Shutdown();
     ResetWorldRpcs();
     SampWorldPools::ResetAll();
     RealLifeProtocols::ResetAll();

@@ -174,6 +174,10 @@ static void _RwFreeListFree(RwFreeList *freeList)
 
 RwBool RwFreeListDestroy(RwFreeList *freeList)
 {
+#ifdef SAMP_BUILD
+    if (!freeList)
+        return FALSE;
+#endif
     rwLinkListRemoveLLLink(&freeList->link);
     _RwFreeListFree(freeList);
 
@@ -290,6 +294,10 @@ static RwBool FreeListBlockIsEmpty(RwUInt8 *heap, RwUInt32 heapEntries)
 
 RwFreeList *_rwFreeListFreeReal(RwFreeList *freeList, void *entry)
 {
+#ifdef SAMP_BUILD
+    if (!freeList || !entry)
+        return NULL;
+#endif
     RwUInt32 heapEntries;
     void *dataBlock;
     RwLLLink *link, *lastLink;
@@ -300,10 +308,19 @@ RwFreeList *_rwFreeListFreeReal(RwFreeList *freeList, void *entry)
 
     while (link != lastLink)
     {
+#ifdef SAMP_BUILD
+        RwUInt8 *heapPtr = ((RwUInt8 *)link) + sizeof(RwLLLink);
+        RwUInt32 align = freeList->alignment ? freeList->alignment : 1;
+        dataBlock = (void *)(((uintptr_t)(heapPtr + heapEntries + align - 1)) & ~((uintptr_t)align - 1));
+
+        if ((RwUInt8 *)entry >= (RwUInt8 *)dataBlock &&
+            (RwUInt8 *)entry < ((RwUInt8 *)dataBlock) + (freeList->entriesPerBlock * freeList->entrySize))
+#else
         dataBlock = ((RwUInt8 *)link) + sizeof(RwLLLink) + heapEntries;
 
         if ((RwUInt8 *)entry >= (RwUInt8 *)dataBlock &&
             (RwUInt8 *)entry <= ((RwUInt8 *)dataBlock) + (freeList->entriesPerBlock * freeList->entrySize))
+#endif
         {
             RwUInt8 *heap = ((RwUInt8 *)link) + sizeof(RwLLLink);
             RwUInt32 entryIndex = ((RwUInt8 *)entry - (RwUInt8 *)dataBlock) / freeList->entrySize;
@@ -374,6 +391,10 @@ RwInt32 RwFreeListPurge(RwFreeList *freeList)
 
 RwFreeList *RwFreeListForAllUsed(RwFreeList *freeList, RwFreeListCallBack fpCallBack, void *pData)
 {
+#ifdef SAMP_BUILD
+    if (!freeList)
+        return NULL;
+#endif
     RwUInt32 heapEntries;
     RwLLLink *link, *lastLink, *nextLink;
 
