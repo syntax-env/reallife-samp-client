@@ -3,6 +3,13 @@
 #ifdef _WIN32
 
 #include <atomic>
+#include <d3d11_1.h>
+#include <dxgi1_2.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <EGL/eglext_angle.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +29,7 @@
 #include "include/capi/cef_render_handler_capi.h"
 
 #include "Code/Renderer/Sprite2d.h"
+#include "RWMBR/SDK/driver/mbr/baintogl.h"
 #include "RWMBR/SDK/src/baimras.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
 #include "reallife/OmpCefHandshake.h"
@@ -33,7 +41,6 @@ namespace {
 using FnCefApiHash = const char *(*)(int version, int entry);
 using FnCefInitialize = int (*)(const cef_main_args_t *, const cef_settings_t *, cef_app_t *, void *);
 using FnCefShutdown = void (*)();
-using FnCefDoMessageLoopWork = void (*)();
 using FnCefCreateBrowser = int (*)(const cef_window_info_t *, cef_client_t *, const cef_string_t *,
                                    const cef_browser_settings_t *, cef_dictionary_value_t *, cef_request_context_t *);
 using FnCefUtf8ToUtf16 = int (*)(const char *, size_t, cef_string_utf16_t *);
@@ -43,45 +50,99 @@ HMODULE g_libcef = nullptr;
 FnCefApiHash p_api_hash = nullptr;
 FnCefInitialize p_initialize = nullptr;
 FnCefShutdown p_shutdown = nullptr;
-FnCefDoMessageLoopWork p_do_work = nullptr;
 FnCefCreateBrowser p_create_browser = nullptr;
 FnCefUtf8ToUtf16 p_utf8_to_utf16 = nullptr;
 FnCefUtf16Clear p_utf16_clear = nullptr;
 
 HWND g_parentHwnd = nullptr;
-bool g_active = false;
-bool g_navigated = false;
-bool g_visible = true;
-bool g_focused = false;
-bool g_closing = false;
-bool g_closed = false;
-int g_viewW = 1920;
-int g_viewH = 1080;
+std::atomic<bool> g_active{false};
+std::atomic<bool> g_navigated{false};
+std::atomic<bool> g_visible{true};
+std::atomic<bool> g_focused{false};
+std::atomic<bool> g_closing{false};
+std::atomic<bool> g_closed{false};
+std::atomic<int> g_viewW{1920};
+std::atomic<int> g_viewH{1080};
 
+std::mutex g_browserMutex;
 cef_browser_t *g_browser = nullptr;
 
-// Thread-safe RGBA frame buffer updated in on_paint (UI thread) and uploaded in RenderRW (render thread)
-std::mutex g_frameMutex;
-std::vector<uint8_t> g_rgbaBuf;
-int g_bufW = 0;
-int g_bufH = 0;
-bool g_frameDirty = false;
-bool g_hasFrame = false;
+static cef_browser_t *AddRefBrowser() {
+    std::lock_guard<std::mutex> lk(g_browserMutex);
+    if (!g_browser) return nullptr;
+    g_browser->base.add_ref(&g_browser->base);
+    return g_browser;
+}
 
-bool g_popupVisible = false;
+// ============================================================================
+// Path A: True Zero-Copy GPU Shared Texture (CEF D3D11 -> ANGLE EGLImage)
+// ============================================================================
+using FnD3D11CreateDevice = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT,
+                                              const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **,
+                                              D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+
+HMODULE g_d3d11Dll = nullptr;
+ID3D11Device *g_cefD3DDevice = nullptr;
+ID3D11Device1 *g_cefD3DDevice1 = nullptr;
+ID3D11DeviceContext *g_cefD3DCtx = nullptr;
+bool g_cefD3DInitTried = false;
+
+// Graphics-thread ANGLE interop pointers (initialized lazily on Graphics Thread)
+bool g_angleInteropTried = false;
+bool g_angleInteropOk = false;
+EGLDisplay g_eglDisplay = EGL_NO_DISPLAY;
+ID3D11Device *g_angleD3DDevice = nullptr;
+PFNEGLCREATEIMAGEKHRPROC p_eglCreateImageKHR = nullptr;
+PFNEGLDESTROYIMAGEKHRPROC p_eglDestroyImageKHR = nullptr;
+PFNGLEGLIMAGETARGETTEXTURE2DOESPROC p_glEGLImageTargetTexture2DOES = nullptr;
+
+struct GpuSlot {
+    ID3D11Texture2D *cefCopyTex = nullptr;   // owned by CEF private D3D11 device (MISC_SHARED)
+    HANDLE sharedHandle = nullptr;            // DXGI legacy shared handle for ANGLE
+    ID3D11Texture2D *angleTex = nullptr;      // opened on ANGLE D3D11 device (Graphics Thread)
+    EGLImageKHR eglImage = EGL_NO_IMAGE_KHR;  // bound to GL texture (Graphics Thread)
+    int w = 0;
+    int h = 0;
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+    std::atomic<uint32_t> gen{0};
+    std::atomic<uint32_t> boundGen{0};
+    RwRaster *raster = nullptr;
+    std::atomic<const void *> rqTex{nullptr};
+};
+
+std::mutex g_gpuMutex;
+GpuSlot g_gpuSlots[2];
+std::atomic<int> g_frontGpuSlot{0};
+std::atomic<bool> g_hasGpuFrame{false};
+std::atomic<bool> g_gpuPopupVisible{false};
 cef_rect_t g_popupRect = {};
-std::vector<uint8_t> g_popupRgba;
-int g_popupW = 0;
-int g_popupH = 0;
+GpuSlot g_popupGpuSlot;
+std::atomic<bool> g_hasPopupGpuFrame{false};
 
-// RenderWare GPU raster (created/updated/destroyed ONLY on RenderWare render thread!)
-RwRaster *g_raster = nullptr;
-int g_rasterW = 0;
-int g_rasterH = 0;
-RwRaster *g_popupRaster = nullptr;
-int g_popupRasterW = 0;
-int g_popupRasterH = 0;
-bool g_popupDirty = false;
+// ============================================================================
+// Path B: Software on_paint fallback (Dirty-Rect glTexSubImage2D on Graphics Thread)
+// ============================================================================
+std::mutex g_swMutex;
+std::vector<uint8_t> g_swRgba;
+std::vector<uint8_t> g_swSubScratch;
+int g_swW = 0;
+int g_swH = 0;
+int g_swUploadedW = 0;
+int g_swUploadedH = 0;
+bool g_swFullUpload = false;
+int g_swDirtyX0 = 0, g_swDirtyY0 = 0, g_swDirtyX1 = 0, g_swDirtyY1 = 0;
+std::atomic<bool> g_swDirty{false};
+std::atomic<bool> g_hasSwFrame{false};
+RwRaster *g_swRaster = nullptr;
+std::atomic<const void *> g_swRqTex{nullptr};
+
+std::vector<uint8_t> g_swPopupRgba;
+int g_swPopupW = 0, g_swPopupH = 0;
+int g_swPopupUploadedW = 0, g_swPopupUploadedH = 0;
+std::atomic<bool> g_swPopupDirty{false};
+RwRaster *g_swPopupRaster = nullptr;
+std::atomic<const void *> g_swPopupRqTex{nullptr};
+
 std::atomic<bool> g_wantDestroyRasters{false};
 
 // Helper: RAII UTF-16 cef_string_t from UTF-8
@@ -108,6 +169,17 @@ static std::string WideToUtf8(const wchar_t *ws) {
     return out;
 }
 
+static int QueryDisplayRefreshRate() {
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 60) {
+        int hz = (int)dm.dmDisplayFrequency;
+        if (hz > 144) hz = 144;
+        return hz;
+    }
+    return 60;
+}
+
 // Static no-op refcount callbacks for singleton handler structs (owned for process lifetime)
 static void CEF_CALLBACK StaticAddRef(cef_base_ref_counted_t *) {}
 static int CEF_CALLBACK StaticRelease(cef_base_ref_counted_t *) { return 0; }
@@ -122,6 +194,208 @@ static void InitStaticBase(T &obj) {
     obj.base.release = StaticRelease;
     obj.base.has_one_ref = StaticHasOneRef;
     obj.base.has_at_least_one_ref = StaticHasAtLeastOneRef;
+}
+
+// ---------------- Private D3D11 Device for CEF Accelerated Paint ----------------
+static bool EnsureCefD3D11() {
+    if (g_cefD3DInitTried) return (g_cefD3DDevice1 != nullptr && g_cefD3DCtx != nullptr);
+    g_cefD3DInitTried = true;
+
+    g_d3d11Dll = LoadLibraryW(L"d3d11.dll");
+    if (!g_d3d11Dll) {
+        printf("[GTASA-Win] CEF OSR: failed to load d3d11.dll\n");
+        return false;
+    }
+    auto fnCreate = (FnD3D11CreateDevice)GetProcAddress(g_d3d11Dll, "D3D11CreateDevice");
+    if (!fnCreate) return false;
+
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
+    D3D_FEATURE_LEVEL gotLevel{};
+    HRESULT hr = fnCreate(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                          levels, 3, D3D11_SDK_VERSION, &g_cefD3DDevice, &gotLevel, &g_cefD3DCtx);
+    if (FAILED(hr) || !g_cefD3DDevice || !g_cefD3DCtx) {
+        printf("[GTASA-Win] CEF OSR: D3D11CreateDevice failed (hr=0x%08lX)\n", hr);
+        return false;
+    }
+    hr = g_cefD3DDevice->QueryInterface(__uuidof(ID3D11Device1), (void **)&g_cefD3DDevice1);
+    if (FAILED(hr) || !g_cefD3DDevice1) {
+        printf("[GTASA-Win] CEF OSR: QueryInterface(ID3D11Device1) failed (hr=0x%08lX)\n", hr);
+        return false;
+    }
+    return true;
+}
+
+static bool CopyAcceleratedIntoSlot(GpuSlot &slot, HANDLE srcHandle) {
+    if (!srcHandle || !EnsureCefD3D11()) return false;
+
+    ID3D11Texture2D *srcTex = nullptr;
+    HRESULT hr = g_cefD3DDevice1->OpenSharedResource1(srcHandle, __uuidof(ID3D11Texture2D), (void **)&srcTex);
+    if (FAILED(hr) || !srcTex) {
+        hr = g_cefD3DDevice->OpenSharedResource(srcHandle, __uuidof(ID3D11Texture2D), (void **)&srcTex);
+    }
+    if (FAILED(hr) || !srcTex) {
+        static bool s_loggedOpenErr = false;
+        if (!s_loggedOpenErr) {
+            s_loggedOpenErr = true;
+            printf("[GTASA-Win] CEF OSR: OpenSharedResource1 failed (hr=0x%08lX)\n", hr);
+        }
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    srcTex->GetDesc(&desc);
+    if (desc.Width == 0 || desc.Height == 0) {
+        srcTex->Release();
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_gpuMutex);
+        if (!slot.cefCopyTex || slot.w != (int)desc.Width || slot.h != (int)desc.Height || slot.fmt != desc.Format) {
+            if (slot.cefCopyTex) {
+                slot.cefCopyTex->Release();
+                slot.cefCopyTex = nullptr;
+            }
+            slot.sharedHandle = nullptr;
+
+            D3D11_TEXTURE2D_DESC dstDesc{};
+            dstDesc.Width = desc.Width;
+            dstDesc.Height = desc.Height;
+            dstDesc.MipLevels = 1;
+            dstDesc.ArraySize = 1;
+            dstDesc.Format = desc.Format;
+            dstDesc.SampleDesc.Count = 1;
+            dstDesc.SampleDesc.Quality = 0;
+            dstDesc.Usage = D3D11_USAGE_DEFAULT;
+            dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            dstDesc.CPUAccessFlags = 0;
+            dstDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+
+            hr = g_cefD3DDevice->CreateTexture2D(&dstDesc, nullptr, &slot.cefCopyTex);
+            if (FAILED(hr) || !slot.cefCopyTex) {
+                printf("[GTASA-Win] CEF OSR: CreateTexture2D(%ux%u) failed (hr=0x%08lX)\n",
+                       desc.Width, desc.Height, hr);
+                srcTex->Release();
+                return false;
+            }
+            IDXGIResource *dxgiRes = nullptr;
+            hr = slot.cefCopyTex->QueryInterface(__uuidof(IDXGIResource), (void **)&dxgiRes);
+            if (FAILED(hr) || !dxgiRes) {
+                slot.cefCopyTex->Release();
+                slot.cefCopyTex = nullptr;
+                srcTex->Release();
+                return false;
+            }
+            hr = dxgiRes->GetSharedHandle(&slot.sharedHandle);
+            dxgiRes->Release();
+            if (FAILED(hr) || !slot.sharedHandle) {
+                slot.cefCopyTex->Release();
+                slot.cefCopyTex = nullptr;
+                srcTex->Release();
+                return false;
+            }
+            slot.w = (int)desc.Width;
+            slot.h = (int)desc.Height;
+            slot.fmt = desc.Format;
+            slot.gen.fetch_add(1, std::memory_order_release);
+        }
+
+        // Pure GPU-to-GPU VRAM copy (~0.05 ms, zero CPU readback)
+        g_cefD3DCtx->CopyResource(slot.cefCopyTex, srcTex);
+        g_cefD3DCtx->Flush();
+    }
+
+    srcTex->Release();
+    return true;
+}
+
+// ---------------- ANGLE Graphics Thread Interop ----------------
+static bool EnsureAngleInteropOnGraphicsThread() {
+    if (g_angleInteropTried) return g_angleInteropOk;
+    g_angleInteropTried = true;
+
+    g_eglDisplay = eglGetCurrentDisplay();
+    if (g_eglDisplay == EGL_NO_DISPLAY) {
+        printf("[GTASA-Win] CEF OSR: eglGetCurrentDisplay() returned EGL_NO_DISPLAY\n");
+        return false;
+    }
+
+    auto fnQueryDpy = (PFNEGLQUERYDISPLAYATTRIBEXTPROC)eglGetProcAddress("eglQueryDisplayAttribEXT");
+    auto fnQueryDev = (PFNEGLQUERYDEVICEATTRIBEXTPROC)eglGetProcAddress("eglQueryDeviceAttribEXT");
+    p_eglCreateImageKHR = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    p_eglDestroyImageKHR = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+    p_glEGLImageTargetTexture2DOES =
+        (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+
+    if (!fnQueryDpy || !fnQueryDev || !p_eglCreateImageKHR || !p_eglDestroyImageKHR || !p_glEGLImageTargetTexture2DOES) {
+        printf("[GTASA-Win] CEF OSR: missing ANGLE EGL/D3D11 interop entry points\n");
+        return false;
+    }
+
+    EGLAttrib eglDev = 0;
+    if (!fnQueryDpy(g_eglDisplay, EGL_DEVICE_EXT, &eglDev) || !eglDev) {
+        printf("[GTASA-Win] CEF OSR: eglQueryDisplayAttribEXT(EGL_DEVICE_EXT) failed\n");
+        return false;
+    }
+    EGLAttrib d3dPtr = 0;
+    if (!fnQueryDev((EGLDeviceEXT)eglDev, EGL_D3D11_DEVICE_ANGLE, &d3dPtr) || !d3dPtr) {
+        printf("[GTASA-Win] CEF OSR: eglQueryDeviceAttribEXT(EGL_D3D11_DEVICE_ANGLE) failed\n");
+        return false;
+    }
+    g_angleD3DDevice = reinterpret_cast<ID3D11Device *>(d3dPtr);
+    g_angleInteropOk = true;
+    printf("[GTASA-Win] CEF OSR: ANGLE D3D11 zero-copy interop ready (d3d11=%p)\n", (void *)g_angleD3DDevice);
+    return true;
+}
+
+static void SyncGpuSlotOnGraphicsThread(GpuSlot &slot, const char *label, unsigned int glTexId) {
+    uint32_t wantGen = slot.gen.load(std::memory_order_acquire);
+    if (wantGen == 0 || slot.boundGen.load(std::memory_order_relaxed) == wantGen) return;
+    if (!EnsureAngleInteropOnGraphicsThread()) return;
+
+    HANDLE hShare = nullptr;
+    int w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_gpuMutex);
+        hShare = slot.sharedHandle;
+        w = slot.w;
+        h = slot.h;
+    }
+    if (!hShare) return;
+
+    if (slot.eglImage != EGL_NO_IMAGE_KHR) {
+        p_eglDestroyImageKHR(g_eglDisplay, slot.eglImage);
+        slot.eglImage = EGL_NO_IMAGE_KHR;
+    }
+    if (slot.angleTex) {
+        slot.angleTex->Release();
+        slot.angleTex = nullptr;
+    }
+
+    HRESULT hr = g_angleD3DDevice->OpenSharedResource(hShare, __uuidof(ID3D11Texture2D), (void **)&slot.angleTex);
+    if (FAILED(hr) || !slot.angleTex) {
+        printf("[GTASA-Win] CEF OSR: ANGLE OpenSharedResource(%s) failed (hr=0x%08lX)\n", label, hr);
+        return;
+    }
+
+    EGLImageKHR img = p_eglCreateImageKHR(g_eglDisplay, EGL_NO_CONTEXT, EGL_D3D11_TEXTURE_ANGLE,
+                                          (EGLClientBuffer)slot.angleTex, nullptr);
+    if (img == EGL_NO_IMAGE_KHR) {
+        printf("[GTASA-Win] CEF OSR: eglCreateImageKHR(%s) failed (err=0x%04X)\n", label, eglGetError());
+        slot.angleTex->Release();
+        slot.angleTex = nullptr;
+        return;
+    }
+
+    slot.eglImage = img;
+    p_glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, slot.eglImage);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    slot.boundGen.store(wantGen, std::memory_order_release);
+
+    printf("[GTASA-Win] CEF OSR zero-copy GPU EGLImage bound (%s, %dx%d, glTex=%u)\n", label, w, h, glTexId);
 }
 
 // ---------------- cef_app_t ----------------
@@ -146,57 +420,90 @@ static void CEF_CALLBACK AppOnBeforeCommandLine(cef_app_t *, const cef_string_t 
 // ---------------- cef_life_span_handler_t ----------------
 static void CEF_CALLBACK LifeSpanOnAfterCreated(cef_life_span_handler_t *, cef_browser_t *browser) {
     if (!browser) return;
-    if (g_browser) {
-        g_browser->base.release(&g_browser->base);
+    {
+        std::lock_guard<std::mutex> lk(g_browserMutex);
+        if (g_browser) {
+            g_browser->base.release(&g_browser->base);
+        }
+        g_browser = browser;
+        g_browser->base.add_ref(&g_browser->base);
     }
-    g_browser = browser;
-    g_browser->base.add_ref(&g_browser->base);
-    printf("[GTASA-Win] CEF OSR browser created (%dx%d)\n", g_viewW, g_viewH);
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
+    printf("[GTASA-Win] CEF OSR browser created (%dx%d)\n", g_viewW.load(), g_viewH.load());
+    if (cef_browser_host_t *host = browser->get_host(browser)) {
         host->was_resized(host);
         host->base.release(&host->base);
     }
 }
 
 static void CEF_CALLBACK LifeSpanOnBeforeClose(cef_life_span_handler_t *, cef_browser_t *) {
-    if (g_browser) {
-        g_browser->base.release(&g_browser->base);
-        g_browser = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_browserMutex);
+        if (g_browser) {
+            g_browser->base.release(&g_browser->base);
+            g_browser = nullptr;
+        }
     }
-    g_closed = true;
+    g_closed.store(true, std::memory_order_release);
 }
 
 // ---------------- cef_render_handler_t ----------------
 static void CEF_CALLBACK RenderGetViewRect(cef_render_handler_t *, cef_browser_t *, cef_rect_t *rect) {
     if (!rect) return;
+    int w = g_viewW.load(std::memory_order_relaxed);
+    int h = g_viewH.load(std::memory_order_relaxed);
     rect->x = 0;
     rect->y = 0;
-    rect->width = (g_viewW > 0) ? g_viewW : 1280;
-    rect->height = (g_viewH > 0) ? g_viewH : 720;
+    rect->width = (w > 0) ? w : 1280;
+    rect->height = (h > 0) ? h : 720;
 }
 
 static int CEF_CALLBACK RenderGetScreenInfo(cef_render_handler_t *, cef_browser_t *, cef_screen_info_t *info) {
     if (!info) return 0;
-    info->device_scale_factor = 1.0f; // 1:1 native PC pixel scale
+    int w = g_viewW.load(std::memory_order_relaxed);
+    int h = g_viewH.load(std::memory_order_relaxed);
+    info->device_scale_factor = 1.0f;
     info->depth = 32;
     info->depth_per_component = 8;
     info->is_monochrome = 0;
-    info->rect = {0, 0, (g_viewW > 0) ? g_viewW : 1280, (g_viewH > 0) ? g_viewH : 720};
+    info->rect = {0, 0, (w > 0) ? w : 1280, (h > 0) ? h : 720};
     info->available_rect = info->rect;
     return 1;
 }
 
 static void CEF_CALLBACK RenderOnPopupShow(cef_render_handler_t *, cef_browser_t *, int show) {
-    std::lock_guard<std::mutex> lk(g_frameMutex);
-    g_popupVisible = (show != 0);
+    g_gpuPopupVisible.store(show != 0, std::memory_order_release);
 }
 
 static void CEF_CALLBACK RenderOnPopupSize(cef_render_handler_t *, cef_browser_t *, const cef_rect_t *rect) {
     if (!rect) return;
-    std::lock_guard<std::mutex> lk(g_frameMutex);
+    std::lock_guard<std::mutex> lk(g_gpuMutex);
     g_popupRect = *rect;
 }
 
+static void CEF_CALLBACK RenderOnAcceleratedPaint(cef_render_handler_t *, cef_browser_t *,
+                                                  cef_paint_element_type_t type,
+                                                  size_t, const cef_rect_t *,
+                                                  const cef_accelerated_paint_info_t *info) {
+    if (!info || !info->shared_texture_handle || g_closing.load(std::memory_order_relaxed)) return;
+
+    if (type == PET_POPUP) {
+        if (CopyAcceleratedIntoSlot(g_popupGpuSlot, info->shared_texture_handle)) {
+            g_hasPopupGpuFrame.store(true, std::memory_order_release);
+        }
+        return;
+    }
+
+    int writeIdx = 1 - g_frontGpuSlot.load(std::memory_order_acquire);
+    if (CopyAcceleratedIntoSlot(g_gpuSlots[writeIdx], info->shared_texture_handle)) {
+        g_frontGpuSlot.store(writeIdx, std::memory_order_release);
+        if (!g_hasGpuFrame.exchange(true, std::memory_order_release)) {
+            printf("[GTASA-Win] CEF OSR first OnAcceleratedPaint frame: %dx%d (zero-copy GPU)\n",
+                   g_gpuSlots[writeIdx].w, g_gpuSlots[writeIdx].h);
+        }
+    }
+}
+
+// Fast 32-bit SWAR BGRA -> RGBA conversion (auto-vectorized by Clang -O2)
 static inline void CopyBgraRectToRgba(const uint8_t *srcBase, uint8_t *dstBase, int strideW,
                                       int rx, int ry, int rw, int rh, int maxW, int maxH) {
     if (rx < 0) { rw += rx; rx = 0; }
@@ -206,15 +513,11 @@ static inline void CopyBgraRectToRgba(const uint8_t *srcBase, uint8_t *dstBase, 
     if (rw <= 0 || rh <= 0) return;
 
     for (int y = ry; y < ry + rh; ++y) {
-        const uint8_t *s = srcBase + ((size_t)y * (size_t)strideW + (size_t)rx) * 4u;
-        uint8_t *d = dstBase + ((size_t)y * (size_t)strideW + (size_t)rx) * 4u;
+        const uint32_t *s = reinterpret_cast<const uint32_t *>(srcBase) + (size_t)y * (size_t)strideW + (size_t)rx;
+        uint32_t *d = reinterpret_cast<uint32_t *>(dstBase) + (size_t)y * (size_t)strideW + (size_t)rx;
         for (int x = 0; x < rw; ++x) {
-            d[0] = s[2]; // R <- B
-            d[1] = s[1]; // G <- G
-            d[2] = s[0]; // B <- R
-            d[3] = s[3]; // A <- A (premultiplied)
-            s += 4;
-            d += 4;
+            uint32_t p = s[x];
+            d[x] = (p & 0xFF00FF00u) | ((p & 0x00FF0000u) >> 16) | ((p & 0x000000FFu) << 16);
         }
     }
 }
@@ -223,48 +526,61 @@ static void CEF_CALLBACK RenderOnPaint(cef_render_handler_t *, cef_browser_t *,
                                        cef_paint_element_type_t type,
                                        size_t dirtyRectsCount, const cef_rect_t *dirtyRects,
                                        const void *buffer, int width, int height) {
-    if (!buffer || width <= 0 || height <= 0) return;
+    if (!buffer || width <= 0 || height <= 0 || g_closing.load(std::memory_order_relaxed)) return;
     const uint8_t *src = static_cast<const uint8_t *>(buffer);
 
-    std::lock_guard<std::mutex> lk(g_frameMutex);
+    std::lock_guard<std::mutex> lk(g_swMutex);
     if (type == PET_POPUP) {
-        g_popupW = width;
-        g_popupH = height;
-        g_popupRgba.resize((size_t)width * (size_t)height * 4u);
-        CopyBgraRectToRgba(src, g_popupRgba.data(), width, 0, 0, width, height, width, height);
-        g_popupDirty = true;
+        g_swPopupW = width;
+        g_swPopupH = height;
+        g_swPopupRgba.resize((size_t)width * (size_t)height * 4u);
+        CopyBgraRectToRgba(src, g_swPopupRgba.data(), width, 0, 0, width, height, width, height);
+        g_swPopupDirty.store(true, std::memory_order_release);
         return;
     }
 
-    bool fullCopy = (width != g_bufW || height != g_bufH || !g_hasFrame || dirtyRectsCount == 0 || !dirtyRects);
-    if (width != g_bufW || height != g_bufH) {
-        g_bufW = width;
-        g_bufH = height;
-        g_rgbaBuf.resize((size_t)width * (size_t)height * 4u);
+    bool fullCopy = (width != g_swW || height != g_swH || !g_hasSwFrame.load() ||
+                     dirtyRectsCount == 0 || !dirtyRects);
+    if (width != g_swW || height != g_swH) {
+        g_swW = width;
+        g_swH = height;
+        g_swRgba.resize((size_t)width * (size_t)height * 4u);
         fullCopy = true;
     }
 
     if (fullCopy) {
-        CopyBgraRectToRgba(src, g_rgbaBuf.data(), width, 0, 0, width, height, width, height);
+        CopyBgraRectToRgba(src, g_swRgba.data(), width, 0, 0, width, height, width, height);
+        g_swFullUpload = true;
+        g_swDirtyX0 = 0; g_swDirtyY0 = 0; g_swDirtyX1 = width; g_swDirtyY1 = height;
     } else {
+        int x0 = g_swDirty.load() ? g_swDirtyX0 : width;
+        int y0 = g_swDirty.load() ? g_swDirtyY0 : height;
+        int x1 = g_swDirty.load() ? g_swDirtyX1 : 0;
+        int y1 = g_swDirty.load() ? g_swDirtyY1 : 0;
         for (size_t i = 0; i < dirtyRectsCount; ++i) {
-            CopyBgraRectToRgba(src, g_rgbaBuf.data(), width,
-                               dirtyRects[i].x, dirtyRects[i].y,
-                               dirtyRects[i].width, dirtyRects[i].height,
-                               width, height);
+            const cef_rect_t &r = dirtyRects[i];
+            CopyBgraRectToRgba(src, g_swRgba.data(), width, r.x, r.y, r.width, r.height, width, height);
+            int rx0 = (r.x < 0) ? 0 : r.x;
+            int ry0 = (r.y < 0) ? 0 : r.y;
+            int rx1 = (r.x + r.width > width) ? width : (r.x + r.width);
+            int ry1 = (r.y + r.height > height) ? height : (r.y + r.height);
+            if (rx0 < x0) x0 = rx0;
+            if (ry0 < y0) y0 = ry0;
+            if (rx1 > x1) x1 = rx1;
+            if (ry1 > y1) y1 = ry1;
         }
+        g_swDirtyX0 = x0; g_swDirtyY0 = y0; g_swDirtyX1 = x1; g_swDirtyY1 = y1;
     }
-    g_frameDirty = true;
-    if (!g_hasFrame) {
-        printf("[GTASA-Win] CEF OSR first OnPaint frame: %dx%d\n", width, height);
+    g_swDirty.store(true, std::memory_order_release);
+    if (!g_hasSwFrame.exchange(true, std::memory_order_release)) {
+        printf("[GTASA-Win] CEF OSR first software OnPaint frame: %dx%d (dirty-rect GL upload)\n", width, height);
     }
-    g_hasFrame = true;
 }
 
 // ---------------- cef_load_handler_t & cef_display_handler_t ----------------
 static void CEF_CALLBACK LoadOnLoadEnd(cef_load_handler_t *, cef_browser_t *browser,
                                        cef_frame_t *, int) {
-    if (browser && g_focused) {
+    if (browser && g_focused.load(std::memory_order_relaxed)) {
         if (cef_browser_host_t *host = browser->get_host(browser)) {
             host->set_focus(host, 1);
             host->base.release(&host->base);
@@ -305,32 +621,19 @@ static cef_display_handler_t *CEF_CALLBACK ClientGetDisplayHandler(cef_client_t 
     return &g_displayHandler;
 }
 
-static void UploadBufferToRaster(RwRaster *&raster, int &rwW, int &rwH,
-                                 const std::vector<uint8_t> &rgba, int w, int h) {
-    if (w <= 0 || h <= 0 || rgba.size() < (size_t)w * (size_t)h * 4u) return;
-    if (!raster || rwW != w || rwH != h) {
+static RwRaster *EnsurePlaceholderRaster(RwRaster *&raster, std::atomic<const void *> &rqTexOut) {
+    if (!raster) {
+        raster = RwRasterCreate(4, 4, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
         if (raster) {
-            RwRasterDestroy(raster);
-            raster = nullptr;
-        }
-        raster = RwRasterCreate(w, h, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
-        rwW = w;
-        rwH = h;
-    }
-    if (!raster) return;
-    RwUInt8 *dst = RwRasterLock(raster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
-    if (dst) {
-        const size_t rowBytes = (size_t)w * 4u;
-        const int stride = raster->stride;
-        if (stride == (int)rowBytes) {
-            memcpy(dst, rgba.data(), rowBytes * (size_t)h);
-        } else {
-            for (int y = 0; y < h; ++y) {
-                memcpy(dst + (size_t)y * (size_t)stride, rgba.data() + (size_t)y * rowBytes, rowBytes);
+            // RWMBR lazily creates rasExt->tex inside RwRasterUnlock; seed 4x4 (64B) once.
+            if (RwUInt8 *px = RwRasterLock(raster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH)) {
+                memset(px, 0, (size_t)raster->stride * (size_t)raster->height);
+                RwRasterUnlock(raster);
             }
+            rqTexOut.store(RASTEREXTFROMRASTER(raster)->tex, std::memory_order_release);
         }
-        RwRasterUnlock(raster);
     }
+    return raster;
 }
 
 static void DrawQuadRW(RwRaster *raster, float x0, float y0, float x1, float y1) {
@@ -359,28 +662,57 @@ static void DrawQuadRW(RwRaster *raster, float x0, float y0, float x1, float y1)
 }
 
 static void NavigateIfReady() {
-    if (!g_browser || g_navigated) return;
+    if (g_navigated.load(std::memory_order_relaxed)) return;
     if (!OmpCefHandshake::IsResourcesReady()) return;
     std::string url = OmpCefHandshake::GetLocalHostUrl();
     if (url.empty()) return;
 
-    if (cef_frame_t *frame = g_browser->get_main_frame(g_browser)) {
+    cef_browser_t *browser = AddRefBrowser();
+    if (!browser) return;
+
+    if (cef_frame_t *frame = browser->get_main_frame(browser)) {
         CefStr urlStr(url.c_str());
         frame->load_url(frame, &urlStr.s);
         frame->base.release(&frame->base);
-        g_navigated = true;
-        g_visible = true;
+        g_navigated.store(true, std::memory_order_release);
+        g_visible.store(true, std::memory_order_release);
         printf("[GTASA-Win] CEF OSR navigating to %s\n", url.c_str());
+    }
+    browser->base.release(&browser->base);
+}
+
+static void DestroySlotRasters() {
+    for (int i = 0; i < 2; ++i) {
+        g_gpuSlots[i].rqTex.store(nullptr, std::memory_order_release);
+        if (g_gpuSlots[i].raster) {
+            RwRasterDestroy(g_gpuSlots[i].raster);
+            g_gpuSlots[i].raster = nullptr;
+        }
+    }
+    g_popupGpuSlot.rqTex.store(nullptr, std::memory_order_release);
+    if (g_popupGpuSlot.raster) {
+        RwRasterDestroy(g_popupGpuSlot.raster);
+        g_popupGpuSlot.raster = nullptr;
+    }
+    g_swRqTex.store(nullptr, std::memory_order_release);
+    if (g_swRaster) {
+        RwRasterDestroy(g_swRaster);
+        g_swRaster = nullptr;
+    }
+    g_swPopupRqTex.store(nullptr, std::memory_order_release);
+    if (g_swPopupRaster) {
+        RwRasterDestroy(g_swPopupRaster);
+        g_swPopupRaster = nullptr;
     }
 }
 
 } // namespace
 
 bool Init(HWND parentHwnd, int width, int height) {
-    if (g_active || !parentHwnd) return g_active;
+    if (g_active.load() || !parentHwnd) return g_active.load();
     g_parentHwnd = parentHwnd;
-    g_viewW = (width > 0) ? width : 1920;
-    g_viewH = (height > 0) ? height : 1080;
+    g_viewW.store((width > 0) ? width : 1920);
+    g_viewH.store((height > 0) ? height : 1080);
 
     wchar_t exePath[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
@@ -412,11 +744,10 @@ bool Init(HWND parentHwnd, int width, int height) {
     p_api_hash = (FnCefApiHash)GetProcAddress(g_libcef, "cef_api_hash");
     p_initialize = (FnCefInitialize)GetProcAddress(g_libcef, "cef_initialize");
     p_shutdown = (FnCefShutdown)GetProcAddress(g_libcef, "cef_shutdown");
-    p_do_work = (FnCefDoMessageLoopWork)GetProcAddress(g_libcef, "cef_do_message_loop_work");
     p_create_browser = (FnCefCreateBrowser)GetProcAddress(g_libcef, "cef_browser_host_create_browser");
     p_utf8_to_utf16 = (FnCefUtf8ToUtf16)GetProcAddress(g_libcef, "cef_string_utf8_to_utf16");
     p_utf16_clear = (FnCefUtf16Clear)GetProcAddress(g_libcef, "cef_string_utf16_clear");
-    if (!p_api_hash || !p_initialize || !p_shutdown || !p_do_work ||
+    if (!p_api_hash || !p_initialize || !p_shutdown ||
         !p_create_browser || !p_utf8_to_utf16 || !p_utf16_clear) {
         printf("[GTASA-Win] Missing required CEF C-API exports in libcef.dll\n");
         FreeLibrary(g_libcef);
@@ -440,6 +771,7 @@ bool Init(HWND parentHwnd, int width, int height) {
     g_renderHandler.on_popup_show = RenderOnPopupShow;
     g_renderHandler.on_popup_size = RenderOnPopupSize;
     g_renderHandler.on_paint = RenderOnPaint;
+    g_renderHandler.on_accelerated_paint = RenderOnAcceleratedPaint;
 
     InitStaticBase(g_loadHandler);
     g_loadHandler.on_load_end = LoadOnLoadEnd;
@@ -468,7 +800,8 @@ bool Init(HWND parentHwnd, int width, int height) {
     settings.size = sizeof(cef_settings_t);
     settings.no_sandbox = 1;
     settings.windowless_rendering_enabled = 1;
-    settings.multi_threaded_message_loop = 0;
+    // Dedicated native Windows UI thread for Chromium: zero game-loop stalls & full-speed animations
+    settings.multi_threaded_message_loop = 1;
     settings.external_message_pump = 0;
     settings.background_color = 0x00000000;
     settings.log_severity = LOGSEVERITY_WARNING;
@@ -491,111 +824,125 @@ bool Init(HWND parentHwnd, int width, int height) {
         return false;
     }
 
+    bool gpuAccelAvailable = EnsureCefD3D11();
+    int targetFps = QueryDisplayRefreshRate();
+
     cef_window_info_t winInfo{};
     winInfo.size = sizeof(cef_window_info_t);
     winInfo.windowless_rendering_enabled = 1;
-    winInfo.shared_texture_enabled = 0;
+    winInfo.shared_texture_enabled = gpuAccelAvailable ? 1 : 0;
     winInfo.parent_window = g_parentHwnd;
     winInfo.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
 
     cef_browser_settings_t bSettings{};
     bSettings.size = sizeof(cef_browser_settings_t);
-    bSettings.windowless_frame_rate = 60;
+    bSettings.windowless_frame_rate = targetFps;
     bSettings.background_color = 0x00000000;
 
     CefStr blankUrl("about:blank");
     p_create_browser(&winInfo, &g_client, &blankUrl.s, &bSettings, nullptr, nullptr);
 
-    g_active = true;
-    printf("[GTASA-Win] True CEF OSR initialized (RenderWare in-swapchain compositing active!)\n");
+    g_active.store(true, std::memory_order_release);
+    printf("[GTASA-Win] True CEF OSR initialized (MT-loop=1, GPU-shared=%d, %dHz, in-swapchain compositing)\n",
+           winInfo.shared_texture_enabled, targetFps);
     return true;
 }
 
 bool IsActive() {
-    return g_active;
+    return g_active.load(std::memory_order_acquire);
 }
 
 void Tick() {
-    if (!g_active || g_closing) return;
-    if (p_do_work) {
-        p_do_work();
-    }
-    if (!g_navigated) {
+    if (!g_active.load(std::memory_order_acquire) || g_closing.load(std::memory_order_relaxed)) return;
+    if (!g_navigated.load(std::memory_order_relaxed)) {
         NavigateIfReady();
     }
-    if (g_browser) {
-        bool wantFocus = g_visible && !OmpCefHandshake::IsGameMenuActive() &&
-                         OmpCefHandshake::HasFocusedBrowser();
-        if (wantFocus != g_focused) {
-            g_focused = wantFocus;
-            if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-                host->set_focus(host, g_focused ? 1 : 0);
+    bool wantFocus = g_visible.load(std::memory_order_relaxed) &&
+                     !OmpCefHandshake::IsGameMenuActive() &&
+                     OmpCefHandshake::HasFocusedBrowser();
+    if (wantFocus != g_focused.load(std::memory_order_relaxed)) {
+        g_focused.store(wantFocus, std::memory_order_release);
+        if (cef_browser_t *browser = AddRefBrowser()) {
+            if (cef_browser_host_t *host = browser->get_host(browser)) {
+                host->set_focus(host, wantFocus ? 1 : 0);
                 host->base.release(&host->base);
             }
-            printf("[GTASA-Win] CEF OSR input -> %s\n", g_focused ? "CEF (interactive)" : "GAME");
+            browser->base.release(&browser->base);
         }
+        printf("[GTASA-Win] CEF OSR input -> %s\n", wantFocus ? "CEF (interactive)" : "GAME");
     }
 }
 
 void Resize(int width, int height) {
     if (width <= 0 || height <= 0) return;
-    g_viewW = width;
-    g_viewH = height;
-    if (g_browser) {
-        if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
+    g_viewW.store(width, std::memory_order_relaxed);
+    g_viewH.store(height, std::memory_order_relaxed);
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
             host->was_resized(host);
             host->base.release(&host->base);
         }
+        browser->base.release(&browser->base);
     }
 }
 
 void ToggleVisible() {
-    g_visible = !g_visible;
-    if (!g_visible && g_focused && g_browser) {
-        g_focused = false;
-        if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-            host->set_focus(host, 0);
-            host->base.release(&host->base);
+    bool vis = !g_visible.load(std::memory_order_relaxed);
+    g_visible.store(vis, std::memory_order_release);
+    if (!vis && g_focused.exchange(false, std::memory_order_release)) {
+        if (cef_browser_t *browser = AddRefBrowser()) {
+            if (cef_browser_host_t *host = browser->get_host(browser)) {
+                host->set_focus(host, 0);
+                host->base.release(&host->base);
+            }
+            browser->base.release(&browser->base);
         }
     }
 }
 
 bool IsInteractive() {
-    return g_active && g_visible && g_focused && !OmpCefHandshake::IsGameMenuActive();
+    return g_active.load(std::memory_order_relaxed) &&
+           g_visible.load(std::memory_order_relaxed) &&
+           g_focused.load(std::memory_order_relaxed) &&
+           !OmpCefHandshake::IsGameMenuActive();
 }
 
 void RenderRW(int screenW, int screenH) {
     if (screenW < 0 || screenH < 0 || g_wantDestroyRasters.exchange(false)) {
-        if (g_raster) { RwRasterDestroy(g_raster); g_raster = nullptr; }
-        if (g_popupRaster) { RwRasterDestroy(g_popupRaster); g_popupRaster = nullptr; }
-        g_rasterW = g_rasterH = g_popupRasterW = g_popupRasterH = 0;
+        DestroySlotRasters();
         return;
     }
-    if (!g_active || !g_visible || OmpCefHandshake::IsGameMenuActive()) return;
-
-    bool drawPopup = false;
-    cef_rect_t popRect{};
-    {
-        std::lock_guard<std::mutex> lk(g_frameMutex);
-        if (!g_hasFrame) return;
-        if (g_frameDirty) {
-            UploadBufferToRaster(g_raster, g_rasterW, g_rasterH, g_rgbaBuf, g_bufW, g_bufH);
-            g_frameDirty = false;
-        }
-        drawPopup = g_popupVisible;
-        popRect = g_popupRect;
-        if (drawPopup && g_popupDirty) {
-            UploadBufferToRaster(g_popupRaster, g_popupRasterW, g_popupRasterH, g_popupRgba, g_popupW, g_popupH);
-            g_popupDirty = false;
-        }
+    if (!g_active.load(std::memory_order_relaxed) ||
+        !g_visible.load(std::memory_order_relaxed) ||
+        OmpCefHandshake::IsGameMenuActive()) {
+        return;
     }
 
-    if (!g_raster) return;
+    RwRaster *mainRaster = nullptr;
+    RwRaster *popupRaster = nullptr;
+    bool useGpu = g_hasGpuFrame.load(std::memory_order_acquire);
+
+    if (useGpu) {
+        int idx = g_frontGpuSlot.load(std::memory_order_acquire);
+        mainRaster = EnsurePlaceholderRaster(g_gpuSlots[idx].raster, g_gpuSlots[idx].rqTex);
+        if (g_gpuPopupVisible.load(std::memory_order_acquire) && g_hasPopupGpuFrame.load(std::memory_order_acquire)) {
+            popupRaster = EnsurePlaceholderRaster(g_popupGpuSlot.raster, g_popupGpuSlot.rqTex);
+        }
+    } else if (g_hasSwFrame.load(std::memory_order_acquire)) {
+        mainRaster = EnsurePlaceholderRaster(g_swRaster, g_swRqTex);
+        if (g_gpuPopupVisible.load(std::memory_order_acquire) && g_swPopupW > 0 && g_swPopupH > 0) {
+            popupRaster = EnsurePlaceholderRaster(g_swPopupRaster, g_swPopupRqTex);
+        }
+    } else {
+        return;
+    }
+
+    if (!mainRaster) return;
 
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-    // CEF OSR on_paint pixels are premultiplied RGBA -> ONE + INVSRCALPHA avoids dark fringes
+    // Premultiplied RGBA compositing (ONE + INVSRCALPHA)
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
@@ -603,158 +950,296 @@ void RenderRW(int screenW, int screenH) {
     RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
-    RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONALWAYS);
 
-    DrawQuadRW(g_raster, 0.0f, 0.0f, (float)screenW, (float)screenH);
+    DrawQuadRW(mainRaster, 0.0f, 0.0f, (float)screenW, (float)screenH);
+
     static bool s_loggedFirstDraw = false;
     if (!s_loggedFirstDraw) {
         s_loggedFirstDraw = true;
-        printf("[GTASA-Win] CEF OSR first RenderRW quad drawn: %dx%d (raster %dx%d)\n",
-               screenW, screenH, g_rasterW, g_rasterH);
+        printf("[GTASA-Win] CEF OSR first RenderRW quad drawn: %dx%d (mode=%s)\n",
+               screenW, screenH, useGpu ? "GPU-ZeroCopy" : "SW-DirtyRect");
     }
 
-    if (drawPopup && g_popupRaster && popRect.width > 0 && popRect.height > 0) {
-        float sx = (g_viewW > 0) ? ((float)screenW / (float)g_viewW) : 1.0f;
-        float sy = (g_viewH > 0) ? ((float)screenH / (float)g_viewH) : 1.0f;
-        DrawQuadRW(g_popupRaster,
-                   popRect.x * sx, popRect.y * sy,
-                   (popRect.x + popRect.width) * sx, (popRect.y + popRect.height) * sy);
+    if (popupRaster) {
+        cef_rect_t pr{};
+        {
+            std::lock_guard<std::mutex> lk(g_gpuMutex);
+            pr = g_popupRect;
+        }
+        int vw = g_viewW.load(std::memory_order_relaxed);
+        int vh = g_viewH.load(std::memory_order_relaxed);
+        if (pr.width > 0 && pr.height > 0) {
+            float sx = (vw > 0) ? ((float)screenW / (float)vw) : 1.0f;
+            float sy = (vh > 0) ? ((float)screenH / (float)vh) : 1.0f;
+            DrawQuadRW(popupRaster, pr.x * sx, pr.y * sy, (pr.x + pr.width) * sx, (pr.y + pr.height) * sy);
+        }
     }
 
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nullptr);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONGREATER);
 }
 
 void OnMouseMove(int x, int y, uint32_t cefMods) {
-    if (!IsInteractive() || !g_browser) return;
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-        cef_mouse_event_t ev{};
-        ev.x = x;
-        ev.y = y;
-        ev.modifiers = cefMods;
-        host->send_mouse_move_event(host, &ev, 0);
-        host->base.release(&host->base);
+    if (!IsInteractive()) return;
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            cef_mouse_event_t ev{};
+            ev.x = x;
+            ev.y = y;
+            ev.modifiers = cefMods;
+            host->send_mouse_move_event(host, &ev, 0);
+            host->base.release(&host->base);
+        }
+        browser->base.release(&browser->base);
     }
 }
 
 void OnMouseButton(int x, int y, int button, bool down, uint32_t cefMods, int clickCount) {
-    if (!IsInteractive() || !g_browser) return;
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-        if (down) {
-            host->set_focus(host, 1);
+    if (!IsInteractive()) return;
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            if (down) {
+                host->set_focus(host, 1);
+            }
+            cef_mouse_event_t ev{};
+            ev.x = x;
+            ev.y = y;
+            ev.modifiers = cefMods;
+            cef_mouse_button_type_t btn = MBT_LEFT;
+            if (button == 1) btn = MBT_RIGHT;
+            else if (button == 2) btn = MBT_MIDDLE;
+            host->send_mouse_click_event(host, &ev, btn, down ? 0 : 1, (clickCount > 0) ? clickCount : 1);
+            host->base.release(&host->base);
         }
-        cef_mouse_event_t ev{};
-        ev.x = x;
-        ev.y = y;
-        ev.modifiers = cefMods;
-        cef_mouse_button_type_t btn = MBT_LEFT;
-        if (button == 1) btn = MBT_RIGHT;
-        else if (button == 2) btn = MBT_MIDDLE;
-        host->send_mouse_click_event(host, &ev, btn, down ? 0 : 1, (clickCount > 0) ? clickCount : 1);
-        host->base.release(&host->base);
+        browser->base.release(&browser->base);
     }
 }
 
 void OnMouseWheel(int x, int y, int deltaX, int deltaY, uint32_t cefMods) {
-    if (!IsInteractive() || !g_browser) return;
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-        cef_mouse_event_t ev{};
-        ev.x = x;
-        ev.y = y;
-        ev.modifiers = cefMods;
-        host->send_mouse_wheel_event(host, &ev, deltaX, deltaY);
-        host->base.release(&host->base);
+    if (!IsInteractive()) return;
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            cef_mouse_event_t ev{};
+            ev.x = x;
+            ev.y = y;
+            ev.modifiers = cefMods;
+            host->send_mouse_wheel_event(host, &ev, deltaX, deltaY);
+            host->base.release(&host->base);
+        }
+        browser->base.release(&browser->base);
     }
 }
 
 void OnKeyEvent(int vkCode, int scanCode, bool down, uint32_t cefMods) {
-    if (!IsInteractive() || !g_browser) return;
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-        UINT winScan = MapVirtualKeyW((UINT)vkCode, MAPVK_VK_TO_VSC);
-        if (winScan == 0 && scanCode > 0) winScan = (UINT)scanCode;
-        cef_key_event_t ev{};
-        ev.size = sizeof(cef_key_event_t);
-        ev.type = down ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
-        ev.modifiers = cefMods;
-        ev.windows_key_code = vkCode;
-        ev.native_key_code = (int)((winScan << 16) | 1);
-        if (!down) ev.native_key_code |= (1 << 30) | (1 << 31);
-        ev.is_system_key = 0;
-        host->send_key_event(host, &ev);
+    if (!IsInteractive()) return;
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            UINT winScan = MapVirtualKeyW((UINT)vkCode, MAPVK_VK_TO_VSC);
+            if (winScan == 0 && scanCode > 0) winScan = (UINT)scanCode;
+            cef_key_event_t ev{};
+            ev.size = sizeof(cef_key_event_t);
+            ev.type = down ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
+            ev.modifiers = cefMods;
+            ev.windows_key_code = vkCode;
+            ev.native_key_code = (int)((winScan << 16) | 1);
+            if (!down) ev.native_key_code |= (1 << 30) | (1 << 31);
+            ev.is_system_key = 0;
+            host->send_key_event(host, &ev);
 
-        // Send KEYEVENT_CHAR for Enter so HTML forms/chat inputs submit properly
-        if (down && vkCode == VK_RETURN) {
-            cef_key_event_t ch{};
-            ch.size = sizeof(cef_key_event_t);
-            ch.type = KEYEVENT_CHAR;
-            ch.modifiers = cefMods;
-            ch.windows_key_code = '\r';
-            ch.native_key_code = (int)((winScan << 16) | 1);
-            ch.is_system_key = 0;
-            ch.character = L'\r';
-            ch.unmodified_character = L'\r';
-            host->send_key_event(host, &ch);
+            if (down && vkCode == VK_RETURN) {
+                cef_key_event_t ch{};
+                ch.size = sizeof(cef_key_event_t);
+                ch.type = KEYEVENT_CHAR;
+                ch.modifiers = cefMods;
+                ch.windows_key_code = '\r';
+                ch.native_key_code = (int)((winScan << 16) | 1);
+                ch.is_system_key = 0;
+                ch.character = L'\r';
+                ch.unmodified_character = L'\r';
+                host->send_key_event(host, &ch);
+            }
+            host->base.release(&host->base);
         }
-        host->base.release(&host->base);
+        browser->base.release(&browser->base);
     }
 }
 
 void OnTextInput(const char *utf8) {
-    if (!IsInteractive() || !g_browser || !utf8 || !utf8[0]) return;
+    if (!IsInteractive() || !utf8 || !utf8[0]) return;
     wchar_t wbuf[64] = {};
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wbuf, 64);
     if (wlen <= 1) return;
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-        for (int i = 0; i < wlen - 1; ++i) {
-            cef_key_event_t ev{};
-            ev.size = sizeof(cef_key_event_t);
-            ev.type = KEYEVENT_CHAR;
-            ev.windows_key_code = (int)wbuf[i];
-            ev.character = (char16_t)wbuf[i];
-            ev.unmodified_character = (char16_t)wbuf[i];
-            ev.is_system_key = 0;
-            host->send_key_event(host, &ev);
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            for (int i = 0; i < wlen - 1; ++i) {
+                cef_key_event_t ev{};
+                ev.size = sizeof(cef_key_event_t);
+                ev.type = KEYEVENT_CHAR;
+                ev.windows_key_code = (int)wbuf[i];
+                ev.character = (char16_t)wbuf[i];
+                ev.unmodified_character = (char16_t)wbuf[i];
+                ev.is_system_key = 0;
+                host->send_key_event(host, &ev);
+            }
+            host->base.release(&host->base);
         }
-        host->base.release(&host->base);
+        browser->base.release(&browser->base);
     }
 }
 
 void OnWindowFocusChanged(bool focused) {
-    if (!g_active || !g_browser) return;
-    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
-        host->set_focus(host, (focused && IsInteractive()) ? 1 : 0);
-        host->base.release(&host->base);
+    if (!g_active.load(std::memory_order_relaxed)) return;
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            host->set_focus(host, (focused && IsInteractive()) ? 1 : 0);
+            host->base.release(&host->base);
+        }
+        browser->base.release(&browser->base);
     }
 }
 
 void Shutdown() {
-    if (!g_active) return;
-    g_closing = true;
-    g_wantDestroyRasters.store(true);
+    if (!g_active.exchange(false, std::memory_order_acq_rel)) return;
+    g_closing.store(true, std::memory_order_release);
+    g_wantDestroyRasters.store(true, std::memory_order_release);
 
-    if (g_browser) {
-        if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
+    if (cef_browser_t *browser = AddRefBrowser()) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
             host->close_browser(host, 1);
             host->base.release(&host->base);
         }
-        for (int i = 0; i < 60 && !g_closed; ++i) {
-            if (p_do_work) p_do_work();
+        browser->base.release(&browser->base);
+        for (int i = 0; i < 120 && !g_closed.load(std::memory_order_acquire); ++i) {
             Sleep(5);
         }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_browserMutex);
         if (g_browser) {
             g_browser->base.release(&g_browser->base);
             g_browser = nullptr;
         }
     }
+
     if (p_shutdown) {
         p_shutdown();
     }
-    g_active = false;
-    g_navigated = false;
-    g_focused = false;
+
+    {
+        std::lock_guard<std::mutex> lk(g_gpuMutex);
+        for (int i = 0; i < 2; ++i) {
+            if (g_gpuSlots[i].cefCopyTex) { g_gpuSlots[i].cefCopyTex->Release(); g_gpuSlots[i].cefCopyTex = nullptr; }
+        }
+        if (g_popupGpuSlot.cefCopyTex) { g_popupGpuSlot.cefCopyTex->Release(); g_popupGpuSlot.cefCopyTex = nullptr; }
+        if (g_cefD3DDevice1) { g_cefD3DDevice1->Release(); g_cefD3DDevice1 = nullptr; }
+        if (g_cefD3DCtx) { g_cefD3DCtx->Release(); g_cefD3DCtx = nullptr; }
+        if (g_cefD3DDevice) { g_cefD3DDevice->Release(); g_cefD3DDevice = nullptr; }
+    }
+
+    g_navigated.store(false);
+    g_focused.store(false);
     printf("[GTASA-Win] CEF OSR shut down cleanly\n");
 }
 
 } // namespace CefOsrWin
+
+// ============================================================================
+// Graphics-thread hooks called from RQ_Command_rqSelectTexture (RQES2Texture.cpp)
+// Zero overhead for non-CEF textures; zero RenderQueue flushes!
+// ============================================================================
+bool CefOsrWin_NeedsGraphicsSync(const void *rqTex) {
+    if (!rqTex || !CefOsrWin::g_active.load(std::memory_order_relaxed)) return false;
+
+    for (int i = 0; i < 2; ++i) {
+        if (rqTex == CefOsrWin::g_gpuSlots[i].rqTex.load(std::memory_order_acquire)) {
+            uint32_t g = CefOsrWin::g_gpuSlots[i].gen.load(std::memory_order_acquire);
+            return g != 0 && CefOsrWin::g_gpuSlots[i].boundGen.load(std::memory_order_relaxed) != g;
+        }
+    }
+    if (rqTex == CefOsrWin::g_popupGpuSlot.rqTex.load(std::memory_order_acquire)) {
+        uint32_t g = CefOsrWin::g_popupGpuSlot.gen.load(std::memory_order_acquire);
+        return g != 0 && CefOsrWin::g_popupGpuSlot.boundGen.load(std::memory_order_relaxed) != g;
+    }
+    if (rqTex == CefOsrWin::g_swRqTex.load(std::memory_order_acquire)) {
+        return CefOsrWin::g_swDirty.load(std::memory_order_acquire);
+    }
+    if (rqTex == CefOsrWin::g_swPopupRqTex.load(std::memory_order_acquire)) {
+        return CefOsrWin::g_swPopupDirty.load(std::memory_order_acquire);
+    }
+    return false;
+}
+
+void CefOsrWin_GraphicsSyncTexture(const void *rqTex, unsigned int glTexId) {
+    if (!rqTex) return;
+
+    // Path A: Zero-copy GPU D3D11 -> EGLImage binding (runs ONLY once per resize!)
+    for (int i = 0; i < 2; ++i) {
+        if (rqTex == CefOsrWin::g_gpuSlots[i].rqTex.load(std::memory_order_acquire)) {
+            CefOsrWin::SyncGpuSlotOnGraphicsThread(CefOsrWin::g_gpuSlots[i], i == 0 ? "view0" : "view1", glTexId);
+            return;
+        }
+    }
+    if (rqTex == CefOsrWin::g_popupGpuSlot.rqTex.load(std::memory_order_acquire)) {
+        CefOsrWin::SyncGpuSlotOnGraphicsThread(CefOsrWin::g_popupGpuSlot, "popup", glTexId);
+        return;
+    }
+
+    // Path B: Software fallback — partial dirty-rect glTexSubImage2D (no full 8MB upload!)
+    if (rqTex == CefOsrWin::g_swRqTex.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(CefOsrWin::g_swMutex);
+        if (!CefOsrWin::g_swDirty.exchange(false, std::memory_order_acq_rel)) return;
+        int w = CefOsrWin::g_swW;
+        int h = CefOsrWin::g_swH;
+        if (w <= 0 || h <= 0 || CefOsrWin::g_swRgba.size() < (size_t)w * (size_t)h * 4u) return;
+
+        if (CefOsrWin::g_swFullUpload || w != CefOsrWin::g_swUploadedW || h != CefOsrWin::g_swUploadedH) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, CefOsrWin::g_swRgba.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            CefOsrWin::g_swUploadedW = w;
+            CefOsrWin::g_swUploadedH = h;
+            CefOsrWin::g_swFullUpload = false;
+        } else {
+            int x0 = CefOsrWin::g_swDirtyX0;
+            int y0 = CefOsrWin::g_swDirtyY0;
+            int rw = CefOsrWin::g_swDirtyX1 - x0;
+            int rh = CefOsrWin::g_swDirtyY1 - y0;
+            if (rw > 0 && rh > 0) {
+                if (x0 == 0 && rw == w) {
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, w, rh, GL_RGBA, GL_UNSIGNED_BYTE,
+                                    CefOsrWin::g_swRgba.data() + (size_t)y0 * (size_t)w * 4u);
+                } else {
+                    CefOsrWin::g_swSubScratch.resize((size_t)rw * (size_t)rh * 4u);
+                    const size_t rowBytes = (size_t)rw * 4u;
+                    for (int row = 0; row < rh; ++row) {
+                        memcpy(CefOsrWin::g_swSubScratch.data() + (size_t)row * rowBytes,
+                               CefOsrWin::g_swRgba.data() + ((size_t)(y0 + row) * (size_t)w + (size_t)x0) * 4u,
+                               rowBytes);
+                    }
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE,
+                                    CefOsrWin::g_swSubScratch.data());
+                }
+            }
+        }
+        return;
+    }
+
+    if (rqTex == CefOsrWin::g_swPopupRqTex.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(CefOsrWin::g_swMutex);
+        if (!CefOsrWin::g_swPopupDirty.exchange(false, std::memory_order_acq_rel)) return;
+        int w = CefOsrWin::g_swPopupW;
+        int h = CefOsrWin::g_swPopupH;
+        if (w <= 0 || h <= 0 || CefOsrWin::g_swPopupRgba.size() < (size_t)w * (size_t)h * 4u) return;
+        if (w != CefOsrWin::g_swPopupUploadedW || h != CefOsrWin::g_swPopupUploadedH) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, CefOsrWin::g_swPopupRgba.data());
+            CefOsrWin::g_swPopupUploadedW = w;
+            CefOsrWin::g_swPopupUploadedH = h;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, CefOsrWin::g_swPopupRgba.data());
+        }
+    }
+}
 #endif

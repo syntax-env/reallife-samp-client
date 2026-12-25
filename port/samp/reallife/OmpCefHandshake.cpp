@@ -1282,7 +1282,7 @@ async function poll() {
       }
     }
   } catch(e) {}
-  setTimeout(poll, busy ? 16 : 30);
+  setTimeout(poll, busy ? 8 : 16);
 }
 poll();
 </script></body></html>)HTML";

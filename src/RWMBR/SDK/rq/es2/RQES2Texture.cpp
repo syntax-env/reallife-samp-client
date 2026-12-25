@@ -321,10 +321,22 @@ void RQ_Command_rqDeleteTexture(char *&qData)
     delete toDelete;
 }
 
+#ifdef GTASA_WINDOWS
+extern bool CefOsrWin_NeedsGraphicsSync(const void *rqTex);
+extern void CefOsrWin_GraphicsSyncTexture(const void *rqTex, unsigned int glTexId);
+#endif
+
 void RQ_Command_rqSelectTexture(char *&qData)
 {
     ES2Texture *tex = RQ_PopFromQueue<ES2Texture *>(qData);
     unsigned int slot = RQ_PopFromQueue<unsigned int>(qData);
+#ifdef GTASA_WINDOWS
+    if (CefOsrWin_NeedsGraphicsSync(tex))
+    {
+        ES2Texture::BindTexture(tex->texID, 5, true);
+        CefOsrWin_GraphicsSyncTexture(tex, tex->texID);
+    }
+#endif
     ES2Texture::SetActiveTexture(tex->texID, slot);
 }
 
