@@ -472,6 +472,11 @@ void Kcp::flush() {
     }
 }
 
+void Kcp::sendProbe() {
+    probe_ |= kAskSend;
+    flush();
+}
+
 void Kcp::update(uint32_t nowMs) {
     current_ = nowMs;
     if (!updated_) {

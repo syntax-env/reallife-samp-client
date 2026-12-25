@@ -519,6 +519,11 @@ struct Session {
     uint64_t lastFileDataMs = 0;
     uint64_t lastRetryMs = 0;
     uint64_t lastRxMs = 0;
+    uint64_t lastKcpMsgMs = 0;
+    uint64_t lastProbeMs = 0;
+    uint64_t lastHealthLogMs = 0;
+    uint64_t udpRxPackets = 0;
+    uint64_t kcpMsgsDelivered = 0;
     int downloadRetries = 0;
     uint64_t totalManifestBytes = 0;
     uint64_t completedBytes = 0;
@@ -619,6 +624,11 @@ static SocketHandle CreateNonBlockingUdp() {
 #if defined(_WIN32)
     u_long mode = 1;
     ioctlsocket(s, FIONBIO, &mode);
+    // Disable Windows SIO_UDP_CONNRESET (0x9800000C) so stray ICMP Port Unreachable
+    // packets never interrupt recvfrom() with WSAECONNRESET (10054).
+    BOOL connReset = FALSE;
+    DWORD bytesRet = 0;
+    WSAIoctl(s, 0x9800000Cu, &connReset, sizeof(connReset), nullptr, 0, &bytesRet, nullptr, nullptr);
 #else
     int flags = fcntl(s, F_GETFL, 0);
     if (flags >= 0) fcntl(s, F_SETFL, flags | O_NONBLOCK);
@@ -750,9 +760,12 @@ static void DrainKcpLocked() {
     if (!g_sess.kcp) return;
     std::vector<uint8_t> msg;
     while (g_sess.kcp->recv(msg)) {
+        g_sess.kcpMsgsDelivered++;
+        g_sess.lastKcpMsgMs = NowMs();
         if (msg.size() < 24 + 16) continue;
         std::vector<uint8_t> plain;
         if (!secretboxDecrypt(plain, msg.data() + 24, msg.size() - 24, msg.data(), g_sess.rxKey)) {
+            CEF_LOGW("KCP secretboxDecrypt failed (msgLen=%zu)", msg.size());
             continue;
         }
         Reader r{plain.data(), plain.size(), 0};
@@ -984,8 +997,12 @@ static void DrainKcpLocked() {
 
 static void HandleUdpLocked(const uint8_t *data, size_t len) {
     if (g_sess.state == 3 && g_sess.kcp) {
+        g_sess.udpRxPackets++;
         g_sess.lastRxMs = NowMs();
-        g_sess.kcp->input(data, len);
+        int rc = g_sess.kcp->input(data, len);
+        if (rc < 0) {
+            CEF_LOGW("KCP input error rc=%d len=%zu conv=%u", rc, len, g_sess.kcp->conv());
+        }
         DrainKcpLocked();
         return;
     }
@@ -1051,7 +1068,13 @@ static void HandleUdpLocked(const uint8_t *data, size_t len) {
         g_sess.kcp->setWindowSize(256, 256);
         g_sess.state = 3;
         g_sess.connected = true;
-        g_sess.lastRxMs = NowMs();
+        uint64_t now = NowMs();
+        g_sess.lastRxMs = now;
+        g_sess.lastKcpMsgMs = now;
+        g_sess.lastProbeMs = now;
+        g_sess.lastHealthLogMs = now;
+        g_sess.udpRxPackets = 0;
+        g_sess.kcpMsgsDelivered = 0;
         ParseManifestJson(manifestJson, g_sess.manifest);
         CEF_LOGI("Aurora CEF CONNECTED! kcpConv=%u manifestFiles=%zu", convId, g_sess.manifest.size());
     }
@@ -1110,16 +1133,60 @@ static void WorkerLoop() {
             } else if (g_sess.state == 3 && g_sess.kcp) {
                 g_sess.kcp->update((uint32_t)now);
                 DrainKcpLocked();
-                // Auto-recover if KCP hits dead-link (20 unacked retransmits) or server stops ACKing
-                // outbound client events (e.g. NAT UDP mapping timeout during long play sessions).
+
+                // Standard KCP keepalive probe (kCmdWask -> server replies kCmdWins):
+                // Keeps router/NAT/CGNAT UDP mappings alive during multi-hour sessions AND
+                // proves liveness even when waitSnd() == 0 (no outbound client events).
+                if (g_sess.lastRxMs != 0 && (now - g_sess.lastRxMs) >= 10000 &&
+                    (now - g_sess.lastProbeMs) >= 5000) {
+                    g_sess.lastProbeMs = now;
+                    g_sess.kcp->sendProbe();
+                }
+
+                // Periodic 60s health telemetry for long-session diagnostics
+                if (g_sess.lastHealthLogMs != 0 && (now - g_sess.lastHealthLogMs) >= 60000) {
+                    g_sess.lastHealthLogMs = now;
+                    CEF_LOGI("KCP health: udpRx=%llu msgs=%llu rcvNxt=%u rcvBuf=%zu rcvQ=%zu waitSnd=%zu rmtWnd=%u lastRxAgo=%llums",
+                             (unsigned long long)g_sess.udpRxPackets,
+                             (unsigned long long)g_sess.kcpMsgsDelivered,
+                             g_sess.kcp->rcvNxt(),
+                             g_sess.kcp->rcvBufSize(),
+                             g_sess.kcp->rcvQueueSize(),
+                             g_sess.kcp->waitSnd(),
+                             g_sess.kcp->rmtWnd(),
+                             (unsigned long long)(now - g_sess.lastRxMs));
+                }
+
+                // Auto-recover if KCP hits dead-link (20 unacked retransmits), receives ZERO
+                // responses to keepalive probes for >25s (NAT timeout / server drop), OR
+                // rcvBuf_ is wedged waiting on a missing segment for >15s.
                 bool kcpDead = g_sess.kcp->isDead();
-                bool kcpStalled = (g_sess.kcp->waitSnd() > 0 && g_sess.lastRxMs != 0 && (now - g_sess.lastRxMs) > 25000);
-                if (kcpDead || kcpStalled) {
-                    CEF_LOGW("Aurora CEF KCP link %s (waitSnd=%zu) -> auto-reconnecting (VFS cached)",
-                             kcpDead ? "dead" : "stalled", g_sess.kcp->waitSnd());
+                bool kcpSilent = (g_sess.lastRxMs != 0 && (now - g_sess.lastRxMs) > 25000);
+                bool kcpRcvWedged = (g_sess.kcp->rcvBufSize() > 0 && g_sess.lastKcpMsgMs != 0 &&
+                                     (now - g_sess.lastKcpMsgMs) > 15000);
+                if (kcpDead || kcpSilent || kcpRcvWedged) {
+                    const char *reason = kcpDead ? "dead" : (kcpRcvWedged ? "rcv_wedged" : "silent_timeout");
+                    CEF_LOGW("Aurora CEF KCP link %s (udpRx=%llu msgs=%llu rcvNxt=%u rcvBuf=%zu rcvQ=%zu waitSnd=%zu rmtWnd=%u lastRxAgo=%llums) -> auto-reconnecting (fresh UDP socket, VFS cached)",
+                             reason,
+                             (unsigned long long)g_sess.udpRxPackets,
+                             (unsigned long long)g_sess.kcpMsgsDelivered,
+                             g_sess.kcp->rcvNxt(),
+                             g_sess.kcp->rcvBufSize(),
+                             g_sess.kcp->rcvQueueSize(),
+                             g_sess.kcp->waitSnd(),
+                             g_sess.kcp->rmtWnd(),
+                             (unsigned long long)(now - g_sess.lastRxMs));
                     g_sess.kcp.reset();
                     g_sess.hasKeys = false;
                     g_sess.connected = false;
+                    g_sess.focusedBrowsers.clear();
+                    g_sess.hasFocusedBrowser = false;
+                    // Open a fresh UDP socket immediately so aurora-mp/omp-cef cleanly accepts RequestJoin rejoin
+                    SocketHandle ns = CreateNonBlockingUdp();
+                    if (ns != kInvalidSocket) {
+                        CloseSock(g_sess.sock);
+                        g_sess.sock = ns;
+                    }
                     g_sess.state = 1;
                     g_sess.joinAttempts = 0;
                     g_sess.finalizeAttempts = 0;

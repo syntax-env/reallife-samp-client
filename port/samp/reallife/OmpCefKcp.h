@@ -20,6 +20,13 @@ public:
     uint32_t conv() const { return conv_; }
     bool isDead() const { return state_ < 0; }
     size_t waitSnd() const { return sndBuf_.size() + sndQueue_.size(); }
+    uint32_t rcvNxt() const { return rcvNxt_; }
+    size_t rcvBufSize() const { return rcvBuf_.size(); }
+    size_t rcvQueueSize() const { return rcvQueue_.size(); }
+    uint32_t sndUna() const { return sndUna_; }
+    uint32_t sndNxt() const { return sndNxt_; }
+    uint32_t rmtWnd() const { return rmtWnd_; }
+    void sendProbe();
     void setNodelay(bool nodelay, int intervalMs, int resend, bool nocwnd);
     void setWindowSize(uint32_t sndWnd, uint32_t rcvWnd);
     void setMtu(uint32_t mtu);
