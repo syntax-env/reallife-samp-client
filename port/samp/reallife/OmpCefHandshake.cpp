@@ -55,6 +55,30 @@ static void MakeDirSingle(const char *p) { mkdir(p, 0755); }
 #include <android/log.h>
 #define CEF_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GTASAOmpCef", __VA_ARGS__)
 #define CEF_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "GTASAOmpCef", __VA_ARGS__)
+#elif defined(_WIN32)
+#include <cstdarg>
+static std::mutex g_cefLogMutex;
+static FILE *g_cefLogFile = nullptr;
+static void CefWinLog(const char *tag, const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    printf("[%s] %s\n", tag, buf);
+    std::lock_guard<std::mutex> lk(g_cefLogMutex);
+    if (!g_cefLogFile) {
+        const char *dataDir = getenv("GTASA_DATA");
+        std::string path = (dataDir && dataDir[0]) ? (std::string(dataDir) + "\\cef_debug.log") : "cef_debug.log";
+        g_cefLogFile = fopen(path.c_str(), "wb");
+    }
+    if (g_cefLogFile) {
+        fprintf(g_cefLogFile, "[%s] %s\n", tag, buf);
+        fflush(g_cefLogFile);
+    }
+}
+#define CEF_LOGI(...) CefWinLog("GTASAOmpCef", __VA_ARGS__)
+#define CEF_LOGW(...) CefWinLog("GTASAOmpCef][W", __VA_ARGS__)
 #else
 #define CEF_LOGI(...) do { printf("[GTASAOmpCef] " __VA_ARGS__); printf("\n"); } while (0)
 #define CEF_LOGW(...) do { printf("[GTASAOmpCef][W] " __VA_ARGS__); printf("\n"); } while (0)
@@ -918,16 +942,19 @@ static void DrainKcpLocked() {
                 if (evName == "CreateBrowser" && !args.empty() && args[0].type == kArgInt) {
                     int32_t realBid = args[0].intVal;
                     const char *urlStr = (args.size() >= 2 && args[1].type == kArgString) ? args[1].strVal.c_str() : "";
+                    // aurora-mp/omp-cef CreateBrowser args: [browserId, url, focused, controls_chat]
+                    // NOTE: args[3] is controls_chat, NOT hidden!
                     bool focused = (args.size() >= 3 && args[2].type == kArgBool) ? args[2].boolVal : false;
-                    bool hidden = (args.size() >= 4 && args[3].type == kArgBool) ? args[3].boolVal : false;
-                    if (focused && !hidden) {
+                    bool controlsChat = (args.size() >= 4 && args[3].type == kArgBool) ? args[3].boolVal : false;
+                    if (focused) {
                         g_sess.focusedBrowsers.insert(realBid);
                         if (!g_sess.hasFocusedBrowser.load()) {
                             g_sess.hasFocusedBrowser = true;
                             CEF_LOGI("CEF interactive focus -> ON (via CreateBrowser id=%d)", realBid);
                         }
                     }
-                    CEF_LOGI("  -> CreateBrowser id=%d url='%s'", realBid, urlStr);
+                    CEF_LOGI("  -> CreateBrowser id=%d url='%s' focused=%d controlsChat=%d",
+                             realBid, urlStr, focused ? 1 : 0, controlsChat ? 1 : 0);
                     if (g_sess.resourcesReady) {
                         std::vector<OmpArg> reply(3);
                         reply[0].type = kArgBool;   reply[0].boolVal = true;
@@ -1157,6 +1184,7 @@ static const char *kCefBridgeJs = R"JS(
   const __qsBid = parseInt(new URLSearchParams(window.location.search).get('__bid') || '0', 10);
   if (!isNaN(__qsBid) && __qsBid !== 0) window.__cefBrowserId = __qsBid;
   const listeners = {};
+  const earlyQueue = [];
   const api = {
     __rlInit: true,
     emit: function(name) {
@@ -1171,6 +1199,19 @@ static const char *kCefBridgeJs = R"JS(
     on: function(name, cb) {
       if (!listeners[name]) listeners[name] = [];
       listeners[name].push(cb);
+      // Replay any early server events that arrived before React/Vue mounted its listener
+      const now = Date.now();
+      for (var i = earlyQueue.length - 1; i >= 0; --i) {
+        if (now - earlyQueue[i].ts > 5000) { earlyQueue.splice(i, 1); continue; }
+      }
+      for (var i = 0; i < earlyQueue.length; ) {
+        if (earlyQueue[i].event === name) {
+          var item = earlyQueue.splice(i, 1)[0];
+          try { cb.apply(null, item.args || []); } catch(e) {}
+        } else {
+          ++i;
+        }
+      }
     },
     off: function(name, cb) {
       if (!listeners[name]) return;
@@ -1187,10 +1228,13 @@ static const char *kCefBridgeJs = R"JS(
     if (!ev.data || ev.data.__ompCef !== true) return;
     if (typeof ev.data.browserId === 'number') window.__cefBrowserId = ev.data.browserId;
     const cbs = listeners[ev.data.event];
-    if (cbs) {
+    if (cbs && cbs.length > 0) {
       for (var i = 0; i < cbs.length; ++i) {
         try { cbs[i].apply(null, ev.data.args || []); } catch(e) {}
       }
+    } else {
+      if (earlyQueue.length >= 64) earlyQueue.shift();
+      earlyQueue.push({ event: ev.data.event, args: ev.data.args || [], ts: Date.now() });
     }
   });
 })();
@@ -1227,12 +1271,13 @@ function handleCmd(msg) {
   if (ev === 'CreateBrowser') {
     const id = args[0] ?? msg.browserId;
     const url = rewriteUrl(args[1] || '');
+    // aurora-mp/omp-cef CreateBrowser args: [browserId, url, focused, controls_chat]
+    // args[3] is controls_chat, NOT hidden — CreateBrowser is always created visible!
     const focused = !!args[2];
-    const hidden = !!args[3];
     if (browsers.has(id)) disposeIframe(browsers.get(id).el);
     const f = document.createElement('iframe');
     const rec = { el: f, loaded: false, focused: focused, queue: [] };
-    f.style.display = hidden ? 'none' : '';
+    f.style.display = '';
     f.style.pointerEvents = focused ? 'auto' : 'none';
     f.style.zIndex = focused ? String(++focusZ) : String(++hudZ <= 9000 ? hudZ : (hudZ = 10));
     f.src = url + (url.includes('?') ? '&' : '?') + '__bid=' + encodeURIComponent(id);
@@ -1253,6 +1298,13 @@ function handleCmd(msg) {
   } else if (ev === 'DestroyBrowser') {
     const id = args[0] ?? msg.browserId;
     if (browsers.has(id)) { disposeIframe(browsers.get(id).el); browsers.delete(id); }
+  } else if (ev === 'ReloadBrowser') {
+    const id = args[0] ?? msg.browserId;
+    if (browsers.has(id)) {
+      const rec = browsers.get(id);
+      rec.loaded = false;
+      try { rec.el.contentWindow.location.reload(); } catch(e) { rec.el.src = rec.el.src; }
+    }
   } else if (ev === 'SetBrowserVisible') {
     const id = args[0] ?? msg.browserId;
     const vis = !!args[1];
@@ -1825,12 +1877,13 @@ bool OnKeyEvent(int32_t vkCode, int32_t scancode, bool isDown, int32_t modifiers
     if (g_sess.state != 3 || !g_sess.kcp || !g_sess.keyCaptureEnabled) return false;
     if (g_sess.enabledKeys.find(vkCode) == g_sess.enabledKeys.end()) return false;
 
-    // Emit PressKey packet (aurora-mp/omp-cef ClientEmitEvent format: key, scancode, modifiers, isDown)
-    std::vector<OmpArg> args(4);
+    // Emit PressKey packet (aurora-mp/omp-cef ClientEmitEvent format: 5 args: key, scancode, modifiers, isDown, repeat)
+    std::vector<OmpArg> args(5);
     args[0].type = kArgInt;  args[0].intVal = vkCode;
     args[1].type = kArgInt;  args[1].intVal = scancode;
     args[2].type = kArgInt;  args[2].intVal = modifiers;
     args[3].type = kArgBool; args[3].boolVal = isDown;
+    args[4].type = kArgBool; args[4].boolVal = false;
     SendKcpLocked(EncodeClientEmit(0, "PressKey", args));
     if (isDown) {
         CEF_LOGI("Forwarded CEF hotkey: vk=0x%X (%d)", vkCode, vkCode);
