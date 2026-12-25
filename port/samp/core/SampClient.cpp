@@ -339,6 +339,11 @@ static void ApplyPlayerSkin(int32_t skinId) {
         CStreaming::LoadAllRequestedModels(true);
     }
     if (CStreaming::HasModelLoaded(skinId)) {
+        CBaseModelInfo *mi = CModelInfo::GetModelInfo(skinId);
+        if (!mi || mi->GetModelType() != 7 || !mi->GetRwObject()) {
+            SAMP_LOGW("Skin model %d is not a valid loaded ped model, keeping current skin", skinId);
+            return;
+        }
         eWeaponType curWpn = ped->GetWeapon() ? ped->GetWeapon()->m_eWeaponType : WEAPONTYPE_UNARMED;
         ped->RemoveWeaponModel(-1);
         ped->DeleteRwObject();
@@ -628,7 +633,10 @@ static void PackInCarKeys(uint16_t &lr, uint16_t &ud, uint16_t &keys) {
     if (pad->GetLookLeft(false)) keys |= 256;           // KEY_LOOK_LEFT
     if (pad->GetLookRight(false)) keys |= 64;           // KEY_LOOK_RIGHT
     if (pad->GetLookBehindForCar()) keys |= (64 | 256); // KEY_LOOK_BEHIND
-    keys |= (g_rawHeldKeys | g_rawLatchedKeys);
+    // In vehicles, Spacebar (VK_SPACE -> bit 8 in g_rawHeldKeys) is Handbrake (128), NOT Accelerate (8).
+    uint16_t rawInCar = (uint16_t)((g_rawHeldKeys | g_rawLatchedKeys) & ~8u);
+    if ((g_rawHeldKeys | g_rawLatchedKeys) & 8u) rawInCar |= 128u;
+    keys |= rawInCar;
     g_rawLatchedKeys = 0;
 }
 
@@ -700,9 +708,10 @@ static void SendInCarSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId) {
         sync.trainSpeed = ((CTrain *)veh)->LinearSpeed;
     }
 
-    uint16_t trailerId = 0xFFFF;
+    uint16_t trailerId = 0;
     if (veh->m_pVehicleBeingTowed) {
-        trailerId = SampWorldPools::FindVehicleId(veh->m_pVehicleBeingTowed);
+        uint16_t foundTr = SampWorldPools::FindVehicleId(veh->m_pVehicleBeingTowed);
+        if (foundTr != 0xFFFF) trailerId = foundTr;
     }
     sync.trailerId = trailerId;
 
@@ -712,7 +721,7 @@ static void SendInCarSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId) {
     g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
 
     // If towing a synced trailer, send ID_TRAILER_SYNC right after InCarSync
-    if (trailerId != 0xFFFF && veh->m_pVehicleBeingTowed) {
+    if (trailerId != 0 && veh->m_pVehicleBeingTowed) {
         CVehicle *tr = veh->m_pVehicleBeingTowed;
         SampTrailerSyncData tsync{};
         tsync.trailerId = trailerId;
@@ -1258,20 +1267,24 @@ static void OnBulletImpact(void *hitEntityPtr, int weaponId,
             if (vid != 0xFFFF) {
                 bul.byteHitType = 2; // BULLET_HIT_TYPE_VEHICLE
                 bul.wHitID = vid;
+                const CMatrix &m = hitEnt->GetMatrix();
                 CVector ep = hitEnt->GetPosition();
-                bul.vecOffsets[0] = hx - ep.x;
-                bul.vecOffsets[1] = hy - ep.y;
-                bul.vecOffsets[2] = hz - ep.z;
+                float dx = hx - ep.x, dy = hy - ep.y, dz = hz - ep.z;
+                bul.vecOffsets[0] = dx * m.xx + dy * m.yx + dz * m.zx;
+                bul.vecOffsets[1] = dx * m.xy + dy * m.yy + dz * m.zy;
+                bul.vecOffsets[2] = dx * m.xz + dy * m.yz + dz * m.zz;
             }
         } else if (hitEnt->GetType() == ENTITY_TYPE_OBJECT) {
             uint16_t oid = SampWorldPools::FindObjectId((CObject *)hitEnt);
             if (oid != 0xFFFF) {
                 bul.byteHitType = 3; // BULLET_HIT_TYPE_OBJECT
                 bul.wHitID = oid;
+                const CMatrix &m = hitEnt->GetMatrix();
                 CVector ep = hitEnt->GetPosition();
-                bul.vecOffsets[0] = hx - ep.x;
-                bul.vecOffsets[1] = hy - ep.y;
-                bul.vecOffsets[2] = hz - ep.z;
+                float dx = hx - ep.x, dy = hy - ep.y, dz = hz - ep.z;
+                bul.vecOffsets[0] = dx * m.xx + dy * m.yx + dz * m.zx;
+                bul.vecOffsets[1] = dx * m.xy + dy * m.yy + dz * m.zy;
+                bul.vecOffsets[2] = dx * m.xz + dy * m.yz + dz * m.zz;
             }
         }
     }
@@ -2423,6 +2436,8 @@ static void RPC_OnRemovePlayerFromVehicle(RPCParameters *) {
     if (CPlayerPed *ped = GetLocalPed()) {
         SampWorldPools::RemovePedFromVehicle(ped);
     }
+    // Prevent SendLocalSync from firing a false client-initiated RPC_ExitVehicle
+    g_lastVehicleId = 0xFFFF;
 }
 
 static void RPC_OnPutPlayerInVehicle(RPCParameters *params) {
@@ -2434,6 +2449,8 @@ static void RPC_OnPutPlayerInVehicle(RPCParameters *params) {
     bs.Read(seatId);
     if (CPlayerPed *ped = GetLocalPed()) {
         SampWorldPools::PutPedInVehicle(ped, vehId, seatId);
+        // Prevent SendLocalSync from firing a false client-initiated RPC_EnterVehicle
+        g_lastVehicleId = vehId;
         SAMP_LOGI("RPC_ScrPutPlayerInVehicle: vehId=%u seat=%u", vehId, seatId);
     }
 }
@@ -3226,6 +3243,7 @@ static void HandleIncomingPlayerSync(Packet *pkt) {
         bs.Read(sync.surfOffsets[0]);
         bs.Read(sync.surfOffsets[1]);
         bs.Read(sync.surfOffsets[2]);
+        if (sync.surfInfo == 0) sync.surfInfo = 0xFFFF;
     } else {
         sync.surfInfo = 0xFFFF;
     }
@@ -3279,16 +3297,24 @@ static void HandleIncomingVehicleSync(Packet *pkt) {
     if (!bs.Read(wpnByte)) return;
     sync.currentWeapon = wpnByte & 0x3F;
 
-    bool bCheck = false;
-    bs.Read(bCheck);
-    if (bCheck) sync.sirenOn = 1;
-    bs.Read(bCheck);
-    if (bCheck) sync.landingGearState = 1;
-    bs.Read(bCheck);
-    if (bCheck) bs.Read(sync.trainSpeed);
-    bs.Read(bCheck);
-    if (bCheck) bs.Read(sync.trailerId);
-    else sync.trailerId = 0xFFFF;
+    // SA-MP 0.3.7 / open.mp server->client ID_VEHICLE_SYNC writes 5 1-bit flags:
+    // bSiren, bLandingGear, bHydra (+4B thrust angle), bTrain (+4B speed), bTrailer (+2B trailerId).
+    bool bSiren = false, bLandingGear = false, bHydra = false, bTrain = false, bTrailer = false;
+    if (bs.Read(bSiren) && bSiren) sync.sirenOn = 1;
+    if (bs.Read(bLandingGear) && bLandingGear) sync.landingGearState = 1;
+    if (bs.Read(bHydra) && bHydra) {
+        uint32_t hydraAngle = 0;
+        bs.Read(hydraAngle);
+        memcpy(&sync.trainSpeed, &hydraAngle, sizeof(uint32_t));
+    }
+    if (bs.Read(bTrain) && bTrain) {
+        bs.Read(sync.trainSpeed);
+    }
+    if (bs.Read(bTrailer) && bTrailer) {
+        bs.Read(sync.trailerId);
+    } else {
+        sync.trailerId = 0;
+    }
 
     SampWorldPools::ApplyRemoteInCarSync(playerId, sync);
 }
@@ -3341,7 +3367,7 @@ static void SendNearbyUnoccupiedSyncIfNeeded(uint32_t nowMs) {
     int size = vpool.GetSize();
     for (int i = 0; i < size; ++i) {
         CVehicle *v = vpool.GetSlot(i);
-        if (!v || v == localVeh || v->pDriver != nullptr) continue;
+        if (!v || v->pDriver != nullptr) continue;
         float speedSq = v->m_vecMoveSpeed.MagnitudeSqr();
         if (speedSq < 0.0025f) continue;
         const CVector &vp = v->GetPosition();
@@ -3350,9 +3376,15 @@ static void SendNearbyUnoccupiedSyncIfNeeded(uint32_t nowMs) {
         uint16_t vid = SampWorldPools::FindVehicleId(v);
         if (vid == 0xFFFF) continue;
 
+        uint8_t seatId = 0;
+        if (v == localVeh) {
+            for (int s = 0; s < 8; ++s) {
+                if (v->pPassengers[s] == (CPed *)ped) { seatId = (uint8_t)(s + 1); break; }
+            }
+        }
         SampUnoccupiedSyncData u{};
         u.vehicleId = vid;
-        u.seatId = 0;
+        u.seatId = seatId;
         const CMatrix &m = v->GetMatrix();
         u.roll[0] = m.xx; u.roll[1] = m.yx; u.roll[2] = m.zx;
         u.direction[0] = m.xy; u.direction[1] = m.yy; u.direction[2] = m.zy;

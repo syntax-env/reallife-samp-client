@@ -221,7 +221,14 @@ void RPC_OnPlaySound(RPCParameters *params) {
     bs.Read(y);
     bs.Read(z);
     if (soundId == 0 || soundId > 0xFFFF) return;
-    AudioEngine.ReportFrontendAudioEvent((tAudioEvent)soundId, 0.0f, 1.0f);
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) { x = 0.0f; y = 0.0f; z = 0.0f; }
+    CVector pos(x, y, z);
+    if (x == 0.0f && y == 0.0f && z == 0.0f) {
+        if (CPlayerPed *ped = CWorld::Players[0].pPed) {
+            pos = ped->GetPosition();
+        }
+    }
+    AudioEngine.ReportMissionAudioEvent((UInt16)soundId, pos);
 }
 
 // ---------------- Map icons ----------------
@@ -260,10 +267,11 @@ void RPC_OnSetMapIcon(RPCParameters *params) {
     bs.Read(color);
     bs.Read(style);
     if (iconId >= kMaxMapIcons) return;
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) return;
     ClearMapIcon(iconId);
     int32_t blip = CRadar::SetCoordBlip(BLIPTYPE_COORDS, CVector(x, y, z), type == 0 ? color : 0,
                                         BLIPDISPLAY_BLIPONLY, g_blipScriptName);
-    if (blip >= 0 && type != 0) CRadar::SetBlipSprite(blip, type);
+    if (blip >= 0 && type > 0 && type < MAX_RADAR_SPRITE_BLIPS) CRadar::SetBlipSprite(blip, type);
     g_mapIconBlip[iconId] = blip;
 }
 
@@ -462,9 +470,10 @@ void RPC_OnRemoteEnterVehicle(RPCParameters *params) {
     bs.Read(playerId);
     bs.Read(vehId);
     bs.Read(isPassenger);
-    if (CPed *ped = SampWorldPools::GetRemotePlayerPed(playerId)) {
-        SampWorldPools::PutPedInVehicle(ped, vehId, isPassenger ? 1 : 0);
-    }
+    // Do NOT warp the remote ped into the seat here: RPC_EnterVehicle fires when the player
+    // begins walking to the door; warping them causes the next OnFootSync to yank them back out.
+    // ApplyRemoteInCarSync / ApplyRemotePassengerSync seats them cleanly once inside.
+    (void)playerId; (void)vehId; (void)isPassenger;
 }
 
 void RPC_OnRemoteExitVehicle(RPCParameters *params) {

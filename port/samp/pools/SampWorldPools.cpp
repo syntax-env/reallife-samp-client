@@ -1079,12 +1079,14 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
             CTrain *train = (CTrain *)vSlot.veh;
             train->LinearSpeed = sync.trainSpeed;
         }
-        if (sync.trailerId != 0xFFFF && sync.trailerId < kMaxVehicles) {
+        if (sync.trailerId != 0 && sync.trailerId != 0xFFFF && sync.trailerId < kMaxVehicles) {
             if (CVehicle *tr = GetValidVehicle(g_vehicles[sync.trailerId])) {
                 if (vSlot.veh->m_pVehicleBeingTowed != tr) {
                     tr->SetTowLink(vSlot.veh, true);
                 }
             }
+        } else if (vSlot.veh->m_pVehicleBeingTowed) {
+            vSlot.veh->m_pVehicleBeingTowed->BreakTowLink();
         }
     }
 
@@ -1355,7 +1357,9 @@ void AddVehicle(uint16_t vehicleId, int modelId, float x, float y, float z, floa
     if (color1 >= 0 && color1 <= 255) veh->m_colour1 = (uint8_t)color1;
     if (color2 >= 0 && color2 <= 255) veh->m_colour2 = (uint8_t)color2;
     if (health > 0.0f && health <= 10000.0f) veh->m_nHealth = health;
-    if (addSiren) veh->m_nVehicleFlags.bSirenOrAlarm = 1;
+    // NOTE: addSiren indicates siren hardware capability, NOT active siren state
+    // (siren on/off is controlled by RPC_VehicleParamsEx and ID_VEHICLE_SYNC).
+    (void)addSiren;
 
     VehicleSlot &slot = g_vehicles[vehicleId];
     slot.active = true;
@@ -1404,6 +1408,14 @@ void RemoveVehicle(uint16_t vehicleId) {
         }
         CVehicle *validVeh = GetValidVehicle(slot);
         if (validVeh) {
+            // Eject driver, all passengers, and break tow links BEFORE deleting the vehicle;
+            // CVehicle::~CVehicle() otherwise flags occupied peds for destruction & leaves dangling m_pMyVehicle!
+            if (validVeh->pDriver) RemovePedFromVehicle(validVeh->pDriver);
+            for (int p = 0; p < 8; ++p) {
+                if (validVeh->pPassengers[p]) RemovePedFromVehicle(validVeh->pPassengers[p]);
+            }
+            if (validVeh->m_pVehicleBeingTowed) validVeh->m_pVehicleBeingTowed->BreakTowLink();
+            if (validVeh->m_pTowingVehicle) validVeh->BreakTowLink();
             CWorld::Remove(validVeh);
             delete validVeh;
         }
@@ -1416,22 +1428,27 @@ void RemoveVehicle(uint16_t vehicleId) {
 }
 
 void SetVehiclePos(uint16_t vehicleId, float x, float y, float z) {
-    if (vehicleId >= kMaxVehicles || !g_vehicles[vehicleId].veh) return;
-    if (!IsFinitePos(x, y, z)) return;
-    g_vehicles[vehicleId].veh->Teleport(CVector(x, y, z), false);
+    if (vehicleId >= kMaxVehicles) return;
+    CVehicle *v = GetValidVehicle(g_vehicles[vehicleId]);
+    if (!v || !IsFinitePos(x, y, z)) return;
+    v->Teleport(CVector(x, y, z), false);
     g_vehicles[vehicleId].targetPos[0] = x;
     g_vehicles[vehicleId].targetPos[1] = y;
     g_vehicles[vehicleId].targetPos[2] = z;
 }
 
 void SetVehicleZAngle(uint16_t vehicleId, float rotZ) {
-    if (vehicleId >= kMaxVehicles || !g_vehicles[vehicleId].veh) return;
-    g_vehicles[vehicleId].veh->SetHeading(rotZ * kDegToRad);
+    if (vehicleId >= kMaxVehicles || !isfinite(rotZ)) return;
+    CVehicle *v = GetValidVehicle(g_vehicles[vehicleId]);
+    if (!v) return;
+    v->SetHeading(rotZ * kDegToRad);
 }
 
 void SetVehicleHealth(uint16_t vehicleId, float health) {
-    if (vehicleId >= kMaxVehicles || !g_vehicles[vehicleId].veh) return;
-    g_vehicles[vehicleId].veh->m_nHealth = health;
+    if (vehicleId >= kMaxVehicles || !isfinite(health)) return;
+    CVehicle *v = GetValidVehicle(g_vehicles[vehicleId]);
+    if (!v) return;
+    v->m_nHealth = health;
 }
 
 void SetVehicleInterior(uint16_t vehicleId, uint8_t interior) {
@@ -1608,6 +1625,11 @@ void ApplyUnoccupiedSync(const SampUnoccupiedSyncData &sync) {
     if (sync.vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[sync.vehicleId])) return;
     if (!IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
     VehicleSlot &slot = g_vehicles[sync.vehicleId];
+    // Clear stale InCarSync interpolation so UpdateAll() doesn't overwrite unoccupied updates
+    slot.hasSync = false;
+    slot.targetPos[0] = sync.pos[0];
+    slot.targetPos[1] = sync.pos[1];
+    slot.targetPos[2] = sync.pos[2];
     CMatrix &m = slot.veh->GetMatrix();
     // roll = right, direction = up, at = cross(right, up)
     CVector r(sync.roll[0], sync.roll[1], sync.roll[2]);
@@ -1618,6 +1640,7 @@ void ApplyUnoccupiedSync(const SampUnoccupiedSyncData &sync) {
         m.xy = u.x; m.yy = u.y; m.zy = u.z;
         m.xz = a.x; m.yz = a.y; m.zz = a.z;
     }
+    CVector prevPos = slot.veh->GetPosition();
     slot.veh->SetPosition(CVector(sync.pos[0], sync.pos[1], sync.pos[2]));
     slot.veh->m_vecMoveSpeed = CVector(sync.moveSpeed[0], sync.moveSpeed[1], sync.moveSpeed[2]);
     slot.veh->m_vecTurnSpeed = CVector(sync.turnSpeed[0], sync.turnSpeed[1], sync.turnSpeed[2]);
@@ -1626,6 +1649,12 @@ void ApplyUnoccupiedSync(const SampUnoccupiedSyncData &sync) {
     }
     slot.veh->UpdateRwMatrix();
     slot.veh->UpdateRwFrame();
+    float sdx = sync.pos[0] - prevPos.x;
+    float sdy = sync.pos[1] - prevPos.y;
+    if (sdx * sdx + sdy * sdy > 4.0f) {
+        CWorld::Remove(slot.veh);
+        CWorld::Add(slot.veh);
+    }
 }
 
 void ApplyTrailerSync(const SampTrailerSyncData &sync) {
@@ -1739,9 +1768,10 @@ void DestroyObject(uint16_t objectId) {
 }
 
 void SetObjectPos(uint16_t objectId, float x, float y, float z) {
-    if (objectId >= kMaxObjects || !g_objects[objectId].obj) return;
-    if (!IsFinitePos(x, y, z)) return;
-    g_objects[objectId].obj->Teleport(CVector(x, y, z), false);
+    if (objectId >= kMaxObjects || !IsFinitePos(x, y, z)) return;
+    CObject *o = GetValidObject(g_objects[objectId]);
+    if (!o) return;
+    o->Teleport(CVector(x, y, z), false);
 }
 
 bool GetObjectPos(uint16_t objectId, float &x, float &y, float &z) {
@@ -1759,7 +1789,9 @@ int GetObjectModelId(uint16_t objectId) {
 }
 
 void SetObjectRot(uint16_t objectId, float rxDeg, float ryDeg, float rzDeg) {
-    if (objectId >= kMaxObjects || !g_objects[objectId].obj) return;
+    if (objectId >= kMaxObjects || !isfinite(rxDeg) || !isfinite(ryDeg) || !isfinite(rzDeg)) return;
+    CObject *o = GetValidObject(g_objects[objectId]);
+    if (!o) return;
     g_objects[objectId].currentRot[0] = rxDeg;
     g_objects[objectId].currentRot[1] = ryDeg;
     g_objects[objectId].currentRot[2] = rzDeg;
@@ -3130,16 +3162,19 @@ void CreatePickup(int32_t pickupId, int32_t modelId, int32_t type, float x, floa
     slot.pos[2] = z;
     slot.cooldown = 0.5f;
 
-    if (EnsureModelLoaded(modelId, false)) {
-        CObject *obj = CObject::Create(modelId, false);
-        if (obj) {
-            obj->SetPosition(CVector(x, y, z));
-            obj->SetUsesCollision(false);
-            obj->UpdateRwMatrix();
-            obj->UpdateRwFrame();
-            CWorld::Add(obj);
-            slot.obj = obj;
-            slot.objHandle = CPools::GetObjectRef(obj);
+    if (modelId > 0 && modelId < 20000) {
+        CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+        if (mi && mi->GetModelType() != 6 && mi->GetModelType() != 7 && EnsureModelLoaded(modelId, false)) {
+            CObject *obj = CObject::Create(modelId, false);
+            if (obj) {
+                obj->SetPosition(CVector(x, y, z));
+                obj->SetUsesCollision(false);
+                obj->UpdateRwMatrix();
+                obj->UpdateRwFrame();
+                CWorld::Add(obj);
+                slot.obj = obj;
+                slot.objHandle = CPools::GetObjectRef(obj);
+            }
         }
     }
 }
@@ -3292,7 +3327,10 @@ void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, in
         }
         if (!g_attached[i].active && freeIdx < 0) freeIdx = i;
     }
-    if (!create || freeIdx < 0 || !EnsureModelLoaded(modelId)) return;
+    if (!create || freeIdx < 0 || modelId <= 0 || modelId >= 20000) return;
+    CBaseModelInfo *attMi = CModelInfo::GetModelInfo(modelId);
+    if (!attMi || attMi->GetModelType() == 6 || attMi->GetModelType() == 7) return;
+    if (!EnsureModelLoaded(modelId)) return;
 
     CObject *obj = CObject::Create(modelId, false);
     if (!obj) return;

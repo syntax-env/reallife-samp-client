@@ -26,6 +26,7 @@
 #include <chrono>
 #include <ctype.h>
 #include <math.h>
+#include <atomic>
 #include <mutex>
 #include <stdio.h>
 #include <string.h>
@@ -120,6 +121,8 @@ struct QueuedKey {
     bool pressed;
 };
 std::mutex g_inputMutex;
+static std::atomic<bool> g_pendingCancelTdSelect{false};
+static std::atomic<bool> g_pendingSaveMicHud{false};
 QueuedKey g_keyQueue[kMaxQueuedKeys];
 int g_keyQueueCount = 0;
 char g_textQueue[kMaxQueuedText];
@@ -2830,6 +2833,14 @@ void Render(int screenWidth, int screenHeight) {
         }
     }
 
+    // Execute UI-thread deferred RakNet / CFileMgr actions safely on the game thread
+    if (g_pendingCancelTdSelect.exchange(false, std::memory_order_acq_rel)) {
+        if (g_onTextDrawClick) g_onTextDrawClick(0xFFFF);
+    }
+    if (g_pendingSaveMicHud.exchange(false, std::memory_order_acq_rel)) {
+        SaveVoiceMicHudConfig();
+    }
+
     ImGui::NewFrame();
 
     if (CAdjustableHUD::GetInstance() != nullptr) {
@@ -2870,30 +2881,33 @@ void Render(int screenWidth, int screenHeight) {
                     const int texH = nextPow2(fh);
                     RwImage *img = RwImageCreate(texW, texH, 32);
                     if (img) {
-                        RwImageAllocatePixels(img);
-                        memset(img->cpPixels, 0, (size_t)img->stride * (size_t)img->height);
-                        RwUInt8 *dst = img->cpPixels;
-                        const int copyW = (fw < texW) ? fw : texW;
-                        const int copyH = (fh < texH) ? fh : texH;
-                        const int srcRowBytes = fw * 4;
-                        const int copyRowBytes = copyW * 4;
-                        for (int y = 0; y < copyH; ++y) {
-                            memcpy(dst, s_killFxRgba.data() + srcRowBytes * y, copyRowBytes);
-                            dst += img->stride;
-                        }
-                        if (!g_rw.killFxRaster || g_rw.killFxTexW != texW || g_rw.killFxTexH != texH) {
-                            if (g_rw.killFxRaster) {
-                                RwRasterDestroy(g_rw.killFxRaster);
-                                g_rw.killFxRaster = nullptr;
+                        if (RwImageAllocatePixels(img) && img->cpPixels) {
+                            memset(img->cpPixels, 0, (size_t)img->stride * (size_t)img->height);
+                            RwUInt8 *dst = img->cpPixels;
+                            const int copyW = (fw < texW) ? fw : texW;
+                            const int copyH = (fh < texH) ? fh : texH;
+                            const int srcRowBytes = fw * 4;
+                            const int copyRowBytes = copyW * 4;
+                            for (int y = 0; y < copyH; ++y) {
+                                memcpy(dst, s_killFxRgba.data() + srcRowBytes * y, copyRowBytes);
+                                dst += img->stride;
                             }
-                            RwInt32 rw = 0, rh = 0, rd = 0, rflags = 0;
-                            RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rw, &rh, &rd, &rflags);
-                            g_rw.killFxRaster = RwRasterCreate(rw, rh, rd, rflags);
-                            g_rw.killFxTexW = texW;
-                            g_rw.killFxTexH = texH;
-                        }
-                        if (g_rw.killFxRaster) {
-                            g_rw.killFxRaster = RwRasterSetFromImage(g_rw.killFxRaster, img);
+                            if (!g_rw.killFxRaster || g_rw.killFxTexW != texW || g_rw.killFxTexH != texH) {
+                                if (g_rw.killFxRaster) {
+                                    RwRasterDestroy(g_rw.killFxRaster);
+                                    g_rw.killFxRaster = nullptr;
+                                }
+                                RwInt32 rw = 0, rh = 0, rd = 0, rflags = 0;
+                                RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rw, &rh, &rd, &rflags);
+                                if (rw == texW && rh == texH) {
+                                    g_rw.killFxRaster = RwRasterCreate(rw, rh, rd, rflags);
+                                    g_rw.killFxTexW = texW;
+                                    g_rw.killFxTexH = texH;
+                                }
+                            }
+                            if (g_rw.killFxRaster) {
+                                g_rw.killFxRaster = RwRasterSetFromImage(g_rw.killFxRaster, img);
+                            }
                         }
                         RwImageDestroy(img);
                     }
@@ -3085,11 +3099,11 @@ bool OnKeyEvent(int sampKey, bool pressed) {
         }
         if (sampKey == SAMP_KEY_ESCAPE && g_tdSelectActive) {
             g_tdSelectActive = false;
-            if (g_onTextDrawClick) g_onTextDrawClick(0xFFFF);
+            g_pendingCancelTdSelect.store(true, std::memory_order_release);
             return true;
         }
         if (sampKey == SAMP_KEY_ESCAPE && g_voiceMicHud.editMode) {
-            SaveVoiceMicHudConfig();
+            g_pendingSaveMicHud.store(true, std::memory_order_release);
             g_voiceMicHud.editMode = false;
             g_voiceMicHud.dragging = false;
             return true;
