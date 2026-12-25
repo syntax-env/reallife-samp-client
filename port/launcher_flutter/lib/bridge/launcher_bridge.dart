@@ -27,6 +27,7 @@ class LauncherState {
   final String updateVersion;
   final String updateChangelog;
   final String updateUrl;
+  final String updateSha256;
   final bool maintenance;
   final String maintenanceMessage;
   final String apiBaseUrl;
@@ -61,6 +62,7 @@ class LauncherState {
     this.updateVersion = '',
     this.updateChangelog = '',
     this.updateUrl = '',
+    this.updateSha256 = '',
     this.maintenance = false,
     this.maintenanceMessage = '',
     this.apiBaseUrl = 'http://199.119.136.178:15070',
@@ -96,6 +98,7 @@ class LauncherState {
     String? updateVersion,
     String? updateChangelog,
     String? updateUrl,
+    String? updateSha256,
     bool? maintenance,
     String? maintenanceMessage,
     String? apiBaseUrl,
@@ -130,6 +133,7 @@ class LauncherState {
       updateVersion: updateVersion ?? this.updateVersion,
       updateChangelog: updateChangelog ?? this.updateChangelog,
       updateUrl: updateUrl ?? this.updateUrl,
+      updateSha256: updateSha256 ?? this.updateSha256,
       maintenance: maintenance ?? this.maintenance,
       maintenanceMessage: maintenanceMessage ?? this.maintenanceMessage,
       apiBaseUrl: apiBaseUrl ?? this.apiBaseUrl,
@@ -167,6 +171,7 @@ class LauncherState {
       updateVersion: map['updateVersion'] as String?,
       updateChangelog: map['updateChangelog'] as String?,
       updateUrl: map['updateUrl'] as String?,
+      updateSha256: map['updateSha256'] as String?,
       maintenance: map['maintenance'] as bool?,
       maintenanceMessage: map['maintenanceMessage'] as String?,
       apiBaseUrl: map['apiBaseUrl'] as String?,
@@ -279,6 +284,7 @@ class LauncherBridge {
         updateVersion: res.latestVersion,
         updateChangelog: res.changelog,
         updateUrl: res.downloadUrl,
+        updateSha256: res.sha256,
         maintenance: res.maintenance,
         maintenanceMessage: res.maintenanceMessage,
         gamedataVersion: res.gamedataVersion,
@@ -528,7 +534,9 @@ class LauncherBridge {
 
   Future<void> downloadAndInstallUpdate() async {
     final st = state.value;
-    if (st.updateUrl.trim().isEmpty) return;
+    final url = st.updateUrl.trim();
+    if (url.isEmpty || st.isSyncing) return;
+
     if (_isWindowsStandalone) {
       state.value = state.value.copyWith(
         isSyncing: true,
@@ -536,8 +544,9 @@ class LauncherBridge {
         syncStatus: 'Downloading update ${st.updateVersion}...',
       );
       await _winBackend.downloadAndInstallUpdate(
-        url: st.updateUrl,
+        url: url,
         version: st.updateVersion,
+        expectedSha256: st.updateSha256,
         onProgress: (p, msg) {
           state.value = state.value.copyWith(
             isSyncing: p > 0 && p < 1.0,
@@ -548,7 +557,73 @@ class LauncherBridge {
       );
       return;
     }
-    await openUrl(st.updateUrl);
+
+    // iOS OTA manifest links (itms-services://) open directly in iOS installer
+    if (url.toLowerCase().startsWith('itms-services://')) {
+      await openUrl(url);
+      return;
+    }
+
+    final lowerNoQuery = url.toLowerCase().split('?').first;
+    final isDirectRelease = lowerNoQuery.contains('/api/v1/releases/') ||
+        lowerNoQuery.endsWith('.apk') ||
+        lowerNoQuery.endsWith('.ipa');
+
+    if (!kIsWeb && _attachedToNative && isDirectRelease && (Platform.isAndroid || Platform.isIOS)) {
+      state.value = state.value.copyWith(
+        isSyncing: true,
+        syncProgress: 0.02,
+        syncStatus: 'Downloading update ${st.updateVersion}...',
+      );
+      try {
+        final cacheDir = await _channel.invokeMethod<String>('getUpdateCacheDir');
+        final baseDir = (cacheDir != null && cacheDir.isNotEmpty)
+            ? cacheDir
+            : Directory.systemTemp.path;
+        final ext = Platform.isAndroid ? 'apk' : 'ipa';
+        final ver = st.updateVersion.isNotEmpty ? st.updateVersion : 'latest';
+        final destPath = '$baseDir${Platform.pathSeparator}RealLife-SA-MP-$ver.$ext';
+
+        await UpdateService.downloadReleaseFile(
+          url: url,
+          destPath: destPath,
+          expectedSha256: st.updateSha256,
+          label: 'update $ver',
+          onProgress: (p, msg) {
+            state.value = state.value.copyWith(
+              isSyncing: true,
+              syncProgress: p,
+              syncStatus: msg,
+            );
+          },
+        );
+
+        if (Platform.isAndroid) {
+          state.value = state.value.copyWith(
+            isSyncing: false,
+            syncProgress: 1.0,
+            syncStatus: 'Opening Android installer...',
+          );
+          await _channel.invokeMethod('installApk', {'path': destPath});
+        } else {
+          state.value = state.value.copyWith(
+            isSyncing: false,
+            syncProgress: 1.0,
+            syncStatus: 'Opening IPA share sheet (AltStore / SideStore / Files)...',
+          );
+          await _channel.invokeMethod('shareFile', {'path': destPath});
+        }
+        return;
+      } catch (e) {
+        state.value = state.value.copyWith(
+          isSyncing: false,
+          syncStatus: 'Update download failed: $e',
+        );
+        return;
+      }
+    }
+
+    await openUrl(url);
   }
 
   Future<String> getCrashLog() async {

@@ -1104,6 +1104,32 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                     [presenter presentViewController:vc animated:YES completion:nil];
                 });
                 result(@YES);
+            } else if ([call.method isEqualToString:@"getUpdateCacheDir"]) {
+                NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"updates"];
+                [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                          withIntermediateDirectories:YES
+                                                           attributes:nil
+                                                                error:nil];
+                result(dir);
+            } else if ([call.method isEqualToString:@"shareFile"]) {
+                NSString *path = [args[@"path"] isKindOfClass:[NSString class]] ? args[@"path"] : @"";
+                if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+                    result(@NO);
+                    return;
+                }
+                NSURL *fileUrl = [NSURL fileURLWithPath:path];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIViewController *presenter = strongSelf.window.rootViewController;
+                    if (!presenter) return;
+                    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[fileUrl] applicationActivities:nil];
+                    if (vc.popoverPresentationController) {
+                        vc.popoverPresentationController.sourceView = presenter.view;
+                        vc.popoverPresentationController.sourceRect = CGRectMake(presenter.view.bounds.size.width * 0.5,
+                                                                                 presenter.view.bounds.size.height * 0.25, 1, 1);
+                    }
+                    [presenter presentViewController:vc animated:YES completion:nil];
+                });
+                result(@YES);
             } else if ([call.method isEqualToString:@"startPlay"]) {
                 NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : ([ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
                 NSString *host = kRLLockedHost;

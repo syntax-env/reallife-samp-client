@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'update_service.dart';
 
 class SampQueryResult {
   final bool online;
@@ -424,67 +425,43 @@ class WindowsPcBackend {
     } catch (_) {}
   }
 
-  /// Downloads a direct Windows `.exe` installer to %TEMP% with progress, launches it, and exits.
-  /// Falls back to opening the URL in the browser for non-`.exe` links (e.g. GitHub Releases page).
+  /// Downloads a direct Windows `.exe` installer (or `/api/v1/releases/windows`) to %TEMP%
+  /// with live progress + optional SHA-256 verification, launches it, and exits.
   Future<void> downloadAndInstallUpdate({
     required String url,
     required String version,
+    String expectedSha256 = '',
     void Function(double progress, String status)? onProgress,
   }) async {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return;
 
     final lower = trimmed.toLowerCase().split('?').first;
-    if (!lower.endsWith('.exe')) {
+    final isDirectExe = lower.endsWith('.exe') || lower.contains('/api/v1/releases/');
+    if (!isDirectExe) {
       onProgress?.call(0.0, 'Opening update page in browser...');
       await openUrl(trimmed);
       return;
     }
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
-      onProgress?.call(0.02, 'Downloading launcher $version...');
-      final req = await client.getUrl(Uri.parse(trimmed));
-      final res = await req.close();
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw HttpException('HTTP ${res.statusCode}');
-      }
-
       final tempDir = Directory.systemTemp.path;
-      final outPath = '$tempDir\\RealLife-SA-MP-Setup-$version.exe';
-      final partFile = File('$outPath.part');
-      final sink = partFile.openWrite();
-      final total = res.contentLength;
-      int received = 0;
+      final ver = version.isNotEmpty ? version : 'latest';
+      final outPath = '$tempDir\\RealLife-SA-MP-Setup-$ver.exe';
 
-      await for (final chunk in res) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total > 0) {
-          final frac = (received / total).clamp(0.0, 1.0);
-          final mb = (received / 1048576.0).toStringAsFixed(1);
-          final totMb = (total / 1048576.0).toStringAsFixed(1);
-          onProgress?.call(0.05 + frac * 0.90, 'Downloading update $version ($mb / $totMb MB)');
-        } else {
-          final mb = (received / 1048576.0).toStringAsFixed(1);
-          onProgress?.call(0.5, 'Downloading update $version ($mb MB)...');
-        }
-      }
-      await sink.flush();
-      await sink.close();
+      await UpdateService.downloadReleaseFile(
+        url: trimmed,
+        destPath: outPath,
+        expectedSha256: expectedSha256,
+        label: 'launcher $ver',
+        onProgress: onProgress,
+      );
 
-      final outFile = File(outPath);
-      if (outFile.existsSync()) outFile.deleteSync();
-      partFile.renameSync(outPath);
-
-      onProgress?.call(1.0, 'Launching installer $version...');
+      onProgress?.call(1.0, 'Launching installer $ver...');
       await Process.start(outPath, const [], mode: ProcessStartMode.detached);
       exit(0);
-    } catch (_) {
-      // Fallback to browser if direct download fails
-      await openUrl(trimmed);
-    } finally {
-      client.close(force: true);
+    } catch (e) {
+      onProgress?.call(0.0, 'Update download failed: $e');
     }
   }
 }

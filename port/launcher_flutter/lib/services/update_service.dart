@@ -12,6 +12,9 @@ class VersionCheckResult {
   final bool forceUpdate;
   final String changelog;
   final String downloadUrl;
+  final String sha256;
+  final String releaseFilename;
+  final int releaseBytes;
   final bool maintenance;
   final String maintenanceMessage;
   final String gamedataVersion;
@@ -29,6 +32,9 @@ class VersionCheckResult {
     required this.forceUpdate,
     required this.changelog,
     required this.downloadUrl,
+    this.sha256 = '',
+    this.releaseFilename = '',
+    this.releaseBytes = 0,
     required this.maintenance,
     required this.maintenanceMessage,
     required this.gamedataVersion,
@@ -48,6 +54,9 @@ class VersionCheckResult {
       forceUpdate: (j['forceUpdate'] as bool?) ?? false,
       changelog: (j['changelog'] as String?) ?? '',
       downloadUrl: (j['downloadUrl'] as String?) ?? '',
+      sha256: (j['sha256'] as String?) ?? '',
+      releaseFilename: (j['releaseFilename'] as String?) ?? '',
+      releaseBytes: (j['releaseBytes'] as num?)?.toInt() ?? 0,
       maintenance: (j['maintenance'] as bool?) ?? false,
       maintenanceMessage: (j['maintenanceMessage'] as String?) ?? '',
       gamedataVersion: (j['gamedataVersion'] as String?) ?? '',
@@ -375,6 +384,84 @@ class UpdateService {
       }
 
       onProgress?.call(1.0, 'Updated $completedFiles file(s) successfully!');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Downloads a self-hosted release installer (APK / IPA / EXE) directly inside
+  /// the launcher with live progress and optional SHA-256 verification.
+  static Future<File> downloadReleaseFile({
+    required String url,
+    required String destPath,
+    String expectedSha256 = '',
+    String label = 'update',
+    void Function(double progress, String status)? onProgress,
+  }) async {
+    final destFile = File(destPath);
+    if (!destFile.parent.existsSync()) {
+      destFile.parent.createSync(recursive: true);
+    }
+    final partFile = File('$destPath.part');
+    if (partFile.existsSync()) {
+      try {
+        partFile.deleteSync();
+      } catch (_) {}
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      onProgress?.call(0.02, 'Downloading $label...');
+      final req = await client.getUrl(Uri.parse(url));
+      final res = await req.close();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException('HTTP ${res.statusCode} downloading $label');
+      }
+
+      final total = res.contentLength;
+      int received = 0;
+      int lastEmitMs = 0;
+      final sink = partFile.openWrite();
+
+      await for (final chunk in res) {
+        sink.add(chunk);
+        received += chunk.length;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if ((now - lastEmitMs) >= 120) {
+          lastEmitMs = now;
+          if (total > 0) {
+            final frac = (received / total).clamp(0.0, 1.0);
+            final mb = (received / 1048576.0).toStringAsFixed(1);
+            final totMb = (total / 1048576.0).toStringAsFixed(1);
+            onProgress?.call(
+              0.04 + frac * 0.88,
+              'Downloading $label ($mb / $totMb MB)',
+            );
+          } else {
+            final mb = (received / 1048576.0).toStringAsFixed(1);
+            onProgress?.call(0.5, 'Downloading $label ($mb MB)...');
+          }
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      final wantSha = expectedSha256.trim().toLowerCase();
+      if (wantSha.isNotEmpty) {
+        onProgress?.call(0.95, 'Verifying $label checksum...');
+        final actualSha = await compute(_sha256FileSync, partFile.path);
+        if (actualSha != wantSha) {
+          try {
+            partFile.deleteSync();
+          } catch (_) {}
+          throw StateError('SHA-256 verification failed for $label');
+        }
+      }
+
+      if (destFile.existsSync()) destFile.deleteSync();
+      partFile.renameSync(destFile.path);
+      onProgress?.call(1.0, 'Downloaded $label!');
+      return destFile;
     } finally {
       client.close(force: true);
     }

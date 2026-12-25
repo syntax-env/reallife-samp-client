@@ -41,6 +41,101 @@ const MANIFESTS_DIR = path.join(ROOT_DIR, 'manifests');
 const STORAGE_DIR = process.env.STORAGE_DIR
   ? path.resolve(process.env.STORAGE_DIR)
   : path.join(ROOT_DIR, 'storage');
+const RELEASES_DIR = path.join(STORAGE_DIR, 'releases');
+
+const RELEASE_MIME = {
+  '.apk': 'application/vnd.android.package-archive',
+  '.ipa': 'application/octet-stream',
+  '.exe': 'application/octet-stream',
+  '.zip': 'application/zip',
+  '.plist': 'application/xml',
+};
+
+const RELEASE_EXT_BY_PLATFORM = {
+  windows: '.exe',
+  android: '.apk',
+  ios: '.ipa',
+};
+
+const releaseShaCache = new Map();
+
+function getReleaseSha256(absPath, stat) {
+  const key = `${absPath}:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+  if (releaseShaCache.has(key)) return releaseShaCache.get(key);
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+  releaseShaCache.set(key, hash);
+  return hash;
+}
+
+function findPlatformReleaseFile(platform, requestedName) {
+  if (!isValidPlatform(platform)) return null;
+  const platDir = path.join(RELEASES_DIR, platform);
+  if (!fs.existsSync(platDir)) return null;
+
+  if (requestedName) {
+    const safeName = path.basename(String(requestedName));
+    if (!safeName || safeName === '.' || safeName === '..') return null;
+    const absPath = path.join(platDir, safeName);
+    if (!fs.existsSync(absPath)) return null;
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile()) return null;
+    return { absPath, filename: safeName, stat };
+  }
+
+  // Pick newest matching installer file in storage/releases/<platform>/
+  const wantExt = RELEASE_EXT_BY_PLATFORM[platform] || '';
+  const entries = fs.readdirSync(platDir)
+    .filter((f) => !f.startsWith('.') && (!wantExt || f.toLowerCase().endsWith(wantExt)))
+    .map((f) => {
+      const absPath = path.join(platDir, f);
+      const stat = fs.statSync(absPath);
+      return stat.isFile() ? { absPath, filename: f, stat } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+  return entries[0] || null;
+}
+
+function sendRangeFile(req, res, absPath, stat, contentType, downloadName) {
+  const total = stat.size;
+  const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
+
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Content-Type', contentType || 'application/octet-stream');
+  if (downloadName) {
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName.replace(/"/g, '')}"`);
+  }
+
+  const rangeHeader = req.headers.range;
+  if (rangeHeader) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match) {
+      res.setHeader('Content-Range', `bytes */${total}`);
+      return res.status(416).end();
+    }
+    let start = match[1] ? parseInt(match[1], 10) : 0;
+    let end = match[2] ? parseInt(match[2], 10) : total - 1;
+    if (!match[1] && match[2]) {
+      start = Math.max(0, total - end);
+      end = total - 1;
+    }
+    if (start >= total || end >= total || start > end) {
+      res.setHeader('Content-Range', `bytes */${total}`);
+      return res.status(416).end();
+    }
+
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    return fs.createReadStream(absPath, { start, end }).pipe(res);
+  }
+
+  res.status(200);
+  res.setHeader('Content-Length', String(total));
+  return fs.createReadStream(absPath).pipe(res);
+}
 
 function readVersionsConfig() {
   return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -129,6 +224,22 @@ app.get('/api/v1/version', (req, res) => {
   const forceUpdate = (compareSemver(currentVersion, minVersion) < 0) || (requireLatest && isOlderThanLatest);
   const updateAvailable = forceUpdate || isOlderThanLatest;
 
+  const baseUrl = PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+  const releaseFile = findPlatformReleaseFile(platform, null);
+  let rawDownloadUrl = (pCfg.downloadUrl || '').trim();
+  if (!rawDownloadUrl && releaseFile) {
+    rawDownloadUrl = `/api/v1/releases/${platform}/${encodeURIComponent(releaseFile.filename)}`;
+  }
+  const downloadUrl = rawDownloadUrl.startsWith('/')
+    ? `${baseUrl}${rawDownloadUrl}`
+    : rawDownloadUrl;
+  let releaseSha = (pCfg.sha256 || '').trim();
+  if (!releaseSha && releaseFile) {
+    try {
+      releaseSha = getReleaseSha256(releaseFile.absPath, releaseFile.stat);
+    } catch (_) {}
+  }
+
   return res.json({
     platform,
     currentVersion,
@@ -137,15 +248,17 @@ app.get('/api/v1/version', (req, res) => {
     updateAvailable,
     forceUpdate,
     changelog: pCfg.changelog || '',
-    downloadUrl: pCfg.downloadUrl || '',
-    sha256: pCfg.sha256 || '',
+    downloadUrl,
+    sha256: releaseSha,
+    releaseFilename: releaseFile?.filename || '',
+    releaseBytes: releaseFile?.stat?.size || 0,
     maintenance: Boolean(cfg.maintenance?.enabled),
     maintenanceMessage: cfg.maintenance?.message || '',
     serverHost: cfg.server?.host || '127.0.0.1',
     serverPort: cfg.server?.port || 7777,
     serverName: cfg.server?.name || 'Real Life Roleplay',
     gamedataVersion: manifestInfo?.parsed?.gamedataVersion || pCfg.gamedataVersion || '',
-    manifestUrl: `${PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`}/api/v1/manifest/${platform}`,
+    manifestUrl: `${baseUrl}/api/v1/manifest/${platform}`,
     totalFiles: manifestInfo?.parsed?.totalFiles || 0,
     totalBytes: manifestInfo?.parsed?.totalBytes || 0,
   });
@@ -174,6 +287,27 @@ app.get('/api/v1/manifest/:platform', (req, res) => {
   res.type('application/json').send(info.raw);
 });
 
+// Self-hosted release installer downloads (APK / IPA / EXE — zero GitHub needed)
+app.get('/api/v1/releases/:platform', (req, res) => {
+  const platform = String(req.params.platform || '').toLowerCase().trim();
+  const found = findPlatformReleaseFile(platform, null);
+  if (!found) {
+    return res.status(404).json({ error: 'release_not_found', platform });
+  }
+  const ext = path.extname(found.filename).toLowerCase();
+  return sendRangeFile(req, res, found.absPath, found.stat, RELEASE_MIME[ext], found.filename);
+});
+
+app.get('/api/v1/releases/:platform/:filename', (req, res) => {
+  const platform = String(req.params.platform || '').toLowerCase().trim();
+  const found = findPlatformReleaseFile(platform, req.params.filename);
+  if (!found) {
+    return res.status(404).json({ error: 'release_not_found', platform });
+  }
+  const ext = path.extname(found.filename).toLowerCase();
+  return sendRangeFile(req, res, found.absPath, found.stat, RELEASE_MIME[ext], found.filename);
+});
+
 // Resumable file download endpoint with HTTP Range support (RFC 7233)
 app.get('/api/v1/files/:platform/*', (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase().trim();
@@ -183,43 +317,7 @@ app.get('/api/v1/files/:platform/*', (req, res) => {
     return res.status(404).json({ error: 'file_not_found' });
   }
 
-  const { absPath, stat } = resolved;
-  const total = stat.size;
-  const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
-
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('ETag', etag);
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  res.setHeader('Content-Type', 'application/octet-stream');
-
-  const rangeHeader = req.headers.range;
-  if (rangeHeader) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-    if (!match) {
-      res.setHeader('Content-Range', `bytes */${total}`);
-      return res.status(416).end();
-    }
-    let start = match[1] ? parseInt(match[1], 10) : 0;
-    let end = match[2] ? parseInt(match[2], 10) : total - 1;
-    if (!match[1] && match[2]) {
-      // Suffix range: bytes=-N
-      start = Math.max(0, total - end);
-      end = total - 1;
-    }
-    if (start >= total || end >= total || start > end) {
-      res.setHeader('Content-Range', `bytes */${total}`);
-      return res.status(416).end();
-    }
-
-    res.status(206);
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-    res.setHeader('Content-Length', String(end - start + 1));
-    return fs.createReadStream(absPath, { start, end }).pipe(res);
-  }
-
-  res.status(200);
-  res.setHeader('Content-Length', String(total));
-  return fs.createReadStream(absPath).pipe(res);
+  return sendRangeFile(req, res, resolved.absPath, resolved.stat, 'application/octet-stream', null);
 });
 
 // Admin: update platform version / forceUpdate floor / maintenance live
