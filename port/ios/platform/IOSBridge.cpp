@@ -67,8 +67,10 @@ extern "C" void IOS_DispatchTouch(int actionType, int trackNum, int x, int y)
     // Enqueue onto game-thread event queue so UIKit main thread never races
     // AND_TouchEvent / LIBInput / SampOverlay::OnTouch against the game thread.
     pthread_mutex_lock(&g_evMutex);
-    int next = (g_evTail + 1) % kIosEventQueueCap;
-    if (next != g_evHead) {
+    int used = (g_evTail - g_evHead + kIosEventQueueCap) % kIosEventQueueCap;
+    // Reserve the last 32 slots exclusively for DOWN/UP/CANCEL so rapid MOVE bursts never drop UP/CANCEL
+    bool allowEnqueue = (actionType != 3) ? (used < kIosEventQueueCap - 1) : (used < kIosEventQueueCap - 32);
+    if (allowEnqueue) {
         NVEvent &ev = g_evQueue[g_evTail].ev;
         memset(&ev, 0, sizeof(ev));
         ev.m_type = NV_EVENT_TOUCH_SLOT;
@@ -76,7 +78,7 @@ extern "C" void IOS_DispatchTouch(int actionType, int trackNum, int x, int y)
         ev.m_data.m_touchSlot.m_slot = trackNum;
         ev.m_data.m_touchSlot.m_x = x;
         ev.m_data.m_touchSlot.m_y = y;
-        g_evTail = next;
+        g_evTail = (g_evTail + 1) % kIosEventQueueCap;
     }
     pthread_mutex_unlock(&g_evMutex);
 #else

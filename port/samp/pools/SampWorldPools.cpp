@@ -604,7 +604,7 @@ static void EquipPedWeapon(CPed *ped, uint8_t weaponId) {
 
 void PutPedInVehicle(CPed *ped, uint16_t vehicleId, uint8_t seatId) {
     if (!ped || vehicleId >= kMaxVehicles) return;
-    CVehicle *veh = g_vehicles[vehicleId].veh;
+    CVehicle *veh = GetValidVehicle(g_vehicles[vehicleId]);
     if (!veh) return;
 
     if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle == veh) {
@@ -853,6 +853,8 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
             strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
             strncasecmp(l, "FIGHT_", 6) == 0;
         if (!isMeleeLib) return false;
+        // KNIFE:knife_part is the knife ready/aim stance (NOT a swing); never classify as an attack!
+        if (strcasecmp(n, "knife_part") == 0) return false;
         auto hasSub = [](const char *hay, const char *needle) -> bool {
             size_t nlen = strlen(needle);
             for (const char *p = hay; *p; ++p) {
@@ -875,6 +877,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                strcasecmp(n, "fightd_idle") == 0 ||
                strcasecmp(n, "fighte_idle") == 0 ||
                strcasecmp(n, "knife_idle") == 0 ||
+               strcasecmp(n, "knife_part") == 0 ||
                strcasecmp(n, "idle_csaw") == 0 ||
                strcasecmp(n, "fightidle") == 0;
     };
@@ -1012,8 +1015,9 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
         }
     }
 
-    // Update or clear remote gun aiming stance if keys stopped aiming/firing
-    if (slot.aimingGun && !(sync.keys & 128) && !(sync.keys & 4)) {
+    // Update or clear remote gun aiming stance if keys stopped aiming/firing OR switched to non-gun
+    bool holdingGun = (slot.currentWeapon >= 22 && slot.currentWeapon <= 38);
+    if (slot.aimingGun && (!holdingGun || (!(sync.keys & 128) && !(sync.keys & 4)))) {
         slot.aimingGun = false;
         AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_ATTACK);
     }
@@ -3189,6 +3193,12 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     // SA-MP servers call ApplyAnimation(pid, lib, "null", ...) to preload an IFP library
     if (strcasecmp(animName, "null") == 0) return;
 
+    // Guard fixed buffers in CTaskSimpleRunNamedAnim (m_animName[24], m_animGroupName[16])
+    if (strlen(animName) >= 24 || strlen(animLib) >= 16) {
+        POOL_LOGW("ApplyPlayerAnimation: rejected oversized name '%s:%s'", animLib, animName);
+        return;
+    }
+
     int32 flags = ABA_FLAG_ISPARTIAL;
     if (loop) flags |= ABA_FLAG_ISLOOPED;
     if (lockX) flags |= ABA_FLAG_CANEXTRACTVELOCITY;
@@ -3201,14 +3211,11 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     if (!ped->GetPedIntelligence()) return;
 
     CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
-    // Abort any existing TASK_SIMPLE_NAMED_ANIM cleanly first so consecutive replays of the
-    // same animation (e.g. knife_1 / sword_1 / knife_hit_1) are never rejected by TaskAnims.cpp
-    // finding an existing callback on the clump.
+    // Unconditionally abort any existing primary task before replacing it so its
+    // CAnimBlendAssociation finish/delete callbacks are detached cleanly (prevents UAF).
     if (CTask *cur = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY)) {
-        if (cur->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM) {
-            cur->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
-            tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
-        }
+        cur->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+        tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
     }
 
     // Install CTaskSimpleRunNamedAnim directly on TASK_PRIORITY_PRIMARY and run ProcessPed(ped)

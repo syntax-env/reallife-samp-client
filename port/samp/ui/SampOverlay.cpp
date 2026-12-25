@@ -2773,14 +2773,26 @@ void Render(int screenWidth, int screenHeight) {
         io.MouseDown[0] = g_touchDown;
     }
 
-    // Drain thread-safe keyboard & UTF-8 text input queues into ImGui
+    // Drain thread-safe keyboard & UTF-8 text input queues into ImGui.
+    // If a key receives down+up in the same frame (e.g. iOS/Android soft keyboard Backspace/Enter),
+    // defer the key-up to the next frame so ImGui always observes at least 1 frame of KeysDown=true.
     {
         std::lock_guard<std::mutex> lock(g_inputMutex);
+        bool pressedThisFrame[512] = {};
+        int deferredCount = 0;
+        QueuedKey deferred[64];
         for (int i = 0; i < g_keyQueueCount; ++i) {
             int k = g_keyQueue[i].sampKey;
             bool down = g_keyQueue[i].pressed;
+            if (!down && k > 0 && k < 512 && pressedThisFrame[k]) {
+                if (deferredCount < 64) {
+                    deferred[deferredCount++] = g_keyQueue[i];
+                }
+                continue;
+            }
             if (k > 0 && k < 512) {
                 io.KeysDown[k] = down;
+                if (down) pressedThisFrame[k] = true;
             }
             if (down) {
                 if (g_dialog.active) {
@@ -2806,7 +2818,10 @@ void Render(int screenWidth, int screenHeight) {
                 }
             }
         }
-        g_keyQueueCount = 0;
+        g_keyQueueCount = deferredCount;
+        for (int i = 0; i < deferredCount; ++i) {
+            g_keyQueue[i] = deferred[i];
+        }
 
         if (g_textQueueLen > 0) {
             g_textQueue[g_textQueueLen] = '\0';
@@ -2978,7 +2993,9 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
     }
 #endif
     bool validSlot = (pointerId >= 0 && pointerId < 10);
-    bool modalActive = (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode);
+    bool modalActive = (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode ||
+                        g_scoreboardOpen || g_objEdit.active || g_tdSelectActive ||
+                        (g_classSelectActive && !OmpCefHandshake::HasFocusedBrowser()));
 
     // If a touch started on the game world before a modal opened, let its UP/CANCEL pass through
     // to GTA:SA's touch layer so the touch slot never stays stuck DOWN forever.

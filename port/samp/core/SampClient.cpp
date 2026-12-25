@@ -1049,7 +1049,8 @@ static void SendLocalSync() {
                 bool isExplicitSyncPed = (strncasecmp(name, "climb_", 6) == 0 ||
                                           strncasecmp(name, "swim_", 5) == 0 ||
                                           strncasecmp(name, "KO_", 3) == 0 ||
-                                          strncasecmp(name, "getup", 5) == 0);
+                                          strncasecmp(name, "getup", 5) == 0 ||
+                                          strncasecmp(name, "FightA_", 7) == 0);
                 // Only sync PED:* anims when climb/swim/KO/getup or an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
                 if (!isExplicitSyncPed && (!hasScriptedNamedAnim ||
                     strncasecmp(name, "idle", 4) == 0 ||
@@ -1204,7 +1205,7 @@ static void SendAimSync() {
 static void OnBulletImpact(void *hitEntityPtr, int weaponId,
                            float ox, float oy, float oz,
                            float hx, float hy, float hz) {
-    if (!g_rakClient || !g_connected || !g_spawned) return;
+    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) return;
     if (weaponId < 22 || weaponId > 38) return;
     uint8_t wid = (uint8_t)weaponId;
 
@@ -1290,7 +1291,7 @@ static uint8_t g_knifeComboToggle = 0;
 
 static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
                         int weaponId, int hitZone, float damageFactor) {
-    if (!g_rakClient || !g_connected || !g_spawned || !victimPedPtr) return;
+    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead || !victimPedPtr) return;
     CPed *victim = static_cast<CPed *>(victimPedPtr);
     CEntity *inflictor = static_cast<CEntity *>(inflictorEntityPtr);
     CPlayerPed *localPed = GetLocalPed();
@@ -1861,6 +1862,15 @@ static void RPC_OnSetPlayerHealth(RPCParameters *params) {
     if (CPlayerPed *ped = GetLocalPed()) {
         ped->m_nHealth = hp;
         g_prevLocalHealth = hp;
+        // Support RP downed/revive systems: if server heals a dead/downed player back above 0 HP,
+        // cancel the local death-respawn timer and restore animations/controls cleanly.
+        if (hp > 0.0f && g_wasDead) {
+            g_wasDead = false;
+            SampWorldPools::ClearPlayerAnimations(ped);
+            if (g_serverControllable && !g_cefControlsLocked) {
+                UnlockGameControls();
+            }
+        }
     }
 }
 
@@ -3817,6 +3827,14 @@ static void OnGameProcess() {
                 g_deathFrame = g_frameCount;
                 g_deathMs = nowMs;
                 g_envDmgAccum = 0.0f;
+                // Drop local player into death pose & lock controls so dead players cannot keep
+                // standing/attacking as "zombies" during the 3.5s respawn delay.
+                if (!ped->m_nPedFlags.bInVehicle) {
+                    SampWorldPools::ApplyPlayerAnimation(ped, "PED", "KO_shot_front", 4.0f, false, false, false, true, 0);
+                }
+                if (CPad *pad = CPad::GetPad(0)) {
+                    pad->DisablePlayerControls = 1;
+                }
                 bool recentAttacker = (g_lastDamagerId != 0xFFFF && (nowMs - g_lastDamageMs) < 10000);
                 SendDeathRpc(recentAttacker ? g_lastDamageReason : 255,
                              recentAttacker ? g_lastDamagerId : 0xFFFF);
@@ -3824,10 +3842,12 @@ static void OnGameProcess() {
                 g_lastDamageReason = 255;
                 SampOverlay::AddChatMessage(0xFF6666FF, "* You died — respawning...");
             } else if (g_wasDead && (nowMs - g_deathMs) >= 3500) {
-                g_wasDead = false;
                 if (g_hasSpawnInfo) {
+                    g_wasDead = false;
                     PerformLocalSpawn();
                 } else if (g_rakClient) {
+                    // Keep g_wasDead=true so we never spam duplicate fake suicide RPC_Death packets
+                    g_deathMs = nowMs;
                     RakNet::BitStream bsReq;
                     g_rakClient->RPC(&RPC_RequestSpawn, &bsReq, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
                                      UNASSIGNED_NETWORK_ID, nullptr);

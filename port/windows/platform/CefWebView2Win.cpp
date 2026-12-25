@@ -116,16 +116,26 @@ static void SetWebViewInputEnabled(bool enabled) {
     }
 }
 
+static std::string g_navigatedUrl;
+
 static void NavigateIfReady() {
-    if (!g_webview || g_navigated) return;
-    if (!OmpCefHandshake::IsResourcesReady()) return;
+    if (!g_webview) return;
+    if (!OmpCefHandshake::IsResourcesReady()) {
+        if (!g_navigatedUrl.empty()) {
+            g_navigatedUrl.clear();
+            g_navigated = false;
+            g_webview->Navigate(L"about:blank");
+        }
+        return;
+    }
     std::string url = OmpCefHandshake::GetLocalHostUrl();
-    if (url.empty()) return;
+    if (url.empty() || url == g_navigatedUrl) return;
 
     int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
     std::wstring wurl(wlen > 0 ? wlen - 1 : 0, L'\0');
     if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, &wurl[0], wlen);
 
+    g_navigatedUrl = url;
     g_navigated = true;
     g_visible = true;
     SyncOverlayGeometry(true);
@@ -277,7 +287,7 @@ void Init(HWND parentHwnd) {
 }
 
 void Tick() {
-    if (g_ready && !g_navigated) {
+    if (g_ready) {
         NavigateIfReady();
     }
     if (g_ready && g_navigated && g_visible) {

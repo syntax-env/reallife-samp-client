@@ -320,9 +320,6 @@ bool CTaskSimpleFight::ProcessPed(CPed *pPed)
             {
                 if (m_nCurrentMove == MATTACK_1 || m_nCurrentMove == MATTACK_2)
                 {
-#ifdef SAMP_BUILD
-                    m_nNextCommand = MCOMMAND_IDLE;
-#endif
                     m_nComboSet = GetAvailableComboSet(pPed, m_nNextCommand);
                     if (pPed->IsPlayer())
                         StartAnim(pPed, ChooseAttackPlayer(pPed));
@@ -355,7 +352,6 @@ bool CTaskSimpleFight::ProcessPed(CPed *pPed)
                         else
                         {
                             m_nComboSet = GetAvailableComboSet(pPed, m_nNextCommand);
-                            m_nNextCommand = MCOMMAND_IDLE;
                             StartAnim(pPed, nNextMove);
                         }
 #else

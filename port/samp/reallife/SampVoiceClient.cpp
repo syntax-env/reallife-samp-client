@@ -133,6 +133,7 @@ static int64_t NowMs() {
 struct SpeakerDecoder {
     OpusDecoder *decoder = nullptr;
     uint32_t expectedPackId = 0;
+    int64_t lastUsedMs = 0;
     bool initialized = false;
 };
 
@@ -164,7 +165,7 @@ struct State {
     uint8_t pressedKey = 0x42; // 'B'
 
     OpusEncoder *encoder = nullptr;
-    std::unordered_map<uint32_t, SpeakerDecoder> decoders;
+    std::unordered_map<uint64_t, SpeakerDecoder> decoders;
     std::unordered_map<uint32_t, VoiceStreamInfo> streams;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
 
@@ -342,7 +343,7 @@ static void PumpMicCapture() {
 
 static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *opusData, uint16_t opusLen) {
     if (opusLen == 0) return;
-    const uint32_t channelKey = ((uint32_t)hdr.sender << 16) ^ hdr.stream;
+    const uint64_t channelKey = ((uint64_t)hdr.sender << 32) | (uint64_t)hdr.stream;
     int16_t pcmOut[kFrameSamples];
     int decoded = 0;
     float gain = 1.0f;
@@ -359,12 +360,14 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
             gain = std::max(0.0f, std::min(1.0f, 1.0f - (dist / maxD)));
         }
 
+        int64_t nowMs = NowMs();
         SpeakerDecoder &spk = g_sv.decoders[channelKey];
         if (!spk.decoder) {
             int err = 0;
             spk.decoder = opus_decoder_create(kFrequency, 1, &err);
             if (!spk.decoder || err != OPUS_OK) return;
         }
+        spk.lastUsedMs = nowMs;
         if (!spk.initialized || hdr.packid == 0) {
             opus_decoder_ctl(spk.decoder, OPUS_RESET_STATE);
             spk.initialized = true;
@@ -405,6 +408,16 @@ static void VoiceLoop() {
         if (now - lastKeepAlive >= kKeepAliveIntervalMs) {
             send(sock, (const char *)&keepAlive, sizeof(keepAlive), 0);
             lastKeepAlive = now;
+            // Prune OpusDecoders idle > 60s so multi-hour sessions never leak heap
+            std::lock_guard<std::mutex> lock(g_sv.mutex);
+            for (auto it = g_sv.decoders.begin(); it != g_sv.decoders.end(); ) {
+                if (it->second.lastUsedMs > 0 && (now - it->second.lastUsedMs) > 60000) {
+                    if (it->second.decoder) opus_decoder_destroy(it->second.decoder);
+                    it = g_sv.decoders.erase(it);
+                } else {
+                    ++it;
+                }
+            }
         }
 
         PumpMicCapture();
@@ -444,6 +457,9 @@ static void StopAll() {
     g_sv.serverRecording = false;
     g_sv.serverMuted = false;
 
+    // Join non-blocking voiceThread BEFORE closing udpSock to avoid FD-reuse race
+    if (g_sv.voiceThread.joinable()) g_sv.voiceThread.join();
+
     SvSocket toClose = kInvalidSvSock;
     {
         std::lock_guard<std::mutex> lock(g_sv.mutex);
@@ -453,7 +469,6 @@ static void StopAll() {
         g_sv.outPackId = 0;
     }
     if (toClose != kInvalidSvSock) CloseSvSock(toClose);
-    if (g_sv.voiceThread.joinable()) g_sv.voiceThread.join();
 
     {
         std::lock_guard<std::mutex> alLock(g_sv.alMutex);
@@ -667,6 +682,14 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 uint32_t sid = 0; std::memcpy(&sid, data, 4);
                 std::lock_guard<std::mutex> lock(g_sv.mutex);
                 g_sv.streams.erase(sid);
+                for (auto it = g_sv.decoders.begin(); it != g_sv.decoders.end(); ) {
+                    if ((uint32_t)(it->first & 0xFFFFFFFFu) == sid) {
+                        if (it->second.decoder) opus_decoder_destroy(it->second.decoder);
+                        it = g_sv.decoders.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
             }
             break;
         default:

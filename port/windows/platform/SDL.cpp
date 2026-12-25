@@ -497,9 +497,13 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             {
                 CefOsrWin::OnWindowFocusChanged(true);
             }
-            else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST && CefOsrWin::IsActive())
+            else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             {
-                CefOsrWin::OnWindowFocusChanged(false);
+                if (CefOsrWin::IsActive()) CefOsrWin::OnWindowFocusChanged(false);
+                // Release latched modifier/movement keys on Alt+Tab so KEY_WALK / Alt never stick
+                samp::OnRawKey(0x12, false); // VK_MENU (Alt)
+                samp::OnRawKey(0x10, false); // VK_SHIFT
+                samp::OnRawKey(0x11, false); // VK_CONTROL
             }
 #endif
             if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)

@@ -998,11 +998,12 @@ static void DrainKcpLocked() {
 static void HandleUdpLocked(const uint8_t *data, size_t len) {
     if (g_sess.state == 3 && g_sess.kcp) {
         g_sess.udpRxPackets++;
-        g_sess.lastRxMs = NowMs();
         int rc = g_sess.kcp->input(data, len);
         if (rc < 0) {
             CEF_LOGW("KCP input error rc=%d len=%zu conv=%u", rc, len, g_sess.kcp->conv());
+            return;
         }
+        g_sess.lastRxMs = NowMs();
         DrainKcpLocked();
         return;
     }
@@ -1181,6 +1182,14 @@ static void WorkerLoop() {
                     g_sess.connected = false;
                     g_sess.focusedBrowsers.clear();
                     g_sess.hasFocusedBrowser = false;
+                    g_sess.assembling.clear();
+                    g_sess.pendingBrowserAcks.clear();
+                    g_sess.downloadStarted = false;
+                    {
+                        std::lock_guard<std::mutex> elk(g_sess.evMutex);
+                        g_sess.eventQueue.clear();
+                        g_sess.eventQueue.push_back("{\"browserId\":0,\"event\":\"__ResetAllBrowsers\",\"args\":[]}");
+                    }
                     // Open a fresh UDP socket immediately so aurora-mp/omp-cef cleanly accepts RequestJoin rejoin
                     SocketHandle ns = CreateNonBlockingUdp();
                     if (ns != kInvalidSocket) {
@@ -1353,6 +1362,11 @@ function handleCmd(msg) {
     const ev = msg.event, args = msg.args || [];
     if (ev === '__SetOverlayHidden') {
       document.body.style.display = args[0] ? 'none' : '';
+      return;
+    }
+    if (ev === '__ResetAllBrowsers') {
+      browsers.forEach((rec) => disposeIframe(rec.el));
+      browsers.clear();
       return;
     }
     if (ev === 'CreateBrowser') {
@@ -1535,7 +1549,13 @@ static bool IsWouldBlock() {
 static bool FlushHttpConn(HttpConn &conn) {
     while (conn.writeOff < conn.writeBuf.size()) {
         size_t rem = conn.writeBuf.size() - conn.writeOff;
-        int n = (int)send(conn.fd, conn.writeBuf.data() + conn.writeOff, (int)std::min<size_t>(rem, 65536), 0);
+#ifdef MSG_NOSIGNAL
+        int sendFlags = MSG_NOSIGNAL;
+#else
+        int sendFlags = 0;
+#endif
+        int n = (int)send(conn.fd, conn.writeBuf.data() + conn.writeOff,
+                          (int)std::min<size_t>(rem, 65536), sendFlags);
         if (n > 0) {
             conn.writeOff += (size_t)n;
         } else {
@@ -1738,6 +1758,7 @@ static void HttpServerLoop() {
             HttpConn &c = conns[i];
             if (c.waitingPoll) {
                 if (hasQueuedEvents) {
+                    std::vector<std::string> batch;
                     std::string json = "[";
                     {
                         std::lock_guard<std::mutex> lk(g_sess.evMutex);
@@ -1746,6 +1767,7 @@ static void HttpServerLoop() {
                             if (!first) json += ",";
                             first = false;
                             json += g_sess.eventQueue.front();
+                            batch.push_back(std::move(g_sess.eventQueue.front()));
                             g_sess.eventQueue.pop_front();
                         }
                         hasQueuedEvents = !g_sess.eventQueue.empty();
@@ -1756,6 +1778,15 @@ static void HttpServerLoop() {
                     AppendHttpResponse(c.writeBuf, "200 OK", "application/json; charset=utf-8",
                                        json.data(), json.size(), false, c.pollKeepAlive);
                     if (!FlushHttpConn(c)) {
+                        // If zero bytes were written (aborted/dead poll socket), restore batch so no
+                        // CreateBrowser / FocusBrowser / UI events are lost.
+                        if (c.writeOff == 0 && !batch.empty()) {
+                            std::lock_guard<std::mutex> lk(g_sess.evMutex);
+                            for (size_t b = batch.size(); b-- > 0; ) {
+                                g_sess.eventQueue.push_front(std::move(batch[b]));
+                            }
+                            hasQueuedEvents = true;
+                        }
                         CloseSock(c.fd);
                         conns.erase(conns.begin() + (ptrdiff_t)i);
                         continue;
@@ -1829,7 +1860,77 @@ static void HttpServerLoop() {
         now = NowMs();
 
         if (rc > 0) {
-            // Accept all pending incoming connections
+            // Service existing connections FIRST so pfds[1..polledCount] stays 1:1 with conns[0..polledCount-1]
+            // even if accepting new connections later triggers eviction at the 256-socket cap.
+            size_t polledCount = pfds.size() - 1;
+            for (size_t i = polledCount; i-- > 0; ) {
+                short rev = pfds[i + 1].revents;
+                if (rev == 0) continue;
+                HttpConn &c = conns[i];
+                bool dead = false;
+                bool peerHup = (rev & POLLHUP) != 0;
+
+                if (rev & (POLLERR | POLLNVAL)) {
+                    dead = true;
+                }
+
+                // Always drain readable data BEFORE honoring POLLHUP (handles Connection: close half-close)
+                if (!dead && (rev & (
+#if defined(_WIN32)
+                        POLLRDNORM
+#else
+                        POLLIN
+#endif
+                    ))) {
+                    bool sawEof = false;
+                    for (;;) {
+                        int n = (int)recv(c.fd, chunk, sizeof(chunk), 0);
+                        if (n > 0) {
+                            c.readBuf.append(chunk, (size_t)n);
+                            c.lastActivityMs = now;
+                            if (c.readBuf.size() > 540 * 1024) { dead = true; break; }
+                        } else if (n == 0) {
+                            sawEof = true;
+                            break;
+                        } else {
+                            if (!IsWouldBlock()) dead = true;
+                            break;
+                        }
+                    }
+                    if (!dead && !c.readBuf.empty()) {
+                        if (!TryConsumeRequests(c, now)) {
+                            dead = true;
+                        } else if (c.writeOff < c.writeBuf.size()) {
+                            if (!FlushHttpConn(c)) dead = true;
+                        }
+                    }
+                    if (sawEof && c.writeOff >= c.writeBuf.size()) {
+                        dead = true;
+                    }
+                }
+
+                if (!dead && (rev & (
+#if defined(_WIN32)
+                        POLLWRNORM
+#else
+                        POLLOUT
+#endif
+                    ))) {
+                    c.lastActivityMs = now;
+                    if (!FlushHttpConn(c)) dead = true;
+                }
+
+                if (!dead && peerHup && c.writeOff >= c.writeBuf.size()) {
+                    dead = true;
+                }
+
+                if (dead) {
+                    CloseSock(c.fd);
+                    conns.erase(conns.begin() + (ptrdiff_t)i);
+                }
+            }
+
+            // Accept pending incoming connections AFTER servicing pfds[1..polledCount]
             if (pfds[0].revents & (
 #if defined(_WIN32)
                     POLLRDNORM
@@ -1857,7 +1958,6 @@ static void HttpServerLoop() {
 #endif
 #endif
                     if (conns.size() >= 256) {
-                        // Evict oldest non-polling idle connection
                         for (size_t k = 0; k < conns.size(); ++k) {
                             if (!conns[k].waitingPoll && conns[k].writeOff >= conns[k].writeBuf.size()) {
                                 CloseSock(conns[k].fd);
@@ -1870,65 +1970,6 @@ static void HttpServerLoop() {
                     hc.fd = ns;
                     hc.lastActivityMs = now;
                     conns.push_back(std::move(hc));
-                }
-            }
-
-            // Service existing connections (note: pfds.size() - 1 == old conns.size())
-            size_t polledCount = pfds.size() - 1;
-            for (size_t i = polledCount; i-- > 0; ) {
-                short rev = pfds[i + 1].revents;
-                if (rev == 0) continue;
-                HttpConn &c = conns[i];
-                bool dead = false;
-
-                if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
-                    dead = true;
-                }
-
-                if (!dead && (rev & (
-#if defined(_WIN32)
-                        POLLRDNORM
-#else
-                        POLLIN
-#endif
-                    ))) {
-                    for (;;) {
-                        int n = (int)recv(c.fd, chunk, sizeof(chunk), 0);
-                        if (n > 0) {
-                            c.readBuf.append(chunk, (size_t)n);
-                            c.lastActivityMs = now;
-                            if (c.readBuf.size() > 540 * 1024) { dead = true; break; }
-                        } else if (n == 0) {
-                            dead = true;
-                            break;
-                        } else {
-                            if (!IsWouldBlock()) dead = true;
-                            break;
-                        }
-                    }
-                    if (!dead && !c.readBuf.empty()) {
-                        if (!TryConsumeRequests(c, now)) {
-                            dead = true;
-                        } else if (c.writeOff < c.writeBuf.size()) {
-                            if (!FlushHttpConn(c)) dead = true;
-                        }
-                    }
-                }
-
-                if (!dead && (rev & (
-#if defined(_WIN32)
-                        POLLWRNORM
-#else
-                        POLLOUT
-#endif
-                    ))) {
-                    c.lastActivityMs = now;
-                    if (!FlushHttpConn(c)) dead = true;
-                }
-
-                if (dead) {
-                    CloseSock(c.fd);
-                    conns.erase(conns.begin() + (ptrdiff_t)i);
                 }
             }
         }
@@ -2035,10 +2076,15 @@ void Start(const char *host, uint16_t gamePort, int32_t playerId) {
         g_sess.assembling.clear();
         g_sess.completed.clear();
         g_sess.downloadStarted = false;
+        g_sess.pendingBrowserAcks.clear();
         g_sess.focusedBrowsers.clear();
         g_sess.hasFocusedBrowser = false;
         g_sess.keyCaptureEnabled = false;
         g_sess.enabledKeys.clear();
+        {
+            std::lock_guard<std::mutex> elk(g_sess.evMutex);
+            g_sess.eventQueue.clear();
+        }
         g_sess.running = true;
     }
 
@@ -2057,17 +2103,28 @@ void Stop() {
         g_sess.resourcesReady = false;
         g_sess.state = 0;
         g_sess.kcp.reset();
+        g_sess.pendingBrowserAcks.clear();
+        g_sess.focusedBrowsers.clear();
+        g_sess.hasFocusedBrowser = false;
+        g_sess.httpPort = 0;
+    }
+    g_sess.evCv.notify_all();
+    // Join both non-blocking loops BEFORE closing sockets to prevent FD-reuse races.
+    if (g_sess.worker.joinable()) g_sess.worker.join();
+    if (g_sess.httpThread.joinable()) g_sess.httpThread.join();
+    {
+        std::lock_guard<std::mutex> lock(g_sess.mutex);
         toClose = g_sess.sock;
         g_sess.sock = kInvalidSocket;
         httpClose = g_sess.httpListen;
         g_sess.httpListen = kInvalidSocket;
-        g_sess.httpPort = 0;
     }
     if (toClose != kInvalidSocket) CloseSock(toClose);
     if (httpClose != kInvalidSocket) CloseSock(httpClose);
-    g_sess.evCv.notify_all();
-    if (g_sess.worker.joinable()) g_sess.worker.join();
-    if (g_sess.httpThread.joinable()) g_sess.httpThread.join();
+    {
+        std::lock_guard<std::mutex> elk(g_sess.evMutex);
+        g_sess.eventQueue.clear();
+    }
     CEF_LOGI("Aurora CEF stopped cleanly");
 }
 

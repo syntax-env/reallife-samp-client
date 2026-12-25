@@ -56,7 +56,7 @@ FnCefUtf16Clear p_utf16_clear = nullptr;
 
 HWND g_parentHwnd = nullptr;
 std::atomic<bool> g_active{false};
-std::atomic<bool> g_navigated{false};
+std::string g_navigatedUrl;
 std::atomic<bool> g_visible{true};
 std::atomic<bool> g_focused{false};
 std::atomic<bool> g_closing{false};
@@ -353,16 +353,6 @@ static void SyncGpuSlotOnGraphicsThread(GpuSlot &slot, const char *label, unsign
     if (wantGen == 0 || slot.boundGen.load(std::memory_order_relaxed) == wantGen) return;
     if (!EnsureAngleInteropOnGraphicsThread()) return;
 
-    HANDLE hShare = nullptr;
-    int w = 0, h = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_gpuMutex);
-        hShare = slot.sharedHandle;
-        w = slot.w;
-        h = slot.h;
-    }
-    if (!hShare) return;
-
     if (slot.eglImage != EGL_NO_IMAGE_KHR) {
         p_eglDestroyImageKHR(g_eglDisplay, slot.eglImage);
         slot.eglImage = EGL_NO_IMAGE_KHR;
@@ -372,7 +362,18 @@ static void SyncGpuSlotOnGraphicsThread(GpuSlot &slot, const char *label, unsign
         slot.angleTex = nullptr;
     }
 
-    HRESULT hr = g_angleD3DDevice->OpenSharedResource(hShare, __uuidof(ID3D11Texture2D), (void **)&slot.angleTex);
+    // Hold g_gpuMutex across OpenSharedResource so CopyAcceleratedIntoSlot cannot release
+    // slot.cefCopyTex (invalidating hShare) while ANGLE is opening the shared handle.
+    HRESULT hr = E_FAIL;
+    int w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_gpuMutex);
+        HANDLE hShare = slot.sharedHandle;
+        w = slot.w;
+        h = slot.h;
+        if (!hShare) return;
+        hr = g_angleD3DDevice->OpenSharedResource(hShare, __uuidof(ID3D11Texture2D), (void **)&slot.angleTex);
+    }
     if (FAILED(hr) || !slot.angleTex) {
         printf("[GTASA-Win] CEF OSR: ANGLE OpenSharedResource(%s) failed (hr=0x%08lX)\n", label, hr);
         return;
@@ -665,10 +666,22 @@ static void DrawQuadRW(RwRaster *raster, float x0, float y0, float x1, float y1)
 }
 
 static void NavigateIfReady() {
-    if (g_navigated.load(std::memory_order_relaxed)) return;
-    if (!OmpCefHandshake::IsResourcesReady()) return;
+    if (!OmpCefHandshake::IsResourcesReady()) {
+        if (!g_navigatedUrl.empty()) {
+            g_navigatedUrl.clear();
+            if (cef_browser_t *browser = AddRefBrowser()) {
+                if (cef_frame_t *frame = browser->get_main_frame(browser)) {
+                    CefStr blank("about:blank");
+                    frame->load_url(frame, &blank.s);
+                    frame->base.release(&frame->base);
+                }
+                browser->base.release(&browser->base);
+            }
+        }
+        return;
+    }
     std::string url = OmpCefHandshake::GetLocalHostUrl();
-    if (url.empty()) return;
+    if (url.empty() || url == g_navigatedUrl) return;
 
     cef_browser_t *browser = AddRefBrowser();
     if (!browser) return;
@@ -677,7 +690,7 @@ static void NavigateIfReady() {
         CefStr urlStr(url.c_str());
         frame->load_url(frame, &urlStr.s);
         frame->base.release(&frame->base);
-        g_navigated.store(true, std::memory_order_release);
+        g_navigatedUrl = url;
         g_visible.store(true, std::memory_order_release);
         printf("[GTASA-Win] CEF OSR navigating to %s\n", url.c_str());
         OmpCefHandshake::LogDiagnostic("CefOsr", ("Navigating to " + url).c_str());
@@ -688,12 +701,14 @@ static void NavigateIfReady() {
 static void DestroySlotRasters() {
     for (int i = 0; i < 2; ++i) {
         g_gpuSlots[i].rqTex.store(nullptr, std::memory_order_release);
+        g_gpuSlots[i].boundGen.store(0, std::memory_order_release);
         if (g_gpuSlots[i].raster) {
             RwRasterDestroy(g_gpuSlots[i].raster);
             g_gpuSlots[i].raster = nullptr;
         }
     }
     g_popupGpuSlot.rqTex.store(nullptr, std::memory_order_release);
+    g_popupGpuSlot.boundGen.store(0, std::memory_order_release);
     if (g_popupGpuSlot.raster) {
         RwRasterDestroy(g_popupGpuSlot.raster);
         g_popupGpuSlot.raster = nullptr;
@@ -858,9 +873,7 @@ bool IsActive() {
 
 void Tick() {
     if (!g_active.load(std::memory_order_acquire) || g_closing.load(std::memory_order_relaxed)) return;
-    if (!g_navigated.load(std::memory_order_relaxed)) {
-        NavigateIfReady();
-    }
+    NavigateIfReady();
     bool wantFocus = g_visible.load(std::memory_order_relaxed) &&
                      !OmpCefHandshake::IsGameMenuActive() &&
                      OmpCefHandshake::HasFocusedBrowser();
@@ -1141,7 +1154,7 @@ void Shutdown() {
         if (g_cefD3DDevice) { g_cefD3DDevice->Release(); g_cefD3DDevice = nullptr; }
     }
 
-    g_navigated.store(false);
+    g_navigatedUrl.clear();
     g_focused.store(false);
     printf("[GTASA-Win] CEF OSR shut down cleanly\n");
 }

@@ -373,10 +373,20 @@ static void *GameThreadMain(void *arg)
 
 - (void)pollCefAndKeyboard {
 #ifdef SAMP_BUILD
-    if (!self.cefNavigated && OmpCefHandshake::IsResourcesReady()) {
+    static std::string s_lastCefUrl;
+    if (!OmpCefHandshake::IsResourcesReady()) {
+        if (self.cefNavigated) {
+            self.cefNavigated = NO;
+            s_lastCefUrl.clear();
+            self.cefWebView.userInteractionEnabled = NO;
+            self.cefWebView.hidden = YES;
+            [self.cefWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
+        }
+    } else {
         std::string urlStr = OmpCefHandshake::GetLocalHostUrl();
-        if (!urlStr.empty()) {
+        if (!urlStr.empty() && (!self.cefNavigated || urlStr != s_lastCefUrl)) {
             self.cefNavigated = YES;
+            s_lastCefUrl = urlStr;
             NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:urlStr.c_str()]];
             if (url) {
                 self.cefWebView.frame = self.view.bounds;
@@ -390,10 +400,12 @@ static void *GameThreadMain(void *arg)
     }
     if (self.cefNavigated) {
         BOOL menuOpen = OmpCefHandshake::IsGameMenuActive() ? YES : NO;
-        if (self.cefWebView.hidden != menuOpen) {
-            self.cefWebView.hidden = menuOpen;
+        BOOL overlayModal = SampOverlay::IsInputCaptured() ? YES : NO;
+        BOOL hideWeb = (menuOpen || overlayModal) ? YES : NO;
+        if (self.cefWebView.hidden != hideWeb) {
+            self.cefWebView.hidden = hideWeb;
         }
-        BOOL wantFocus = (!menuOpen && OmpCefHandshake::HasFocusedBrowser()) ? YES : NO;
+        BOOL wantFocus = (!hideWeb && OmpCefHandshake::HasFocusedBrowser()) ? YES : NO;
         if (self.cefWebView.userInteractionEnabled != wantFocus) {
             self.cefWebView.userInteractionEnabled = wantFocus;
         }
@@ -402,6 +414,7 @@ static void *GameThreadMain(void *arg)
     BOOL wantKb = SampOverlay::NeedsSoftKeyboard() ? YES : NO;
     if (wantKb && !self.softKeyboardVisible) {
         self.softKeyboardVisible = YES;
+        self.keyboardField.text = @" ";
         [self.keyboardField becomeFirstResponder];
     } else if (!wantKb && self.softKeyboardVisible) {
         self.softKeyboardVisible = NO;
@@ -537,8 +550,18 @@ static void *GameThreadMain(void *arg)
 
 // --- C Bridge called by IOSBridge.cpp ---
 
+static volatile bool g_iosInBackground = false;
+
 extern "C" bool IOS_EGLInit(int *outW, int *outH)
 {
+    // If FBO is already initialized (e.g. app resume), return immediately without
+    // touching EAGLContext on the main thread (prevents cross-thread context races).
+    if (g_eaglContext && g_iosDefaultFBO != 0 && g_fbWidth > 0 && g_fbHeight > 0) {
+        if (outW) *outW = g_fbWidth;
+        if (outH) *outH = g_fbHeight;
+        return true;
+    }
+
     __block bool ok = false;
     void (^setupBlock)(void) = ^{
         if (!g_eaglContext) {
@@ -620,6 +643,10 @@ extern "C" void IOS_EGLUnmakeCurrent()
 
 extern "C" void IOS_EGLSwapBuffers()
 {
+    if (g_iosInBackground) {
+        usleep(16000);
+        return;
+    }
     if (g_eaglContext && g_colorRB) {
         glBindRenderbuffer(GL_RENDERBUFFER, g_colorRB);
         [g_eaglContext presentRenderbuffer:GL_RENDERBUFFER];
@@ -1088,7 +1115,19 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
     IOS_PushEvent(IOS_NV_EVENT_PAUSE, 0, 0);
 }
 
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    // Fence GPU presentation immediately so iOS never kills us with gpus_ReturnNotPermittedKillClient
+    g_iosInBackground = true;
+    IOS_PushEvent(IOS_NV_EVENT_PAUSE, 0, 0);
+    usleep(50000);
+}
+
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    g_iosInBackground = false;
+}
+
 - (void)applicationDidBecomeActive:(UIApplication *)application {
+    g_iosInBackground = false;
     IOS_PushEvent(IOS_NV_EVENT_RESUME, 0, 0);
 }
 
