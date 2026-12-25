@@ -151,6 +151,11 @@ int RPC_ScrPlayAudioStream = 41;
 int RPC_ScrStopAudioStream = 42;
 int RPC_ScrAttachCameraToObject = 81;
 int RPC_SetPlayerSkillLevel = 34;
+int RPC_ScrRespawnVehicle = 136;
+int RPC_DisableRemoteVehicleCollisions = 167;
+int RPC_CameraTargetUpdate = 168;
+int RPC_ScrSetObjectNoCameraCol = 169;
+int RPC_ScrToggleCameraTarget = 170;
 
 // SA-MP 0.3.DL Artwork / Custom Models RPC
 int RPC_ModelRequest = 179;

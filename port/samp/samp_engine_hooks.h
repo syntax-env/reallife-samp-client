@@ -26,6 +26,7 @@ struct SampEngineHooks {
     // Render hooks
     void (*on_render_world)() = nullptr;
     void (*on_render_2d)() = nullptr;
+    void (*on_render_radar_gang_overlay)(bool fullMap) = nullptr;
     bool (*on_render_ped)(void *ped) = nullptr;
     void (*on_pre_render_object)(void *obj) = nullptr;
     void (*on_post_render_object)(void *obj) = nullptr;
@@ -36,6 +37,13 @@ struct SampEngineHooks {
     // Adjustable HUD (Pause -> Options -> Controls -> Change Button Position)
     // action: 0 = Save, 1 = Cancel, 2 = Restore Defaults
     void (*on_adjustable_hud_action)(int action) = nullptr;
+
+    // Combat & damage hooks (called directly from CWeapon::DoBulletImpact / CPedDamageResponseCalculator)
+    void (*on_bullet_impact)(void *hitEntity, int weaponId,
+                             float ox, float oy, float oz,
+                             float hx, float hy, float hz) = nullptr;
+    void (*on_ped_damage)(void *victimPed, void *inflictorEntity,
+                          int weaponId, int hitZone, float damageFactor) = nullptr;
 };
 
 // Returns mutable global hook table (SA-MP client registers its callbacks here).
@@ -54,11 +62,17 @@ void SampHook_OnGameProcess();
 void SampHook_OnGameShutdown();
 void SampHook_OnRenderWorld();
 void SampHook_OnRender2D();
+void SampHook_OnRenderRadarGangOverlay(bool fullMap);
 bool SampHook_OnRenderPed(void *ped);
 void SampHook_OnPreRenderObject(void *obj);
 void SampHook_OnPostRenderObject(void *obj);
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
 void SampHook_OnAdjustableHudAction(int action);
+void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
+                             float ox, float oy, float oz,
+                             float hx, float hy, float hz);
+void SampHook_OnPedDamage(void *victimPed, void *inflictorEntity,
+                          int weaponId, int hitZone, float damageFactor);
 bool SampHook_UseCJWalk();
 void SampHook_SetUseCJWalk(bool useCJWalk);
 float SampHook_GetGravity();

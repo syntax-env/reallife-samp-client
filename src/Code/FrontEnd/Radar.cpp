@@ -7,6 +7,9 @@
 // DrawEntityBlip's `if(pEntity || pSearchLight || pPickup || bAirStrip)`: the order of the last two terms is
 // unconfirmed (both match).
 #include "Radar.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include "hud.h"
 #include "Frontend.h"
 #include "MobileMenu.h"
@@ -2208,6 +2211,10 @@ void CRadar::DrawAreaOnRadar(const CRect &rect, const CRGBA &rgba, bool bFullMap
 void CRadar::DrawRadarGangOverlay(bool bFullMap)
 {
     static CRect rect;
+
+#ifdef SAMP_BUILD
+    SampHook_OnRenderRadarGangOverlay(bFullMap);
+#endif
 
     if (!CGangWars::bGangWarsActive)
         return;

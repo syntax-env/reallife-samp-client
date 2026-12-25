@@ -155,6 +155,10 @@ extern int RPC_SetPlayerSkillLevel;
 extern int RPC_EditObject;
 extern int RPC_EditAttachedObject;
 extern int RPC_EnterEditObject;
+extern int RPC_DisableRemoteVehicleCollisions;
+extern int RPC_CameraTargetUpdate;
+extern int RPC_ScrSetObjectNoCameraCol;
+extern int RPC_ScrToggleCameraTarget;
 
 // SA-MP 0.3.DL Artwork / Custom Models RPC
 extern int RPC_ModelRequest;

@@ -1,5 +1,8 @@
 #include <math.h>
 #include "Events.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include "EventSources.h"
 #include "../Animation/RpAnimBlend.h"
 #include "../Audio/PC/GlobalSpeechContexts.h"
@@ -1000,6 +1003,9 @@ void CPedDamageResponseCalculator::ComputeDamageResponse(CPed *pVictim, CPedDama
     damageResponse.m_bInstantKill = false;
     damageResponse.m_bDamageCalculated = true;
     damageResponse.m_bAffectsPed = true;
+#ifdef SAMP_BUILD
+    SampHook_OnPedDamage(pVictim, (void *)m_pInflictor, (int)m_eWeaponUsed, (int)m_eHitZone, m_fRawDamage);
+#endif
     if (pVictim->IsPlayer() && CPlayerPed::bDebugPlayerInvincible)
         return;
     AccountForPedDamageStats(pVictim, damageResponse);

@@ -116,6 +116,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
 void RemoveRemotePlayer(uint16_t playerId);
 void SetRemotePlayerSkin(uint16_t playerId, uint32_t skin);
 void SetRemotePlayerColor(uint16_t playerId, uint32_t color);
+uint8_t GetRemotePlayerTeam(uint16_t playerId);
 void SetRemotePlayerTeam(uint16_t playerId, uint8_t team);
 void SetRemotePlayerShowNameTag(uint16_t playerId, bool show);
 void OnRemotePlayerDeath(uint16_t playerId);
@@ -152,6 +153,12 @@ void SetVehicleHealth(uint16_t vehicleId, float health);
 void SetVehicleInterior(uint16_t vehicleId, uint8_t interior);
 void SetVehicleColor(uint16_t vehicleId, int color1, int color2);
 void SetVehiclePaintJob(uint16_t vehicleId, uint8_t paintJob);
+void SetVehicleNumberPlate(uint16_t vehicleId, const char *plate);
+void SetVehicleParamsEx(uint16_t vehicleId, int engine, int lights, int alarm, int doors,
+                        int bonnet, int boot, int objective, int siren,
+                        int doorDriver, int doorPassenger, int doorBackLeft, int doorBackRight,
+                        int winDriver, int winPassenger, int winBackLeft, int winBackRight);
+void SetRemoteVehicleCollisionsDisabled(bool disabled);
 void AddVehicleComponent(uint16_t vehicleId, int componentId);
 void RemoveVehicleComponent(uint16_t vehicleId, int componentId);
 void ApplyVehicleDamage(uint16_t vehicleId, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires);
@@ -171,9 +178,18 @@ void CreateObject(uint16_t objectId, int modelId, float x, float y, float z,
                   float rxDeg, float ryDeg, float rzDeg);
 void DestroyObject(uint16_t objectId);
 void SetObjectPos(uint16_t objectId, float x, float y, float z);
+bool GetObjectPos(uint16_t objectId, float &x, float &y, float &z);
+int GetObjectModelId(uint16_t objectId);
 void SetObjectRot(uint16_t objectId, float rxDeg, float ryDeg, float rzDeg);
+bool GetObjectRot(uint16_t objectId, float &rxDeg, float &ryDeg, float &rzDeg);
+void SetObjectNoCameraCol(uint16_t objectId, bool noCol);
+void SetObjectDrawDistance(uint16_t objectId, float drawDist);
 void AttachObjectToPlayer(uint16_t objectId, uint16_t playerId, bool isLocal,
                           float ox, float oy, float oz, float rx, float ry, float rz);
+void AttachObjectToVehicle(uint16_t objectId, uint16_t vehicleId,
+                           float ox, float oy, float oz, float rx, float ry, float rz);
+void AttachObjectToObject(uint16_t objectId, uint16_t parentObjectId,
+                          float ox, float oy, float oz, float rx, float ry, float rz, bool syncRot);
 void SetObjectMaterial(uint16_t objectId, uint8_t matIndex, int16_t modelId,
                        const char *txdName, const char *texName, uint32_t materialColor);
 void SetObjectMaterialText(uint16_t objectId, uint8_t matIndex, uint8_t matSize,
@@ -202,10 +218,14 @@ void AddGangZone(uint16_t zoneId, float minX, float minY, float maxX, float maxY
 void RemoveGangZone(uint16_t zoneId);
 void FlashGangZone(uint16_t zoneId, uint32_t flashColor);
 void StopFlashGangZone(uint16_t zoneId);
+void RenderGangZones(bool bFullMap);
+
+// Lookup RwRaster* from loaded TXD for TextDraw sprite rendering ("txd:tex")
+void *FindTextureRaster(const char *txdName, const char *texName);
 
 // 3D Text Label Pool (up to 2048 labels)
 void CreateTextLabel3D(uint16_t labelId, uint32_t rgbaColor, float x, float y, float z,
-                       float drawDistance, uint16_t attachedPlayerId, uint16_t attachedVehicleId,
+                       float drawDistance, bool testLOS, uint16_t attachedPlayerId, uint16_t attachedVehicleId,
                        const char *text);
 void DeleteTextLabel3D(uint16_t labelId);
 int GatherTextLabels3D(SampTextLabel3DEntry *out, int maxCount);
@@ -228,7 +248,11 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                           float fDelta, bool loop, bool lockX, bool lockY, bool freeze, uint32_t timeMs);
 void ClearPlayerAnimations(CPed *ped);
 void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, int sampBone,
-                          const float offset[3], const float rot[3], const float scale[3]);
+                          const float offset[3], const float rot[3], const float scale[3],
+                          uint32_t materialColor1 = 0, uint32_t materialColor2 = 0);
+bool GetPedAttachedObject(CPed *ped, uint32_t slot, int &modelId, int &sampBone,
+                          float offset[3], float rot[3], float scale[3],
+                          uint32_t &materialColor1, uint32_t &materialColor2);
 void RenderAttachedObjectsForPed(CPed *ped);
 CPed *GetRemotePlayerPed(uint16_t playerId);
 
@@ -239,6 +263,6 @@ void UpdateAll(float dt);
 void Render3D();
 
 // Project visible streamed remote players to screen space for 3D nametags
-int GatherNametags(SampNametagEntry *out, int maxCount, float maxDist = 70.0f);
+int GatherNametags(SampNametagEntry *out, int maxCount, float maxDist = 70.0f, bool testLOS = false);
 
 } // namespace SampWorldPools

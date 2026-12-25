@@ -72,6 +72,13 @@ struct SampTextDrawEntry {
     uint32_t letterColor = 0xFFFFFFFF; // ABGR (SA-MP wire format)
     uint32_t boxColor = 0x80000000;
     uint32_t bgColor = 0xFF000000;
+    uint16_t modelId = 0;
+    float rotX = 0.0f;
+    float rotY = 0.0f;
+    float rotZ = 0.0f;
+    float zoom = 1.0f;
+    uint16_t color1 = 0xFFFF;
+    uint16_t color2 = 0xFFFF;
     char text[512] = {};
 };
 
@@ -100,6 +107,13 @@ enum SampKey {
 using SampDialogResponseFn = void (*)(int16_t dialogId, uint8_t response, int16_t listItem, const char *inputText);
 using SampChatSubmitFn = void (*)(const char *text);
 using SampTextDrawClickFn = void (*)(uint16_t textDrawId);
+using SampPlayerClickFn = void (*)(uint16_t playerId);
+using SampObjectEditFn = void (*)(bool playerObject, uint16_t objectId, uint32_t response,
+                                  float x, float y, float z, float rx, float ry, float rz);
+using SampAttachedObjectEditFn = void (*)(uint32_t response, uint32_t slot, int modelId, int boneId,
+                                          const float off[3], const float rot[3], const float scale[3],
+                                          uint32_t col1, uint32_t col2);
+using SampClassSelectFn = void (*)(int action); // -1 = prev, 0 = spawn, 1 = next
 
 namespace SampOverlay {
 
@@ -108,6 +122,17 @@ void Shutdown();
 
 void SetCallbacks(SampDialogResponseFn onDialogResponse, SampChatSubmitFn onChatSubmit);
 void SetTextDrawClickCallback(SampTextDrawClickFn onClick);
+void SetPlayerClickCallback(SampPlayerClickFn onClick);
+void SetObjectEditCallbacks(SampObjectEditFn onObjEdit, SampAttachedObjectEditFn onAttachEdit);
+void SetClassSelectCallback(SampClassSelectFn onClassAction);
+
+void OpenObjectEditor(bool playerObject, uint16_t objectId,
+                      float x, float y, float z, float rx, float ry, float rz);
+void OpenAttachedObjectEditor(uint32_t slot, int modelId, int boneId,
+                              const float off[3], const float rot[3], const float scale[3],
+                              uint32_t col1, uint32_t col2);
+void CloseObjectEditor();
+void SetClassSelectionActive(bool active);
 
 void AddChatMessage(uint32_t rgbaColor, const char *text);
 void ShowDialog(int16_t dialogId, uint8_t style, const char *title,

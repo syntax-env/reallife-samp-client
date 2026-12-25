@@ -1,6 +1,7 @@
 #include "SampOverlay.h"
 #include "MicIconsData.h"
 #include "Minimap3D.h"
+#include "pools/SampWorldPools.h"
 #include "../samp_engine_hooks.h"
 #include "../core/SampClient.h"
 #include "reallife/OmpCefHandshake.h"
@@ -130,6 +131,28 @@ SampNametagEntry g_nametags[kMaxNametags];
 int g_nametagCount = 0;
 
 SampTextDrawClickFn g_onTextDrawClick = nullptr;
+SampPlayerClickFn g_onPlayerClick = nullptr;
+SampObjectEditFn g_onObjectEdit = nullptr;
+SampAttachedObjectEditFn g_onAttachedEdit = nullptr;
+SampClassSelectFn g_onClassSelect = nullptr;
+
+struct ObjectEditorState {
+    bool active = false;
+    bool isAttached = false;
+    bool playerObject = false;
+    uint16_t objectId = 0xFFFF;
+    uint32_t attachSlot = 0;
+    int attachModel = 0;
+    int attachBone = 1;
+    uint32_t attachCol1 = 0;
+    uint32_t attachCol2 = 0;
+    float pos[3] = {};
+    float rot[3] = {};
+    float scale[3] = {1.0f, 1.0f, 1.0f};
+};
+ObjectEditorState g_objEdit;
+bool g_classSelectActive = false;
+
 constexpr int kMaxTextDraws = 2304;
 SampTextDrawEntry g_textDraws[kMaxTextDraws];
 bool g_tdSelectActive = false;
@@ -1662,7 +1685,16 @@ static void DrawScoreboard(float sw, float sh) {
             ImVec4 col(((e.rgbaColor >> 24) & 0xFF) / 255.0f,
                        ((e.rgbaColor >> 16) & 0xFF) / 255.0f,
                        ((e.rgbaColor >> 8) & 0xFF) / 255.0f, 1.0f);
-            ImGui::TextColored(col, "%u", e.playerId); ImGui::NextColumn();
+            char rowLabel[32];
+            snprintf(rowLabel, sizeof(rowLabel), "%u##sb_%d", e.playerId, i);
+            ImGui::PushStyleColor(ImGuiCol_Text, col);
+            if (ImGui::Selectable(rowLabel, false, ImGuiSelectableFlags_SpanAllColumns)) {
+                if (g_onPlayerClick) {
+                    g_onPlayerClick(e.playerId);
+                }
+            }
+            ImGui::PopStyleColor();
+            ImGui::NextColumn();
             ImGui::TextColored(col, "%s", e.name); ImGui::NextColumn();
             ImGui::Text("%d", e.score); ImGui::NextColumn();
             ImGui::Text("%u", e.ping); ImGui::NextColumn();
@@ -1780,8 +1812,41 @@ static void DrawTextDraws(float sw, float sh) {
                 dl->AddRectFilled(ImVec2(boxMinX, boxMinY), ImVec2(boxMaxX, boxMaxY),
                                   AbgrToImCol(td.boxColor), 2.0f);
             } else if (isSprite) {
-                dl->AddRectFilled(ImVec2(boxMinX, boxMinY), ImVec2(boxMaxX, boxMaxY),
-                                  AbgrToImCol(td.bgColor), 2.0f);
+                if (td.style == 4) {
+                    const char *colon = strchr(td.text, ':');
+                    void *raster = nullptr;
+                    if (colon && colon != td.text && colon[1] != '\0') {
+                        char txd[64] = {}, tex[64] = {};
+                        size_t tl = (size_t)(colon - td.text);
+                        if (tl >= sizeof(txd)) tl = sizeof(txd) - 1;
+                        memcpy(txd, td.text, tl);
+                        txd[tl] = '\0';
+                        strncpy(tex, colon + 1, sizeof(tex) - 1);
+                        raster = SampWorldPools::FindTextureRaster(txd, tex);
+                    }
+                    if (raster) {
+                        dl->AddImage((ImTextureID)raster, ImVec2(boxMinX, boxMinY), ImVec2(boxMaxX, boxMaxY),
+                                     ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), AbgrToImCol(td.letterColor));
+                    } else {
+                        dl->AddRectFilled(ImVec2(boxMinX, boxMinY), ImVec2(boxMaxX, boxMaxY),
+                                          AbgrToImCol(td.bgColor), 2.0f);
+                    }
+                } else {
+                    // style == 5: 3D model preview card
+                    dl->AddRectFilled(ImVec2(boxMinX, boxMinY), ImVec2(boxMaxX, boxMaxY),
+                                      AbgrToImCol(td.bgColor), 3.0f);
+                    dl->AddRect(ImVec2(boxMinX, boxMinY), ImVec2(boxMaxX, boxMaxY),
+                                IM_COL32(255, 255, 255, 55), 3.0f);
+                    if (td.modelId > 0) {
+                        char mlabel[24];
+                        snprintf(mlabel, sizeof(mlabel), "#%u", (unsigned)td.modelId);
+                        ImVec2 msz = font ? font->CalcTextSizeA(12.0f, 200.0f, 0.0f, mlabel)
+                                          : ImGui::CalcTextSize(mlabel);
+                        dl->AddText(font, 12.0f,
+                                    ImVec2((boxMinX + boxMaxX - msz.x) * 0.5f, (boxMinY + boxMaxY - msz.y) * 0.5f),
+                                    IM_COL32(220, 230, 245, 200), mlabel);
+                    }
+                }
             }
         }
 
@@ -1803,6 +1868,86 @@ static void DrawTextDraws(float sw, float sh) {
             DrawGtaFormattedText(dl, font, fontSize, px, py, td.align, col, td.text);
         }
     }
+}
+
+static void DrawObjectEditorPanel(float sw, float sh) {
+    if (!g_objEdit.active) return;
+    ImGui::SetNextWindowPos(ImVec2(sw - 310.0f, sh * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.0f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(296.0f, 0.0f), ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.30f, 0.70f, 1.0f, 0.65f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
+    const char *title = g_objEdit.isAttached ? "Edit Attached Object" : "Edit Object";
+    if (ImGui::Begin(title, nullptr, flags)) {
+        bool changed = false;
+        float posStep = g_objEdit.isAttached ? 0.005f : 0.05f;
+        changed |= ImGui::DragFloat3(g_objEdit.isAttached ? "Offset" : "Pos", g_objEdit.pos, posStep, -20000.0f, 20000.0f, "%.3f");
+        changed |= ImGui::DragFloat3("Rot", g_objEdit.rot, 0.5f, -360.0f, 360.0f, "%.2f");
+        if (g_objEdit.isAttached) {
+            changed |= ImGui::DragFloat3("Scale", g_objEdit.scale, 0.01f, 0.05f, 5.0f, "%.3f");
+        }
+        if (changed) {
+            if (!g_objEdit.isAttached && g_onObjectEdit) {
+                g_onObjectEdit(g_objEdit.playerObject, g_objEdit.objectId, 2,
+                               g_objEdit.pos[0], g_objEdit.pos[1], g_objEdit.pos[2],
+                               g_objEdit.rot[0], g_objEdit.rot[1], g_objEdit.rot[2]);
+            } else if (g_objEdit.isAttached && g_onAttachedEdit) {
+                g_onAttachedEdit(2, g_objEdit.attachSlot, g_objEdit.attachModel, g_objEdit.attachBone,
+                                 g_objEdit.pos, g_objEdit.rot, g_objEdit.scale,
+                                 g_objEdit.attachCol1, g_objEdit.attachCol2);
+            }
+        }
+        ImGui::Separator();
+        if (ImGui::Button("Save", ImVec2(130.0f, 32.0f))) {
+            g_objEdit.active = false;
+            if (!g_objEdit.isAttached && g_onObjectEdit) {
+                g_onObjectEdit(g_objEdit.playerObject, g_objEdit.objectId, 1,
+                               g_objEdit.pos[0], g_objEdit.pos[1], g_objEdit.pos[2],
+                               g_objEdit.rot[0], g_objEdit.rot[1], g_objEdit.rot[2]);
+            } else if (g_objEdit.isAttached && g_onAttachedEdit) {
+                g_onAttachedEdit(1, g_objEdit.attachSlot, g_objEdit.attachModel, g_objEdit.attachBone,
+                                 g_objEdit.pos, g_objEdit.rot, g_objEdit.scale,
+                                 g_objEdit.attachCol1, g_objEdit.attachCol2);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(130.0f, 32.0f))) {
+            g_objEdit.active = false;
+            if (!g_objEdit.isAttached && g_onObjectEdit) {
+                g_onObjectEdit(g_objEdit.playerObject, g_objEdit.objectId, 0,
+                               g_objEdit.pos[0], g_objEdit.pos[1], g_objEdit.pos[2],
+                               g_objEdit.rot[0], g_objEdit.rot[1], g_objEdit.rot[2]);
+            } else if (g_objEdit.isAttached && g_onAttachedEdit) {
+                g_onAttachedEdit(0, g_objEdit.attachSlot, g_objEdit.attachModel, g_objEdit.attachBone,
+                                 g_objEdit.pos, g_objEdit.rot, g_objEdit.scale,
+                                 g_objEdit.attachCol1, g_objEdit.attachCol2);
+            }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(1);
+    ImGui::PopStyleColor(2);
+}
+
+static void DrawClassSelectionBar(float sw, float sh) {
+    if (!g_classSelectActive || g_dialog.active) return;
+    ImGui::SetNextWindowPos(ImVec2(sw * 0.5f, sh - 68.0f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.07f, 0.11f, 0.86f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.30f, 0.72f, 1.0f, 0.65f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("##SampClassSelect", nullptr, flags)) {
+        if (ImGui::Button("<< Prev", ImVec2(96.0f, 36.0f)) && g_onClassSelect) g_onClassSelect(-1);
+        ImGui::SameLine();
+        if (ImGui::Button("Spawn", ImVec2(120.0f, 36.0f)) && g_onClassSelect) g_onClassSelect(0);
+        ImGui::SameLine();
+        if (ImGui::Button("Next >>", ImVec2(96.0f, 36.0f)) && g_onClassSelect) g_onClassSelect(1);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(1);
+    ImGui::PopStyleColor(2);
 }
 
 static void DrawGameText(float sw, float sh) {
@@ -2258,6 +2403,56 @@ void SetTextDrawClickCallback(SampTextDrawClickFn onClick) {
     g_onTextDrawClick = onClick;
 }
 
+void SetPlayerClickCallback(SampPlayerClickFn onClick) {
+    g_onPlayerClick = onClick;
+}
+
+void SetObjectEditCallbacks(SampObjectEditFn onObjEdit, SampAttachedObjectEditFn onAttachEdit) {
+    g_onObjectEdit = onObjEdit;
+    g_onAttachedEdit = onAttachEdit;
+}
+
+void SetClassSelectCallback(SampClassSelectFn onClassAction) {
+    g_onClassSelect = onClassAction;
+}
+
+void OpenObjectEditor(bool playerObject, uint16_t objectId,
+                      float x, float y, float z, float rx, float ry, float rz) {
+    g_objEdit = ObjectEditorState{};
+    g_objEdit.active = true;
+    g_objEdit.isAttached = false;
+    g_objEdit.playerObject = playerObject;
+    g_objEdit.objectId = objectId;
+    g_objEdit.pos[0] = x; g_objEdit.pos[1] = y; g_objEdit.pos[2] = z;
+    g_objEdit.rot[0] = rx; g_objEdit.rot[1] = ry; g_objEdit.rot[2] = rz;
+}
+
+void OpenAttachedObjectEditor(uint32_t slot, int modelId, int boneId,
+                              const float off[3], const float rot[3], const float scale[3],
+                              uint32_t col1, uint32_t col2) {
+    g_objEdit = ObjectEditorState{};
+    g_objEdit.active = true;
+    g_objEdit.isAttached = true;
+    g_objEdit.attachSlot = slot;
+    g_objEdit.attachModel = modelId;
+    g_objEdit.attachBone = boneId;
+    g_objEdit.attachCol1 = col1;
+    g_objEdit.attachCol2 = col2;
+    for (int k = 0; k < 3; ++k) {
+        g_objEdit.pos[k] = off ? off[k] : 0.0f;
+        g_objEdit.rot[k] = rot ? rot[k] : 0.0f;
+        g_objEdit.scale[k] = (scale && scale[k] != 0.0f) ? scale[k] : 1.0f;
+    }
+}
+
+void CloseObjectEditor() {
+    g_objEdit.active = false;
+}
+
+void SetClassSelectionActive(bool active) {
+    g_classSelectActive = active;
+}
+
 void ShowTextDraw(const SampTextDrawEntry &td) {
     if (td.id >= kMaxTextDraws) return;
     g_textDraws[td.id] = td;
@@ -2346,7 +2541,7 @@ bool IsChatInputOpen() {
 }
 
 bool IsInputCaptured() {
-    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode;
+    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode || g_objEdit.active || g_classSelectActive;
 }
 
 void UpdateStats(const SampOverlayStats &stats) {
@@ -2713,6 +2908,8 @@ void Render(int screenWidth, int screenHeight) {
     }
     DrawScoreboard((float)screenWidth, (float)screenHeight);
     DrawDialogModal((float)screenWidth, (float)screenHeight);
+    DrawObjectEditorPanel((float)screenWidth, (float)screenHeight);
+    DrawClassSelectionBar((float)screenWidth, (float)screenHeight);
     DrawCefDownloadCard((float)screenWidth, (float)screenHeight);
 
     if (!g_hideHudHeld) {

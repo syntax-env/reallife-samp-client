@@ -25,6 +25,7 @@
 #include "Code/Buildings/Building.h"
 #include "Code/Control/stuntjump.h"
 #include "Code/Core/Camera.h"
+#include "Code/Core/Clock.h"
 #include "Code/Core/Dummy.h"
 #include "Code/Core/Pools.h"
 #include "Code/Core/Stats.h"
@@ -127,8 +128,9 @@ void RPC_OnSetFightingStyle(RPCParameters *params) {
     uint8_t style = 4;
     bs.Read(playerId);
     bs.Read(style);
-    CPed *ped = SampWorldPools::GetRemotePlayerPed(playerId);
-    if (!ped) ped = (CPed *)LocalPed();
+    CPed *ped = (playerId == samp::GetLocalPlayerId())
+                    ? (CPed *)LocalPed()
+                    : SampWorldPools::GetRemotePlayerPed(playerId);
     if (ped) ped->m_nExtraMeleeCombo = style;
 }
 
@@ -160,7 +162,11 @@ void RPC_OnSetPlayerTeam(RPCParameters *params) {
     uint8_t team = 255;
     bs.Read(playerId);
     bs.Read(team);
-    SampWorldPools::SetRemotePlayerTeam(playerId, team);
+    if (playerId == samp::GetLocalPlayerId()) {
+        samp::SetLocalPlayerTeam(team);
+    } else {
+        SampWorldPools::SetRemotePlayerTeam(playerId, team);
+    }
 }
 
 void RPC_OnShowNameTag(RPCParameters *params) {
@@ -367,7 +373,12 @@ void RPC_OnMoveObject(RPCParameters *params) {
     memcpy(m.target, dst, sizeof(dst));
     m.hasRot = (rot[0] > -999.0f || rot[1] > -999.0f || rot[2] > -999.0f);
     memcpy(m.targetRot, rot, sizeof(rot));
-    m.startRot[0] = m.startRot[1] = m.startRot[2] = 0.0f;
+    float srx = 0.0f, sry = 0.0f, srz = 0.0f;
+    if (SampWorldPools::GetObjectRot(objId, srx, sry, srz)) {
+        m.startRot[0] = srx; m.startRot[1] = sry; m.startRot[2] = srz;
+    } else {
+        m.startRot[0] = m.startRot[1] = m.startRot[2] = 0.0f;
+    }
     m.startMs = CTimer::m_snTimeInMilliseconds;
     m.durationMs = (uint32_t)((dist / speed) * 1000.0f);
     if (m.durationMs == 0) m.durationMs = 1;
@@ -396,8 +407,11 @@ void TickMovingObjects() {
                                      m.start[0] + (m.target[0] - m.start[0]) * t,
                                      m.start[1] + (m.target[1] - m.start[1]) * t,
                                      m.start[2] + (m.target[2] - m.start[2]) * t);
-        if (m.hasRot && !m.active) {
-            SampWorldPools::SetObjectRot((uint16_t)i, m.targetRot[0], m.targetRot[1], m.targetRot[2]);
+        if (m.hasRot) {
+            float rx = (m.targetRot[0] > -999.0f) ? (m.startRot[0] + (m.targetRot[0] - m.startRot[0]) * t) : m.startRot[0];
+            float ry = (m.targetRot[1] > -999.0f) ? (m.startRot[1] + (m.targetRot[1] - m.startRot[1]) * t) : m.startRot[1];
+            float rz = (m.targetRot[2] > -999.0f) ? (m.startRot[2] + (m.targetRot[2] - m.startRot[2]) * t) : m.startRot[2];
+            SampWorldPools::SetObjectRot((uint16_t)i, rx, ry, rz);
         }
     }
 }
@@ -409,7 +423,10 @@ void RPC_OnVehicleParamsEx(RPCParameters *params) {
     RW_BS(params);
     uint16_t vehId = 0;
     uint8_t engine = 0xFF, lights = 0xFF, alarm = 0xFF, doors = 0xFF, bonnet = 0xFF, boot = 0xFF, objective = 0xFF;
-    bs.Read(vehId);
+    uint8_t siren = 0xFF;
+    uint8_t doorDriver = 0xFF, doorPassenger = 0xFF, doorBackLeft = 0xFF, doorBackRight = 0xFF;
+    uint8_t winDriver = 0xFF, winPassenger = 0xFF, winBackLeft = 0xFF, winBackRight = 0xFF;
+    if (!bs.Read(vehId)) return;
     bs.Read(engine);
     bs.Read(lights);
     bs.Read(alarm);
@@ -417,11 +434,24 @@ void RPC_OnVehicleParamsEx(RPCParameters *params) {
     bs.Read(bonnet);
     bs.Read(boot);
     bs.Read(objective);
-    CVehicle *veh = SampWorldPools::GetVehicle(vehId);
-    if (!veh) return;
-    if (engine <= 1) veh->m_nVehicleFlags.bEngineOn = (engine == 1);
-    if (lights <= 1) veh->OverrideLights = (lights == 1) ? FORCE_CAR_LIGHTS_ON : FORCE_CAR_LIGHTS_OFF;
-    if (doors <= 1) veh->SetCarDoorLocks(doors == 1 ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
+    if (bs.GetNumberOfUnreadBits() >= 8) bs.Read(siren);
+    if (bs.GetNumberOfUnreadBits() >= 32) {
+        bs.Read(doorDriver);
+        bs.Read(doorPassenger);
+        bs.Read(doorBackLeft);
+        bs.Read(doorBackRight);
+    }
+    if (bs.GetNumberOfUnreadBits() >= 32) {
+        bs.Read(winDriver);
+        bs.Read(winPassenger);
+        bs.Read(winBackLeft);
+        bs.Read(winBackRight);
+    }
+    auto norm = [](uint8_t v) -> int { return (v == 0 || v == 1) ? (int)v : -1; };
+    SampWorldPools::SetVehicleParamsEx(vehId, norm(engine), norm(lights), norm(alarm), norm(doors),
+                                       norm(bonnet), norm(boot), norm(objective), norm(siren),
+                                       norm(doorDriver), norm(doorPassenger), norm(doorBackLeft), norm(doorBackRight),
+                                       norm(winDriver), norm(winPassenger), norm(winBackLeft), norm(winBackRight));
 }
 
 void RPC_OnRemoteEnterVehicle(RPCParameters *params) {
@@ -560,7 +590,25 @@ void RPC_OnNumberPlate(RPCParameters *params) {
     if (len > 32) len = 32;
     if (len > 0) bs.Read(plate, len);
     plate[len] = '\0';
+    SampWorldPools::SetVehicleNumberPlate(vehId, plate);
     RW_LOGI("RPC_ScrNumberPlate: vehId=%u plate='%s'", vehId, plate);
+}
+
+void RPC_OnDisableRemoteVehicleCollisions(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint8_t disable = 0;
+    if (!bs.Read(disable)) return;
+    SampWorldPools::SetRemoteVehicleCollisionsDisabled(disable != 0);
+    RW_LOGI("RPC_DisableRemoteVehicleCollisions: %u", disable);
+}
+
+void RPC_OnSetObjectNoCameraCol(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RW_BS(params);
+    uint16_t objId = 0;
+    if (!bs.Read(objId)) return;
+    SampWorldPools::SetObjectNoCameraCol(objId, true);
 }
 
 // ---------------- Chat bubbles ----------------
@@ -587,7 +635,7 @@ void RPC_OnChatBubble(RPCParameters *params) {
     if (playerId >= SampWorldPools::kMaxPlayers) return;
     uint16_t labelId = (uint16_t)(2048 + playerId);
     SampWorldPools::DeleteTextLabel3D(labelId);
-    SampWorldPools::CreateTextLabel3D(labelId, color, 0.0f, 0.0f, 0.45f, dist, playerId, 0xFFFF, text);
+    SampWorldPools::CreateTextLabel3D(labelId, color, 0.0f, 0.0f, 0.45f, dist, true, playerId, 0xFFFF, text);
     g_bubbleExpire[playerId] = CTimer::m_snTimeInMilliseconds + (uint32_t)(duration > 0 ? duration : 3000);
 }
 
@@ -644,9 +692,10 @@ void RPC_OnSetPlayerAttachedObject(RPCParameters *params) {
     bs.Read(slot);
     bs.Read(create);
 
-    // Match local or remote ped
-    CPed *ped = SampWorldPools::GetRemotePlayerPed(playerId);
-    if (!ped) ped = (CPed *)LocalPed();
+    // Match local or remote ped strictly (never fall back to local ped for unstreamed remote players)
+    CPed *ped = (playerId == samp::GetLocalPlayerId())
+                    ? (CPed *)LocalPed()
+                    : SampWorldPools::GetRemotePlayerPed(playerId);
     if (!ped) return;
 
     if (!create) {
@@ -663,7 +712,7 @@ void RPC_OnSetPlayerAttachedObject(RPCParameters *params) {
     bs.Read((char *)scale, sizeof(scale));
     bs.Read((char *)col, sizeof(col));
     RW_LOGI("RPC_SetPlayerAttachedObject: pid=%u slot=%u model=%u bone=%u", playerId, slot, modelId, boneId);
-    SampWorldPools::SetPedAttachedObject(ped, slot, true, (int)modelId, (int)boneId, offset, rot, scale);
+    SampWorldPools::SetPedAttachedObject(ped, slot, true, (int)modelId, (int)boneId, offset, rot, scale, col[0], col[1]);
 }
 
 // ---------------- Actors / GangZones / Object Attach & Material / AudioStream ----------------
@@ -803,7 +852,8 @@ void RPC_OnAttachObjectToPlayer(RPCParameters *params) {
     bs.Read(objectId); bs.Read(playerId);
     bs.Read(ox); bs.Read(oy); bs.Read(oz);
     bs.Read(rx); bs.Read(ry); bs.Read(rz);
-    bool isLocal = (playerId != 0xFFFF && SampWorldPools::GetRemotePlayerPed(playerId) == nullptr);
+    bool isLocal = (playerId == samp::GetLocalPlayerId());
+    if (!isLocal && playerId != 0xFFFF && SampWorldPools::GetRemotePlayerPed(playerId) == nullptr) return;
     SampWorldPools::AttachObjectToPlayer(objectId, playerId, isLocal, ox, oy, oz, rx, ry, rz);
 }
 
@@ -1094,7 +1144,10 @@ void RegisterWorldRpcs(RakClientInterface *rak) {
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrLinkVehicle, RPC_OnLinkVehicle);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScmEvent, RPC_OnScmEvent);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrRemoveComponent, RPC_OnRemoveComponent);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrRespawnVehicle, RPC_OnRespawnVehicle);
     rak->RegisterAsRemoteProcedureCall(&RPC_ScrNumberPlate, RPC_OnNumberPlate);
+    rak->RegisterAsRemoteProcedureCall(&RPC_DisableRemoteVehicleCollisions, RPC_OnDisableRemoteVehicleCollisions);
+    rak->RegisterAsRemoteProcedureCall(&RPC_ScrSetObjectNoCameraCol, RPC_OnSetObjectNoCameraCol);
     rak->RegisterAsRemoteProcedureCall(&RPC_EnterVehicle, RPC_OnRemoteEnterVehicle);
     rak->RegisterAsRemoteProcedureCall(&RPC_ExitVehicle, RPC_OnRemoteExitVehicle);
     rak->RegisterAsRemoteProcedureCall(&RPC_ChatBubble, RPC_OnChatBubble);
@@ -1125,6 +1178,9 @@ void RegisterWorldRpcs(RakClientInterface *rak) {
 }
 
 void TickWorldRpcs(uint32_t frame) {
+    if (!g_clockEnabled) {
+        CClock::ms_nLastClockTick = CTimer::GetTimeInMilliseconds();
+    }
     TickMovingObjects();
     TickChatBubbles();
     TickWorldBounds();

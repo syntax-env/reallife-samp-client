@@ -31,10 +31,12 @@ extern void gen_auth_key(char *buf, char *auth_in);
 
 // Decompiled GTA:SA engine headers (direct C++ access, zero binary hooking!)
 #include "Code/Animation/AnimBlendAssociation.h"
+#include "Code/Animation/AnimManager.h"
 #include "Code/Animation/RpAnimBlend.h"
 #include "Code/Audio/AudioEngine.h"
 #include "Code/Audio/PC/GameAudioEvents.h"
 #include "Code/Collision/ColPoint.h"
+#include "Code/Control/stuntjump.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/Clock.h"
 #include "Code/Core/Game.h"
@@ -47,6 +49,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Core/World.h"
 #include "Code/Core/fileMgr.h"
 #include "Code/Effects/fx.h"
+#include "Code/FrontEnd/Radar.h"
 #include "Code/FrontEnd/TouchInterface.h"
 #include "Code/Maths/Quaternion.h"
 #include "Code/Objects/Object.h"
@@ -62,6 +65,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Weapons/WeaponInfo.h"
 #include "Code/skeleton/skeleton.h"
 
+#include "pools/SampAnimTable.h"
 #include "pools/SampWorldPools.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/RealLifeProtocols.h"
@@ -143,6 +147,11 @@ bool g_inited = false;
 bool g_hasSpawnInfo = false;
 bool g_spawned = false;
 int32_t g_spawnsAvailable = 0;
+int32_t g_selectedClassId = 0;
+bool g_forceClassSelection = false;
+bool g_hasLastMapMarker = false;
+float g_lastMapMarkerX = 0.0f;
+float g_lastMapMarkerY = 0.0f;
 uint16_t g_localPlayerId = 0xFFFF;
 char g_hostName[128] = {};
 int32_t g_localScore = 0;
@@ -160,8 +169,18 @@ uint32_t g_lastWeaponAmmo = 0;
 uint16_t g_lastDamagerId = 0xFFFF;
 uint8_t g_lastDamageReason = 255;
 uint32_t g_lastDamageMs = 0;
+uint8_t g_lastEnvDamageWeapon = 54;
+uint32_t g_lastEnvDamageMs = 0;
 float g_prevLocalHealth = 100.0f;
 float g_prevLocalArmour = 0.0f;
+uint16_t g_lastWeaponTargetPlayer = 0xFFFF;
+uint16_t g_lastWeaponTargetActor = 0xFFFF;
+bool g_cameraTargetEnabled = false;
+uint32_t g_lastCameraTargetMs = 0;
+uint16_t g_camTargetObj = 0xFFFF;
+uint16_t g_camTargetVeh = 0xFFFF;
+uint16_t g_camTargetPlayer = 0xFFFF;
+uint16_t g_camTargetActor = 0xFFFF;
 PlayerSpawnInfo g_spawnInfo;
 CVector g_camPos(0.0f, 0.0f, 0.0f);
 
@@ -191,12 +210,33 @@ uint16_t g_lastWeaponSlotAmmo[13] = {};
 bool g_needReconnect = false;
 uint32_t g_reconnectAtMs = 0;
 
-// Spectator & camera attachment state
+// Spectator & camera attachment/interpolation state
 bool g_isSpectating = false;
 uint8_t g_spectateType = 0; // 0=none, 1=player, 2=vehicle
 uint16_t g_spectateId = 0xFFFF;
 uint8_t g_spectateCamMode = 1;
 uint16_t g_camAttachedObjId = 0xFFFF;
+
+struct CamInterpState {
+    bool active = false;
+    float from[3] = {};
+    float to[3] = {};
+    uint32_t startMs = 0;
+    uint32_t durationMs = 1;
+    uint8_t cutType = 2;
+};
+CamInterpState g_camPosInterp;
+CamInterpState g_camLookInterp;
+
+// RPC_InitGame server settings
+uint8_t g_localTeam = 255;
+bool g_showPlayerTags = true;
+float g_nameTagDrawDist = 70.0f;
+bool g_nameTagLOS = true;
+int32_t g_showPlayerMarkers = 1;
+bool g_manualVehicleEngineAndLight = false;
+bool g_disableEnterExits = false;
+bool g_allowWeapons = true;
 
 static void trimInPlace(char *s) {
     if (!s) return;
@@ -395,9 +435,14 @@ static void PerformLocalSpawn() {
 
     g_wasDead = false;
     g_isSpectating = false;
+    g_forceClassSelection = false;
+    SampOverlay::SetClassSelectionActive(false);
     g_spectateType = 0;
     g_spectateId = 0xFFFF;
     g_camAttachedObjId = 0xFFFF;
+    g_camPosInterp.active = false;
+    g_camLookInterp.active = false;
+    g_localTeam = g_spawnInfo.byteTeam;
     g_lastVehicleId = 0xFFFF;
     g_spawned = true;
     if (g_rakClient) {
@@ -504,6 +549,9 @@ static void PackOnFootKeys(CPed *ped, uint16_t &lr, uint16_t &ud, uint16_t &keys
     if (pad->GetTarget(false)) keys |= 128;             // KEY_HANDBRAKE / AIM
     if (pad->GetDuck()) keys |= 2;                      // KEY_CROUCH
     if (pad->GetPedWalk()) keys |= 1024;                // KEY_WALK
+    if (pad->GetLookLeft(false)) keys |= 256;           // KEY_LOOK_LEFT
+    if (pad->GetLookRight(false)) keys |= 64;           // KEY_LOOK_RIGHT
+    if (pad->GetLookBehindForPed()) keys |= (64 | 256); // KEY_LOOK_BEHIND
     keys |= (g_rawHeldKeys | g_rawLatchedKeys);
     g_rawLatchedKeys = 0;
 }
@@ -521,11 +569,15 @@ static void PackInCarKeys(uint16_t &lr, uint16_t &ud, uint16_t &keys) {
     lr = (uint16_t)pad->GetSteeringLeftRight();
     ud = (uint16_t)pad->GetSteeringUpDown();
     if (pad->GetCarGunFired(false, false)) keys |= 4;   // KEY_FIRE (vehicle attack / nitro)
+    if (pad->GetCarGunFired(true, false)) keys |= 1;    // KEY_ACTION (secondary vehicle fire)
     if (pad->GetAccelerate() > 0) keys |= 8;            // KEY_SPRINT (accelerate)
     if (pad->GetExitVehicle()) keys |= 16;              // KEY_SECONDARY_ATTACK
     if (pad->GetBrake() > 0) keys |= 32;                // KEY_JUMP (brake/reverse)
     if (pad->GetHandBrake()) keys |= 128;               // KEY_HANDBRAKE
     if (pad->GetHorn(false)) keys |= 2;                 // KEY_CROUCH (horn)
+    if (pad->GetLookLeft(false)) keys |= 256;           // KEY_LOOK_LEFT
+    if (pad->GetLookRight(false)) keys |= 64;           // KEY_LOOK_RIGHT
+    if (pad->GetLookBehindForCar()) keys |= (64 | 256); // KEY_LOOK_BEHIND
     keys |= (g_rawHeldKeys | g_rawLatchedKeys);
     g_rawLatchedKeys = 0;
 }
@@ -587,7 +639,13 @@ static void SendInCarSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId) {
     sync.currentWeapon = (uint8_t)((wpnType & 0x3F) | ((exKeys & 0x03) << 6));
     sync.sirenOn = veh->m_nVehicleFlags.bSirenOrAlarm ? 1 : 0;
     if (veh->GetVehicleType() == VEHICLE_TYPE_PLANE) {
-        sync.landingGearState = (((CPlane *)veh)->m_fLGearAngle > 0.5f) ? 1 : 0;
+        CPlane *plane = (CPlane *)veh;
+        sync.landingGearState = (plane->m_fLGearAngle > 0.5f) ? 1 : 0;
+        if (veh->GetModelIndex() == 520) { // Hydra thruster angle packed into 4-byte trainSpeed union
+            uint32_t thrustAngle = (uint32_t)(plane->m_fTransformPosition * 5000.0f);
+            if (thrustAngle > 5000) thrustAngle = 5000;
+            memcpy(&sync.trainSpeed, &thrustAngle, sizeof(uint32_t));
+        }
     } else if (veh->GetVehicleType() == VEHICLE_TYPE_TRAIN) {
         sync.trainSpeed = ((CTrain *)veh)->LinearSpeed;
     }
@@ -763,6 +821,28 @@ static void TickSpectateAndCamera() {
             TheCamera.SetCamPositionForFixedMode(op, CVector(0.0f, 0.0f, 0.0f));
             TheCamera.TakeControlNoEntity(CVector(op.x + om.xy * 10.0f, op.y + om.yy * 10.0f, op.z + om.zy * 10.0f), 2, 1);
         }
+    } else if (g_camPosInterp.active || g_camLookInterp.active) {
+        uint32_t now = CTimer::m_snTimeInMillisecondsNonClipped;
+        if (g_camPosInterp.active) {
+            float t = (float)(now - g_camPosInterp.startMs) / (float)g_camPosInterp.durationMs;
+            if (t >= 1.0f) { t = 1.0f; g_camPosInterp.active = false; }
+            if (t < 0.0f) t = 0.0f;
+            g_camPos = CVector(
+                g_camPosInterp.from[0] + (g_camPosInterp.to[0] - g_camPosInterp.from[0]) * t,
+                g_camPosInterp.from[1] + (g_camPosInterp.to[1] - g_camPosInterp.from[1]) * t,
+                g_camPosInterp.from[2] + (g_camPosInterp.to[2] - g_camPosInterp.from[2]) * t);
+            TheCamera.SetCamPositionForFixedMode(g_camPos, CVector(0.0f, 0.0f, 0.0f));
+        }
+        if (g_camLookInterp.active) {
+            float t = (float)(now - g_camLookInterp.startMs) / (float)g_camLookInterp.durationMs;
+            if (t >= 1.0f) { t = 1.0f; g_camLookInterp.active = false; }
+            if (t < 0.0f) t = 0.0f;
+            CVector look(
+                g_camLookInterp.from[0] + (g_camLookInterp.to[0] - g_camLookInterp.from[0]) * t,
+                g_camLookInterp.from[1] + (g_camLookInterp.to[1] - g_camLookInterp.from[1]) * t,
+                g_camLookInterp.from[2] + (g_camLookInterp.to[2] - g_camLookInterp.from[2]) * t);
+            TheCamera.TakeControlNoEntity(look, (Int16)g_camLookInterp.cutType, 1);
+        }
     }
 }
 
@@ -838,9 +918,20 @@ static void SendLocalSync() {
     sync.vecMoveSpeed[1] = ped->m_vecMoveSpeed.y;
     sync.vecMoveSpeed[2] = ped->m_vecMoveSpeed.z;
 
-    // Special action (crouch or active server special action)
+    // Special action (crouch, jetpack, enter/exit vehicle, or active server special action)
     if (ped->m_nPedFlags.bIsDucking) {
         sync.byteSpecialAction = 1; // SPECIAL_ACTION_DUCK
+    } else if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        if (intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_JETPACK)) {
+            sync.byteSpecialAction = 2; // SPECIAL_ACTION_USEJETPACK
+        } else if (intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER) ||
+                   intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER)) {
+            sync.byteSpecialAction = 3; // SPECIAL_ACTION_ENTER_VEHICLE
+        } else if (intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR)) {
+            sync.byteSpecialAction = 4; // SPECIAL_ACTION_EXIT_VEHICLE
+        } else {
+            sync.byteSpecialAction = GetLocalSpecialAction();
+        }
     } else {
         sync.byteSpecialAction = GetLocalSpecialAction();
     }
@@ -867,17 +958,27 @@ static void SendLocalSync() {
         }
     }
 
-    // Current animation ID + flags
+    // Current SA-MP 1..1844 animation ID + flags
     if (ped->m_pRwObject) {
         if (CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject)) {
-            uint16_t animId = (uint16_t)(assoc->GetAnimId() & 0xFFFF);
-            uint8_t flagsByte = 0;
-            if (assoc->IsFlagSet(ABA_FLAG_ISLOOPED)) flagsByte |= 0x01;
-            if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) flagsByte |= 0x02;
-            if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) flagsByte |= 0x04;
-            if (!assoc->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) flagsByte |= 0x08;
-            uint16_t animFlags = (uint16_t)(4 | ((uint16_t)flagsByte << 8));
-            sync.dwAnimation = (uint32_t)animId | ((uint32_t)animFlags << 16);
+            uint16_t sampAnimId = 0;
+            if (CAnimBlendHierarchy *hier = assoc->GetAnimHierarchy()) {
+                int32 blkIdx = hier->GetAnimBlock();
+                if (blkIdx >= 0) {
+                    if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blkIdx)) {
+                        sampAnimId = samp::FindSampAnimIdByBlockAndHash(blk->m_name, hier->GetHashKey());
+                    }
+                }
+            }
+            if (sampAnimId != 0) {
+                uint8_t flagsByte = 0;
+                if (assoc->IsFlagSet(ABA_FLAG_ISLOOPED)) flagsByte |= 0x01;
+                if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) flagsByte |= 0x02;
+                if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) flagsByte |= 0x04;
+                if (!assoc->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) flagsByte |= 0x08;
+                uint16_t animFlags = (uint16_t)(4 | ((uint16_t)flagsByte << 8));
+                sync.dwAnimation = (uint32_t)sampAnimId | ((uint32_t)animFlags << 16);
+            }
         }
     }
 
@@ -906,6 +1007,30 @@ static void SendGiveTakeDamage(bool isTake, uint16_t playerId, float amount, uin
 }
 
 static float GetWeaponSampDamage(uint8_t weaponId) {
+    // Exact SA-MP 0.3.7 per-hit weapon damage values
+    switch (weaponId) {
+        case 0:  return 1.32f;   // Fist
+        case 1:  return 2.64f;   // Brass Knuckles
+        case 2:  case 3:  case 5:  case 6:  case 7:  case 8:
+            return 4.62f;        // Golf club, Nightstick, Bat, Shovel, Pool cue, Katana
+        case 4:  return 4.62f;   // Knife (non-FiveM fallback)
+        case 9:  return 6.60f;   // Chainsaw
+        case 22: return 8.25f;   // 9mm Colt 45
+        case 23: return 13.20f;  // Silenced 9mm
+        case 24: return 46.20f;  // Desert Eagle
+        case 25: return 3.30f;   // Pump Shotgun (per pellet)
+        case 26: return 3.30f;   // Sawn-off Shotgun (per pellet)
+        case 27: return 4.95f;   // Combat Shotgun (per pellet)
+        case 28: return 6.60f;   // Micro Uzi
+        case 29: return 8.25f;   // MP5
+        case 30: return 9.90f;   // AK-47
+        case 31: return 9.90f;   // M4
+        case 32: return 6.60f;   // Tec-9
+        case 33: return 24.75f;  // Country Rifle
+        case 34: return 41.25f;  // Sniper Rifle
+        case 38: return 46.20f;  // Minigun
+        default: break;
+    }
     CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo((eWeaponType)weaponId, 1);
     if (wi && wi->m_nDamage > 0) {
         return (float)wi->m_nDamage * 0.33f;
@@ -960,68 +1085,46 @@ static void SendAimSync() {
     g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
 }
 
-static void CheckAndSendBulletSync() {
+static void OnBulletImpact(void *hitEntityPtr, int weaponId,
+                           float ox, float oy, float oz,
+                           float hx, float hy, float hz) {
     if (!g_rakClient || !g_connected || !g_spawned) return;
-    CPlayerPed *ped = GetLocalPed();
-    if (!ped) return;
-    CWeapon *wpn = ped->GetWeapon();
-    if (!wpn) return;
+    if (weaponId < 22 || weaponId > 38) return;
+    uint8_t wid = (uint8_t)weaponId;
 
-    uint8_t wid = (uint8_t)wpn->m_eWeaponType;
-    uint32_t ammo = (wpn->m_nAmmoTotal > 0) ? (uint32_t)wpn->m_nAmmoTotal : 0;
-    uint32_t ammoDrop = (g_lastWeaponAmmo > ammo) ? (g_lastWeaponAmmo - ammo) : 0;
-    bool firingNow = (wpn->m_eState == WEAPONSTATE_FIRING) || (ped->GetPedState() == PED_ATTACK);
-    if (CPad *pad = CPad::GetPad(0)) {
-        if (pad->GetWeapon(ped, true) > 0) firingNow = true;
-    }
-    bool fired = (wid == g_lastWeaponId && wid >= 22 && wid <= 34 &&
-                  ammoDrop >= 1 && ammoDrop <= 2 && firingNow);
-    g_lastWeaponId = wid;
-    g_lastWeaponAmmo = ammo;
-    if (!fired) return;
-
-    const CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
-    CVector origin = cam.Source;
-    CVector dir = cam.Front;
-    float len = dir.Magnitude();
-    if (len < 0.001f) return;
-    dir.x /= len; dir.y /= len; dir.z /= len;
-    CVector end(origin.x + dir.x * 120.0f, origin.y + dir.y * 120.0f, origin.z + dir.z * 120.0f);
-
-    CColPoint colPt;
-    CEntity *hitEnt = nullptr;
-    bool hit = CWorld::ProcessLineOfSight(origin, end, colPt, hitEnt, true, true, true, true, false, false, false, false);
-    CVector hitPos = hit ? colPt.GetPosition() : end;
-
+    CEntity *hitEnt = static_cast<CEntity *>(hitEntityPtr);
     SampBulletSyncData bul{};
     bul.byteHitType = 0; // BULLET_HIT_TYPE_NONE
     bul.wHitID = 0xFFFF;
-    bul.vecOrigin[0] = origin.x; bul.vecOrigin[1] = origin.y; bul.vecOrigin[2] = origin.z;
-    bul.vecHitPos[0] = hitPos.x; bul.vecHitPos[1] = hitPos.y; bul.vecHitPos[2] = hitPos.z;
-    bul.vecOffsets[0] = hitPos.x; bul.vecOffsets[1] = hitPos.y; bul.vecOffsets[2] = hitPos.z;
+    bul.vecOrigin[0] = ox; bul.vecOrigin[1] = oy; bul.vecOrigin[2] = oz;
+    bul.vecHitPos[0] = hx; bul.vecHitPos[1] = hy; bul.vecHitPos[2] = hz;
+    bul.vecOffsets[0] = hx; bul.vecOffsets[1] = hy; bul.vecOffsets[2] = hz;
     bul.byteWeaponID = wid;
 
-    if (hit && hitEnt) {
+    if (hitEnt) {
         if (hitEnt->GetType() == ENTITY_TYPE_PED) {
             uint16_t pid = SampWorldPools::FindPlayerId((CPed *)hitEnt);
             if (pid != 0xFFFF) {
                 bul.byteHitType = 1; // BULLET_HIT_TYPE_PLAYER
                 bul.wHitID = pid;
                 CVector ep = hitEnt->GetPosition();
-                bul.vecOffsets[0] = hitPos.x - ep.x;
-                bul.vecOffsets[1] = hitPos.y - ep.y;
-                bul.vecOffsets[2] = hitPos.z - ep.z;
-                SendGiveTakeDamage(false, pid, GetWeaponSampDamage(wid), wid, EstimateBodyPart(hitPos.z, ep.z));
+                bul.vecOffsets[0] = hx - ep.x;
+                bul.vecOffsets[1] = hy - ep.y;
+                bul.vecOffsets[2] = hz - ep.z;
+                bool sameTeam = (g_localTeam != 255 && SampWorldPools::GetRemotePlayerTeam(pid) == g_localTeam);
+                if (!sameTeam) {
+                    SendGiveTakeDamage(false, pid, GetWeaponSampDamage(wid), wid, EstimateBodyPart(hz, ep.z));
+                }
             } else {
                 uint16_t aid = SampWorldPools::FindActorId((CPed *)hitEnt);
-                if (aid != 0xFFFF && g_rakClient && g_connected) {
+                if (aid != 0xFFFF) {
                     CVector ep = hitEnt->GetPosition();
                     RakNet::BitStream bsa;
                     bsa.Write(false);
                     bsa.Write(aid);
                     bsa.Write(GetWeaponSampDamage(wid));
                     bsa.Write((uint32_t)wid);
-                    bsa.Write(EstimateBodyPart(hitPos.z, ep.z));
+                    bsa.Write(EstimateBodyPart(hz, ep.z));
                     g_rakClient->RPC(&RPC_GiveDamageActor, &bsa, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
                                      UNASSIGNED_NETWORK_ID, nullptr);
                 }
@@ -1032,9 +1135,9 @@ static void CheckAndSendBulletSync() {
                 bul.byteHitType = 2; // BULLET_HIT_TYPE_VEHICLE
                 bul.wHitID = vid;
                 CVector ep = hitEnt->GetPosition();
-                bul.vecOffsets[0] = hitPos.x - ep.x;
-                bul.vecOffsets[1] = hitPos.y - ep.y;
-                bul.vecOffsets[2] = hitPos.z - ep.z;
+                bul.vecOffsets[0] = hx - ep.x;
+                bul.vecOffsets[1] = hy - ep.y;
+                bul.vecOffsets[2] = hz - ep.z;
             }
         } else if (hitEnt->GetType() == ENTITY_TYPE_OBJECT) {
             uint16_t oid = SampWorldPools::FindObjectId((CObject *)hitEnt);
@@ -1042,9 +1145,9 @@ static void CheckAndSendBulletSync() {
                 bul.byteHitType = 3; // BULLET_HIT_TYPE_OBJECT
                 bul.wHitID = oid;
                 CVector ep = hitEnt->GetPosition();
-                bul.vecOffsets[0] = hitPos.x - ep.x;
-                bul.vecOffsets[1] = hitPos.y - ep.y;
-                bul.vecOffsets[2] = hitPos.z - ep.z;
+                bul.vecOffsets[0] = hx - ep.x;
+                bul.vecOffsets[1] = hy - ep.y;
+                bul.vecOffsets[2] = hz - ep.z;
             }
         }
     }
@@ -1054,7 +1157,60 @@ static void CheckAndSendBulletSync() {
     bs.Write((const char *)&bul, sizeof(SampBulletSyncData));
     g_rakClient->Send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
 
-    RealLifeProtocols::AddBulletTracer(origin.x, origin.y, origin.z, hitPos.x, hitPos.y, hitPos.z, 0xFFDD55FF);
+    RealLifeProtocols::AddBulletTracer(ox, oy, oz, hx, hy, hz, 0xFFDD55FF);
+}
+
+static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
+                        int weaponId, int hitZone, float damageFactor) {
+    if (!g_rakClient || !g_connected || !g_spawned || !victimPedPtr) return;
+    CPed *victim = static_cast<CPed *>(victimPedPtr);
+    CEntity *inflictor = static_cast<CEntity *>(inflictorEntityPtr);
+    CPlayerPed *localPed = GetLocalPed();
+    if (!localPed) return;
+    uint32_t nowMs = CTimer::m_snTimeInMillisecondsNonClipped;
+
+    // 1. Local player taking damage: record exact environmental/attacker weapon ID
+    if (victim == (CPed *)localPed) {
+        if (weaponId >= 0 && weaponId <= 54) {
+            g_lastEnvDamageWeapon = (uint8_t)weaponId;
+            g_lastEnvDamageMs = nowMs;
+        }
+        if (inflictor && inflictor != (CEntity *)localPed) {
+            uint16_t attackerId = 0xFFFF;
+            if (inflictor->GetType() == ENTITY_TYPE_PED) {
+                attackerId = SampWorldPools::FindPlayerId((CPed *)inflictor);
+            } else if (inflictor->GetType() == ENTITY_TYPE_VEHICLE) {
+                CVehicle *v = (CVehicle *)inflictor;
+                if (v->pDriver) attackerId = SampWorldPools::FindPlayerId(v->pDriver);
+            }
+            if (attackerId != 0xFFFF) {
+                g_lastDamagerId = attackerId;
+                g_lastDamageReason = (uint8_t)(weaponId >= 0 && weaponId <= 54 ? weaponId : 54);
+                g_lastDamageMs = nowMs;
+            }
+        }
+        return;
+    }
+
+    // 2. Local player dealing non-bullet damage (melee, explosions, vehicle ramming) to a remote player
+    bool isLocalInflictor = (inflictor == (CEntity *)localPed);
+    if (!isLocalInflictor && inflictor && inflictor->GetType() == ENTITY_TYPE_VEHICLE) {
+        isLocalInflictor = (((CVehicle *)inflictor)->pDriver == (CPed *)localPed);
+    }
+    if (!isLocalInflictor) return;
+
+    // Guns are already reported by OnBulletImpact; FiveM knife is reported by CheckAndProcessFiveMKnife
+    if ((weaponId >= 22 && weaponId <= 34) || weaponId == 38 || weaponId == WEAPONTYPE_KNIFE) return;
+
+    uint16_t pid = SampWorldPools::FindPlayerId(victim);
+    if (pid == 0xFFFF) return;
+    if (g_localTeam != 255 && SampWorldPools::GetRemotePlayerTeam(pid) == g_localTeam) return;
+
+    float dmg = (damageFactor > 0.0f) ? (damageFactor * 0.33f) : GetWeaponSampDamage((uint8_t)weaponId);
+    if (dmg < 1.0f) dmg = GetWeaponSampDamage((uint8_t)weaponId);
+    if (dmg > 100.0f) dmg = 100.0f;
+    uint32_t bp = (hitZone >= 3 && hitZone <= 9) ? (uint32_t)hitZone : 3;
+    SendGiveTakeDamage(false, pid, dmg, (uint32_t)weaponId, bp);
 }
 
 // FiveM-style 2-hit knife combat (cross-platform: PC LMB + Mobile normal Attack button)
@@ -1166,24 +1322,27 @@ static void HandleIncomingBulletSync(Packet *pkt) {
 
     // If this bullet hit the local player, apply damage & notify server via TakeDamage
     if (bul.byteHitType == 1 && bul.wHitID == g_localPlayerId && g_spawned) {
-        if (CPlayerPed *ped = GetLocalPed()) {
-            float dmg = GetWeaponSampDamage(bul.byteWeaponID);
-            uint32_t bodyPart = EstimateBodyPart(bul.vecHitPos[2], ped->GetPosition().z);
-            g_lastDamagerId = shooterId;
-            g_lastDamageReason = bul.byteWeaponID;
-            g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
-            SendGiveTakeDamage(true, shooterId, dmg, bul.byteWeaponID, bodyPart);
-            if (ped->m_nArmour > 0.0f) {
-                float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
-                ped->m_nArmour -= absorbed;
-                dmg -= absorbed;
+        bool sameTeam = (g_localTeam != 255 && SampWorldPools::GetRemotePlayerTeam(shooterId) == g_localTeam);
+        if (!sameTeam) {
+            if (CPlayerPed *ped = GetLocalPed()) {
+                float dmg = GetWeaponSampDamage(bul.byteWeaponID);
+                uint32_t bodyPart = EstimateBodyPart(bul.vecHitPos[2], ped->GetPosition().z);
+                g_lastDamagerId = shooterId;
+                g_lastDamageReason = bul.byteWeaponID;
+                g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
+                SendGiveTakeDamage(true, shooterId, dmg, bul.byteWeaponID, bodyPart);
+                if (ped->m_nArmour > 0.0f) {
+                    float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
+                    ped->m_nArmour -= absorbed;
+                    dmg -= absorbed;
+                }
+                if (dmg > 0.0f) {
+                    ped->m_nHealth -= dmg;
+                    if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
+                }
+                g_prevLocalHealth = ped->m_nHealth;
+                g_prevLocalArmour = ped->m_nArmour;
             }
-            if (dmg > 0.0f) {
-                ped->m_nHealth -= dmg;
-                if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
-            }
-            g_prevLocalHealth = ped->m_nHealth;
-            g_prevLocalArmour = ped->m_nArmour;
         }
     }
 }
@@ -1267,6 +1426,14 @@ static void RPC_OnInitGame(RPCParameters *params) {
     g_localPlayerId = playerId;
     g_inited = true;
     g_spawnsAvailable = iSpawnsAvailable;
+    g_showPlayerTags = bShowPlayerTags;
+    g_nameTagDrawDist = (fNameTagDrawDistance > 1.0f && fNameTagDrawDistance < 1000.0f) ? fNameTagDrawDistance : 70.0f;
+    g_nameTagLOS = bNameTagLOS;
+    g_showPlayerMarkers = iShowPlayerMarkers;
+    g_manualVehicleEngineAndLight = bManualVehicleEngineAndLight;
+    g_disableEnterExits = bDisableEnterExits;
+    g_allowWeapons = bAllowWeapons;
+    CStuntJumpManager::SetActive(bStuntBonus);
     SampHook_SetUseCJWalk(bUseCJWalk);
     if (fGravity > 0.0f && fGravity < 0.1f) {
         SampHook_SetGravity(fGravity);
@@ -1314,10 +1481,15 @@ static void RPC_OnRequestClass(RPCParameters *params) {
               g_spawnInfo.vecPos[1], g_spawnInfo.vecPos[2]);
 
     if (g_hasSpawnInfo && g_rakClient && !g_spawned && g_spawnsAvailable > 0) {
-        RakNet::BitStream bsReqSpawn;
-        g_rakClient->RPC(&RPC_RequestSpawn, &bsReqSpawn, HIGH_PRIORITY, RELIABLE, 0, false,
-                         UNASSIGNED_NETWORK_ID, nullptr);
-        SAMP_LOGI("Sent RPC_RequestSpawn()");
+        if (g_forceClassSelection) {
+            ApplyPlayerSkin(g_spawnInfo.iSkin);
+            SampOverlay::SetClassSelectionActive(true);
+        } else {
+            RakNet::BitStream bsReqSpawn;
+            g_rakClient->RPC(&RPC_RequestSpawn, &bsReqSpawn, HIGH_PRIORITY, RELIABLE, 0, false,
+                             UNASSIGNED_NETWORK_ID, nullptr);
+            SAMP_LOGI("Sent RPC_RequestSpawn()");
+        }
     }
 }
 
@@ -1329,6 +1501,9 @@ static void RPC_OnRequestSpawn(RPCParameters *params) {
     SAMP_LOGI("RPC_RequestSpawn reply: response=%u", response);
     if (response == 1 || response == 2) {
         PerformLocalSpawn();
+    } else if (g_spawnsAvailable > 0) {
+        g_forceClassSelection = true;
+        SampOverlay::SetClassSelectionActive(true);
     }
 }
 
@@ -1350,13 +1525,30 @@ static void RPC_OnForceSpawnSelection(RPCParameters *) {
     SAMP_LOGI("RPC_ScrForceSpawnSelection: returning to class selection");
     g_spawned = false;
     g_hasSpawnInfo = false;
+    g_forceClassSelection = true;
+    SampOverlay::SetClassSelectionActive(true);
     if (g_rakClient) {
-        int32_t classId = 0;
         RakNet::BitStream bsReqClass;
-        bsReqClass.Write(classId);
+        bsReqClass.Write(g_selectedClassId);
         g_rakClient->RPC(&RPC_RequestClass, &bsReqClass, HIGH_PRIORITY, RELIABLE, 0, false,
                          UNASSIGNED_NETWORK_ID, nullptr);
     }
+}
+
+static void OnClassSelectAction(int action) {
+    if (!g_rakClient || !g_connected) return;
+    if (action == 0) {
+        RakNet::BitStream bs;
+        g_rakClient->RPC(&RPC_RequestSpawn, &bs, HIGH_PRIORITY, RELIABLE, 0, false,
+                         UNASSIGNED_NETWORK_ID, nullptr);
+        return;
+    }
+    int maxClasses = (g_spawnsAvailable > 0) ? g_spawnsAvailable : 1;
+    g_selectedClassId = (g_selectedClassId + action + maxClasses) % maxClasses;
+    RakNet::BitStream bs;
+    bs.Write(g_selectedClassId);
+    g_rakClient->RPC(&RPC_RequestClass, &bs, HIGH_PRIORITY, RELIABLE, 0, false,
+                     UNASSIGNED_NETWORK_ID, nullptr);
 }
 
 static void RPC_OnTogglePlayerSpectating(RPCParameters *params) {
@@ -1428,6 +1620,26 @@ static void RPC_OnSetPlayerPos(RPCParameters *params) {
     SAMP_LOGI("RPC_ScrSetPlayerPos: (%.2f, %.2f, %.2f)", x, y, z);
 }
 
+static void RPC_OnSetPlayerPosFindZ(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    float x = 0, y = 0, z = 0;
+    bs.Read(x);
+    bs.Read(y);
+    bs.Read(z);
+    CStreaming::LoadScene(CVector(x, y, z));
+    bool found = false;
+    float gz = CWorld::FindGroundZFor3DCoord(x, y, z + 5.0f, &found, nullptr);
+    if (!found) {
+        gz = CWorld::FindGroundZForCoord(x, y);
+    }
+    if (isfinite(gz) && gz > -90.0f) {
+        z = gz + 0.5f;
+    }
+    ApplyPlayerPos(x, y, z);
+    SAMP_LOGI("RPC_ScrSetPlayerPosFindZ: (%.2f, %.2f, %.2f)", x, y, z);
+}
+
 static void RPC_OnSetPlayerFacingAngle(RPCParameters *params) {
     if (!params || !params->input) return;
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
@@ -1480,6 +1692,7 @@ static void RPC_OnSetCameraPos(RPCParameters *params) {
     bs.Read(y);
     bs.Read(z);
     g_camAttachedObjId = 0xFFFF;
+    g_camPosInterp.active = false;
     g_camPos = CVector(x, y, z);
     TheCamera.SetCamPositionForFixedMode(g_camPos, CVector(0.0f, 0.0f, 0.0f));
 }
@@ -1493,11 +1706,14 @@ static void RPC_OnSetCameraLookAt(RPCParameters *params) {
     bs.Read(y);
     bs.Read(z);
     bs.Read(cutType);
+    g_camLookInterp.active = false;
     TheCamera.TakeControlNoEntity(CVector(x, y, z), (Int16)cutType, 1);
 }
 
 static void RPC_OnSetCameraBehindPlayer(RPCParameters *) {
     g_camAttachedObjId = 0xFFFF;
+    g_camPosInterp.active = false;
+    g_camLookInterp.active = false;
     TheCamera.RestoreWithJumpCut();
 }
 
@@ -1513,11 +1729,30 @@ static void RPC_OnInterpolateCamera(RPCParameters *params) {
     bs.Read(tx); bs.Read(ty); bs.Read(tz);
     bs.Read(timeMs);
     bs.Read(cutType);
+    g_camAttachedObjId = 0xFFFF;
+    if (timeMs <= 16 || cutType == 2) {
+        if (bSetPos) {
+            g_camPosInterp.active = false;
+            g_camPos = CVector(tx, ty, tz);
+            TheCamera.SetCamPositionForFixedMode(g_camPos, CVector(0.0f, 0.0f, 0.0f));
+        } else {
+            g_camLookInterp.active = false;
+            TheCamera.TakeControlNoEntity(CVector(tx, ty, tz), (Int16)cutType, 1);
+        }
+        return;
+    }
+    CamInterpState &st = bSetPos ? g_camPosInterp : g_camLookInterp;
+    st.active = true;
+    st.from[0] = fx; st.from[1] = fy; st.from[2] = fz;
+    st.to[0] = tx; st.to[1] = ty; st.to[2] = tz;
+    st.startMs = CTimer::m_snTimeInMillisecondsNonClipped;
+    st.durationMs = (uint32_t)timeMs;
+    st.cutType = cutType;
     if (bSetPos) {
-        g_camPos = CVector(tx, ty, tz);
+        g_camPos = CVector(fx, fy, fz);
         TheCamera.SetCamPositionForFixedMode(g_camPos, CVector(0.0f, 0.0f, 0.0f));
     } else {
-        TheCamera.TakeControlNoEntity(CVector(tx, ty, tz), (Int16)cutType, 1);
+        TheCamera.TakeControlNoEntity(CVector(fx, fy, fz), (Int16)cutType, 1);
     }
 }
 
@@ -1839,15 +2074,81 @@ static void RPC_OnCreateObject(RPCParameters *params) {
     uint16_t objId = 0;
     uint32_t modelId = 0;
     float x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0;
-    bs.Read(objId);
-    bs.Read(modelId);
-    bs.Read(x);
-    bs.Read(y);
-    bs.Read(z);
-    bs.Read(rx);
-    bs.Read(ry);
-    bs.Read(rz);
+    if (!bs.Read(objId) || !bs.Read(modelId) ||
+        !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
+        !bs.Read(rx) || !bs.Read(ry) || !bs.Read(rz)) {
+        return;
+    }
     SampWorldPools::CreateObject(objId, (int)modelId, x, y, z, rx, ry, rz);
+
+    float drawDist = 0.0f;
+    uint8_t noCamCol = 0;
+    uint16_t attachVehId = 0xFFFF;
+    uint16_t attachObjId = 0xFFFF;
+    if (bs.GetNumberOfUnreadBits() >= (4 + 1 + 2 + 2) * 8 &&
+        bs.Read(drawDist) && bs.Read(noCamCol) && bs.Read(attachVehId) && bs.Read(attachObjId)) {
+        if (drawDist > 0.0f) SampWorldPools::SetObjectDrawDistance(objId, drawDist);
+        if (noCamCol) SampWorldPools::SetObjectNoCameraCol(objId, true);
+        if (attachVehId != 0xFFFF || attachObjId != 0xFFFF) {
+            float aox = 0, aoy = 0, aoz = 0, arx = 0, ary = 0, arz = 0;
+            uint8_t syncRot = 1;
+            if (bs.Read(aox) && bs.Read(aoy) && bs.Read(aoz) &&
+                bs.Read(arx) && bs.Read(ary) && bs.Read(arz) && bs.Read(syncRot)) {
+                if (attachVehId != 0xFFFF) {
+                    SampWorldPools::AttachObjectToVehicle(objId, attachVehId, aox, aoy, aoz, arx, ary, arz);
+                } else if (attachObjId != 0xFFFF) {
+                    SampWorldPools::AttachObjectToObject(objId, attachObjId, aox, aoy, aoz, arx, ary, arz, syncRot != 0);
+                }
+            }
+        }
+        // Inline object materials / material text (SA-MP 0.3.7)
+        uint8_t texCount = 0;
+        if (bs.GetNumberOfUnreadBits() >= 8 && bs.Read(texCount)) {
+            for (uint8_t mi = 0; mi < texCount && mi < 16 && bs.GetNumberOfUnreadBits() >= 16; ++mi) {
+                uint8_t matType = 0, matIndex = 0;
+                if (!bs.Read(matType) || !bs.Read(matIndex)) break;
+                if (matType == 1) {
+                    int16_t matModel = 0;
+                    uint8_t txdLen = 0, texLen = 0;
+                    char txdName[64] = {}, texName[64] = {};
+                    uint32_t matCol = 0;
+                    if (!bs.Read(matModel) || !bs.Read(txdLen)) break;
+                    if (txdLen > 0) {
+                        uint8_t r = txdLen < sizeof(txdName) - 1 ? txdLen : (uint8_t)(sizeof(txdName) - 1);
+                        bs.Read(txdName, r);
+                        if (txdLen > r) bs.IgnoreBits((int)(txdLen - r) * 8);
+                        txdName[r] = '\0';
+                    }
+                    if (!bs.Read(texLen)) break;
+                    if (texLen > 0) {
+                        uint8_t r = texLen < sizeof(texName) - 1 ? texLen : (uint8_t)(sizeof(texName) - 1);
+                        bs.Read(texName, r);
+                        if (texLen > r) bs.IgnoreBits((int)(texLen - r) * 8);
+                        texName[r] = '\0';
+                    }
+                    if (!bs.Read(matCol)) break;
+                    SampWorldPools::SetObjectMaterial(objId, matIndex, matModel, txdName, texName, matCol);
+                } else if (matType == 2) {
+                    uint8_t matSize = 0, fontLen = 0, fontSize = 0, bold = 0, align = 0;
+                    char fontName[64] = {}, text[2048] = {};
+                    uint32_t fontColor = 0, backColor = 0;
+                    if (!bs.Read(matSize) || !bs.Read(fontLen)) break;
+                    if (fontLen > 0) {
+                        uint8_t r = fontLen < sizeof(fontName) - 1 ? fontLen : (uint8_t)(sizeof(fontName) - 1);
+                        bs.Read(fontName, r);
+                        if (fontLen > r) bs.IgnoreBits((int)(fontLen - r) * 8);
+                        fontName[r] = '\0';
+                    }
+                    if (!bs.Read(fontSize) || !bs.Read(bold) || !bs.Read(fontColor) || !bs.Read(backColor) || !bs.Read(align)) break;
+                    StringCompressor::Instance()->DecodeString(text, sizeof(text), &bs);
+                    SampWorldPools::SetObjectMaterialText(objId, matIndex, matSize, fontName, fontSize, bold,
+                                                          fontColor, backColor, align, text);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 static void RPC_OnDestroyObject(RPCParameters *params) {
@@ -2025,13 +2326,83 @@ static void SendStatsUpdateIfNeeded(uint32_t nowMs) {
     }
 }
 
+static void RPC_OnToggleCameraTarget(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    uint8_t enable = 0;
+    if (!bs.Read(enable)) return;
+    g_cameraTargetEnabled = (enable != 0);
+    g_camTargetObj = g_camTargetVeh = g_camTargetPlayer = g_camTargetActor = 0xFFFF;
+    SAMP_LOGI("RPC_ScrToggleCameraTarget: %u", enable);
+}
+
+static void SendCameraTargetIfNeeded(uint32_t nowMs) {
+    if (!g_cameraTargetEnabled || !g_rakClient || !g_connected || !g_spawned) return;
+    if ((nowMs - g_lastCameraTargetMs) < 100) return;
+    g_lastCameraTargetMs = nowMs;
+
+    const CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+    CVector origin = cam.Source;
+    CVector dir = cam.Front;
+    float len = dir.Magnitude();
+    if (len < 0.001f) return;
+    dir.x /= len; dir.y /= len; dir.z /= len;
+    CVector end(origin.x + dir.x * 60.0f, origin.y + dir.y * 60.0f, origin.z + dir.z * 60.0f);
+
+    CPlayerPed *ped = GetLocalPed();
+    CEntity *prevIgnore = CWorld::pIgnoreEntity;
+    if (ped) CWorld::pIgnoreEntity = (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle) ? (CEntity *)ped->m_pMyVehicle : (CEntity *)ped;
+    CColPoint colPt;
+    CEntity *hitEnt = nullptr;
+    bool hit = CWorld::ProcessLineOfSight(origin, end, colPt, hitEnt, true, true, true, true, false, false, false, true);
+    CWorld::pIgnoreEntity = prevIgnore;
+
+    uint16_t objId = 0xFFFF, vehId = 0xFFFF, plrId = 0xFFFF, actId = 0xFFFF;
+    if (hit && hitEnt) {
+        if (hitEnt->GetType() == ENTITY_TYPE_OBJECT) {
+            objId = SampWorldPools::FindObjectId((CObject *)hitEnt);
+        } else if (hitEnt->GetType() == ENTITY_TYPE_VEHICLE) {
+            vehId = SampWorldPools::FindVehicleId((CVehicle *)hitEnt);
+        } else if (hitEnt->GetType() == ENTITY_TYPE_PED) {
+            plrId = SampWorldPools::FindPlayerId((CPed *)hitEnt);
+            if (plrId == 0xFFFF) actId = SampWorldPools::FindActorId((CPed *)hitEnt);
+        }
+    }
+
+    if (objId != g_camTargetObj || vehId != g_camTargetVeh ||
+        plrId != g_camTargetPlayer || actId != g_camTargetActor) {
+        g_camTargetObj = objId;
+        g_camTargetVeh = vehId;
+        g_camTargetPlayer = plrId;
+        g_camTargetActor = actId;
+        RakNet::BitStream bs;
+        bs.Write(objId);
+        bs.Write(vehId);
+        bs.Write(plrId);
+        bs.Write(actId);
+        g_rakClient->RPC(&RPC_CameraTargetUpdate, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                         UNASSIGNED_NETWORK_ID, nullptr);
+    }
+}
+
 static void SendWeaponsUpdateIfNeeded(uint32_t nowMs) {
     if (!g_rakClient || !g_connected || !g_spawned) return;
-    if (nowMs - g_lastWeaponsSentMs < 500) return;
+    if (nowMs - g_lastWeaponsSentMs < 250) return;
     CPlayerPed *ped = GetLocalPed();
     if (!ped || ped->m_nPedFlags.bInVehicle) return;
 
-    bool changed = false;
+    uint16_t tgtPlayer = 0xFFFF;
+    uint16_t tgtActor = 0xFFFF;
+    CEntity *lockEnt = ped->GetWeaponLockOnTarget();
+    if (!lockEnt) lockEnt = ped->GetMagnetizeTarget();
+    if (lockEnt && lockEnt->GetType() == ENTITY_TYPE_PED) {
+        tgtPlayer = SampWorldPools::FindPlayerId((CPed *)lockEnt);
+        if (tgtPlayer == 0xFFFF) {
+            tgtActor = SampWorldPools::FindActorId((CPed *)lockEnt);
+        }
+    }
+
+    bool changed = (tgtPlayer != g_lastWeaponTargetPlayer || tgtActor != g_lastWeaponTargetActor);
     for (int i = 0; i < PED_NUM_WEAPON_SLOTS; ++i) {
         uint8_t wt = (uint8_t)ped->m_WeaponSlots[i].m_eWeaponType;
         int32_t ammoRaw = ped->m_WeaponSlots[i].m_nAmmoTotal;
@@ -2044,11 +2415,13 @@ static void SendWeaponsUpdateIfNeeded(uint32_t nowMs) {
     }
     if (!changed) return;
     g_lastWeaponsSentMs = nowMs;
+    g_lastWeaponTargetPlayer = tgtPlayer;
+    g_lastWeaponTargetActor = tgtActor;
 
     RakNet::BitStream bs;
     bs.Write((uint8_t)ID_WEAPONS_UPDATE);
-    bs.Write((uint16_t)0xFFFF); // target player id
-    bs.Write((uint16_t)0xFFFF); // target actor id
+    bs.Write(tgtPlayer);
+    bs.Write(tgtActor);
     for (int i = 0; i < PED_NUM_WEAPON_SLOTS; ++i) {
         bs.Write((uint8_t)i);
         bs.Write(g_lastWeaponSlotType[i]);
@@ -2183,7 +2556,7 @@ static void RPC_OnCreate3DTextLabel(RPCParameters *params) {
     bs.Read(attachVeh);
     StringCompressor::Instance()->DecodeString(text, sizeof(text), &bs);
 
-    SampWorldPools::CreateTextLabel3D(id, color, x, y, z, drawDist,
+    SampWorldPools::CreateTextLabel3D(id, color, x, y, z, drawDist, testLOS != 0,
                                       attachPlayer, attachVeh, text);
 }
 
@@ -2264,6 +2637,13 @@ static void RPC_OnShowTextDraw(RPCParameters *params) {
     td.letterColor = tx.dwLetterColor;
     td.boxColor = tx.dwBoxColor;
     td.bgColor = tx.dwBackgroundColor;
+    td.modelId = tx.wModelID;
+    td.rotX = tx.fRotX;
+    td.rotY = tx.fRotY;
+    td.rotZ = tx.fRotZ;
+    td.zoom = tx.fZoom;
+    td.color1 = tx.wColor1;
+    td.color2 = tx.wColor2;
     strncpy(td.text, text, sizeof(td.text) - 1);
     td.text[sizeof(td.text) - 1] = '\0';
     SampOverlay::ShowTextDraw(td);
@@ -2309,6 +2689,139 @@ static void SendClickTextDraw(uint16_t textDrawId) {
     bs.Write(textDrawId);
     g_rakClient->RPC(&RPC_ClickTextDraw, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
                      UNASSIGNED_NETWORK_ID, nullptr);
+}
+
+static void SendClickPlayer(uint16_t playerId) {
+    if (!g_rakClient || !g_connected) return;
+    RakNet::BitStream bs;
+    bs.Write(playerId);
+    bs.Write((uint8_t)0); // CLICK_SOURCE_SCOREBOARD
+    g_rakClient->RPC(&RPC_ClickPlayer, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                     UNASSIGNED_NETWORK_ID, nullptr);
+    SAMP_LOGI("Sent RPC_ClickPlayer: pid=%u", playerId);
+}
+
+static void OnObjectEditUpdate(bool playerObject, uint16_t objectId, uint32_t response,
+                               float x, float y, float z, float rx, float ry, float rz) {
+    SampWorldPools::SetObjectPos(objectId, x, y, z);
+    SampWorldPools::SetObjectRot(objectId, rx, ry, rz);
+    if (!g_rakClient || !g_connected) return;
+    RakNet::BitStream bs;
+    bs.Write(playerObject);
+    bs.Write(objectId);
+    bs.Write(response);
+    bs.Write(x); bs.Write(y); bs.Write(z);
+    bs.Write(rx); bs.Write(ry); bs.Write(rz);
+    g_rakClient->RPC(&RPC_EditObject, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                     UNASSIGNED_NETWORK_ID, nullptr);
+}
+
+static void OnAttachedObjectEditUpdate(uint32_t response, uint32_t slot, int modelId, int boneId,
+                                       const float off[3], const float rot[3], const float scale[3],
+                                       uint32_t col1, uint32_t col2) {
+    if (CPlayerPed *ped = GetLocalPed()) {
+        SampWorldPools::SetPedAttachedObject(ped, slot, true, modelId, boneId, off, rot, scale, col1, col2);
+    }
+    if (!g_rakClient || !g_connected) return;
+    if (response == 2) return; // SA-MP EditAttachedObject RPC is sent on Save (1) or Cancel (0)
+    RakNet::BitStream bs;
+    bs.Write(response);
+    bs.Write(slot);
+    bs.Write((uint32_t)modelId);
+    bs.Write((uint32_t)boneId);
+    bs.Write(off[0]); bs.Write(off[1]); bs.Write(off[2]);
+    bs.Write(rot[0]); bs.Write(rot[1]); bs.Write(rot[2]);
+    bs.Write(scale[0]); bs.Write(scale[1]); bs.Write(scale[2]);
+    bs.Write(col1);
+    bs.Write(col2);
+    g_rakClient->RPC(&RPC_EditAttachedObject, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                     UNASSIGNED_NETWORK_ID, nullptr);
+}
+
+static void RPC_OnEditObject(RPCParameters *params) {
+    if (!params) return;
+    if (!params->input || params->numberOfBitsOfData < 16) {
+        // SelectObject mode (0 bits payload): select nearest SA-MP object in camera view
+        const CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+        CVector origin = cam.Source;
+        CVector dir = cam.Front;
+        float len = dir.Magnitude();
+        if (len > 0.001f && g_rakClient && g_connected) {
+            dir.x /= len; dir.y /= len; dir.z /= len;
+            CVector end(origin.x + dir.x * 60.0f, origin.y + dir.y * 60.0f, origin.z + dir.z * 60.0f);
+            CColPoint cp;
+            CEntity *hitEnt = nullptr;
+            if (CWorld::ProcessLineOfSight(origin, end, cp, hitEnt, false, false, false, true, false, false, false, false) &&
+                hitEnt && hitEnt->GetType() == ENTITY_TYPE_OBJECT) {
+                uint16_t oid = SampWorldPools::FindObjectId((CObject *)hitEnt);
+                if (oid != 0xFFFF) {
+                    float ox = 0, oy = 0, oz = 0;
+                    SampWorldPools::GetObjectPos(oid, ox, oy, oz);
+                    int modelId = SampWorldPools::GetObjectModelId(oid);
+                    RakNet::BitStream bso;
+                    bso.Write((uint32_t)1); // SELECT_OBJECT_GLOBAL_OBJECT
+                    bso.Write(oid);
+                    bso.Write((uint32_t)modelId);
+                    bso.Write(ox); bso.Write(oy); bso.Write(oz);
+                    g_rakClient->RPC(&RPC_EnterEditObject, &bso, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                                     UNASSIGNED_NETWORK_ID, nullptr);
+                }
+            }
+        }
+        return;
+    }
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    bool playerObject = false;
+    uint16_t objId = 0xFFFF;
+    if (!bs.Read(playerObject) || !bs.Read(objId)) return;
+    float x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0;
+    if (SampWorldPools::GetObjectPos(objId, x, y, z)) {
+        SampWorldPools::GetObjectRot(objId, rx, ry, rz);
+        SampOverlay::OpenObjectEditor(playerObject, objId, x, y, z, rx, ry, rz);
+        SAMP_LOGI("RPC_ScrEditObject: playerObj=%d objId=%u", playerObject ? 1 : 0, objId);
+    }
+}
+
+static void RPC_OnEditAttachedObject(RPCParameters *params) {
+    if (!params || !params->input) return;
+    RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
+    uint32_t slot = 0;
+    if (!bs.Read(slot)) return;
+    if (CPlayerPed *ped = GetLocalPed()) {
+        int modelId = 0, boneId = 1;
+        float off[3] = {}, rot[3] = {}, scale[3] = {1.0f, 1.0f, 1.0f};
+        uint32_t col1 = 0, col2 = 0;
+        if (SampWorldPools::GetPedAttachedObject(ped, slot, modelId, boneId, off, rot, scale, col1, col2)) {
+            SampOverlay::OpenAttachedObjectEditor(slot, modelId, boneId, off, rot, scale, col1, col2);
+            SAMP_LOGI("RPC_EditAttachedObject: slot=%u model=%d bone=%d", slot, modelId, boneId);
+        }
+    }
+}
+
+static void CheckPauseMapWaypoint() {
+    if (!g_rakClient || !g_connected || !g_spawned) return;
+    for (int i = 0; i < MAX_RADAR_TRACES; ++i) {
+        const sRadarTrace &tr = CRadar::ms_RadarTrace[i];
+        if (tr.bTrackingBlip && tr.nBlipSprite == RADAR_SPRITE_WAYPOINT) {
+            float wx = tr.position.x;
+            float wy = tr.position.y;
+            if (!g_hasLastMapMarker || fabsf(wx - g_lastMapMarkerX) > 1.0f || fabsf(wy - g_lastMapMarkerY) > 1.0f) {
+                g_hasLastMapMarker = true;
+                g_lastMapMarkerX = wx;
+                g_lastMapMarkerY = wy;
+                float wz = CWorld::FindGroundZForCoord(wx, wy);
+                RakNet::BitStream bs;
+                bs.Write(wx);
+                bs.Write(wy);
+                bs.Write(wz);
+                g_rakClient->RPC(&RPC_MapMarker, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                                 UNASSIGNED_NETWORK_ID, nullptr);
+                SAMP_LOGI("Sent RPC_MapMarker: (%.1f, %.1f, %.1f)", wx, wy, wz);
+            }
+            return;
+        }
+    }
+    g_hasLastMapMarker = false;
 }
 
 static void RPC_OnDisplayGameText(RPCParameters *params) {
@@ -2745,8 +3258,9 @@ static void RegisterCoreRpcs() {
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrPlayerSpectatePlayer, RPC_OnPlayerSpectatePlayer);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrPlayerSpectateVehicle, RPC_OnPlayerSpectateVehicle);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrAttachCameraToObject, RPC_OnAttachCameraToObject);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrToggleCameraTarget, RPC_OnToggleCameraTarget);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerPos, RPC_OnSetPlayerPos);
-    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerPosFindZ, RPC_OnSetPlayerPos);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerPosFindZ, RPC_OnSetPlayerPosFindZ);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerFacingAngle, RPC_OnSetPlayerFacingAngle);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerSkin, RPC_OnSetPlayerSkin);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrSetPlayerHealth, RPC_OnSetPlayerHealth);
@@ -2804,6 +3318,8 @@ static void RegisterCoreRpcs() {
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_DestroyPickup, RPC_OnDestroyPickup);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrApplyPlayerAnimation, RPC_OnApplyPlayerAnimation);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrClearPlayerAnimations, RPC_OnClearPlayerAnimations);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrEditObject, RPC_OnEditObject);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_EditAttachedObject, RPC_OnEditAttachedObject);
     RegisterWorldRpcs(g_rakClient);
 }
 
@@ -2824,6 +3340,9 @@ static void OnGameInitOnce() {
     LoadSettingsIni();
     SampOverlay::SetCallbacks(SendDialogResponse, SendChatOrCommand);
     SampOverlay::SetTextDrawClickCallback(SendClickTextDraw);
+    SampOverlay::SetPlayerClickCallback(SendClickPlayer);
+    SampOverlay::SetObjectEditCallbacks(OnObjectEditUpdate, OnAttachedObjectEditUpdate);
+    SampOverlay::SetClassSelectCallback(OnClassSelectAction);
     SampWorldPools::SetPickupCallback(SendPickedUpPickup);
     SampVoiceClient::SetSendControlCallback(SendSampVoiceControl);
     SampOverlay::AddChatMessage(0x88CCFFFF, "Hookless SA-MP 0.3.7 Client (Decompiled GTA:SA v2.10)");
@@ -3024,7 +3543,7 @@ static void OnGameProcess() {
 
     // Project 3D nametags & 3D text labels
     SampNametagEntry nametags[64];
-    int ntCount = SampWorldPools::GatherNametags(nametags, 64, 70.0f);
+    int ntCount = g_showPlayerTags ? SampWorldPools::GatherNametags(nametags, 64, g_nameTagDrawDist, g_nameTagLOS) : 0;
     SampOverlay::SetNametags(nametags, ntCount);
 
     SampTextLabel3DEntry labels3D[64];
@@ -3052,8 +3571,10 @@ static void OnGameProcess() {
             float curAr = ped->m_nArmour;
             float lostTotal = (g_prevLocalHealth - curHp) + (g_prevLocalArmour - curAr);
             if (lostTotal > 0.5f && !g_wasDead) {
-                // Report environmental/collision/fall damage to server
-                SendGiveTakeDamage(true, 0xFFFF, lostTotal, 54, 3);
+                uint8_t envReason = ((nowMs - g_lastEnvDamageMs) < 1500) ? g_lastEnvDamageWeapon : 54;
+                if (ped->m_nPhysicalFlags.bIsInWater && envReason == 54) envReason = 53;
+                uint16_t issuer = ((nowMs - g_lastDamageMs) < 1500) ? g_lastDamagerId : 0xFFFF;
+                SendGiveTakeDamage(true, issuer, lostTotal, envReason, 3);
             }
             g_prevLocalHealth = curHp;
             g_prevLocalArmour = curAr;
@@ -3118,9 +3639,10 @@ static void OnGameProcess() {
             g_lastAimSentMs = nowMs;
             SendAimSync();
         }
-        CheckAndSendBulletSync();
         CheckAndProcessFiveMKnife(nowMs);
         SendNearbyUnoccupiedSyncIfNeeded(nowMs);
+        SendCameraTargetIfNeeded(nowMs);
+        CheckPauseMapWaypoint();
         SendStatsUpdateIfNeeded(nowMs);
         SendWeaponsUpdateIfNeeded(nowMs);
         CheckInteriorSync();
@@ -3181,11 +3703,14 @@ void RegisterClientHooks() {
     h.on_game_process = OnGameProcess;
     h.on_render_world = OnRenderWorld;
     h.on_render_2d = OnRender2D;
+    h.on_render_radar_gang_overlay = SampWorldPools::RenderGangZones;
     h.on_render_ped = OnRenderPed;
     h.on_pre_render_object = SampWorldPools::OnPreRenderObject;
     h.on_post_render_object = SampWorldPools::OnPostRenderObject;
     h.on_touch_event = OnTouchEvent;
     h.on_game_shutdown = OnGameShutdown;
+    h.on_bullet_impact = OnBulletImpact;
+    h.on_ped_damage = OnPedDamage;
 }
 
 void OnRawKey(int vkCode, bool pressed) {
@@ -3227,6 +3752,14 @@ void OnRawKey(int vkCode, bool pressed) {
 
 uint16_t GetLocalPlayerId() {
     return g_localPlayerId;
+}
+
+uint8_t GetLocalPlayerTeam() {
+    return g_localTeam;
+}
+
+void SetLocalPlayerTeam(uint8_t team) {
+    g_localTeam = team;
 }
 
 }  // namespace samp

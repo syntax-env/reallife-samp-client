@@ -109,6 +109,10 @@ void SampHook_OnRender2D() {
     if (g_hooks.on_render_2d) g_hooks.on_render_2d();
 }
 
+void SampHook_OnRenderRadarGangOverlay(bool fullMap) {
+    if (g_hooks.on_render_radar_gang_overlay) g_hooks.on_render_radar_gang_overlay(fullMap);
+}
+
 bool SampHook_OnRenderPed(void *ped) {
     return g_hooks.on_render_ped ? g_hooks.on_render_ped(ped) : false;
 }
@@ -127,6 +131,21 @@ bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y) {
 
 void SampHook_OnAdjustableHudAction(int action) {
     if (g_hooks.on_adjustable_hud_action) g_hooks.on_adjustable_hud_action(action);
+}
+
+void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
+                             float ox, float oy, float oz,
+                             float hx, float hy, float hz) {
+    if (g_hooks.on_bullet_impact) {
+        g_hooks.on_bullet_impact(hitEntity, weaponId, ox, oy, oz, hx, hy, hz);
+    }
+}
+
+void SampHook_OnPedDamage(void *victimPed, void *inflictorEntity,
+                          int weaponId, int hitZone, float damageFactor) {
+    if (g_hooks.on_ped_damage) {
+        g_hooks.on_ped_damage(victimPed, inflictorEntity, weaponId, hitZone, damageFactor);
+    }
 }
 
 static bool g_sampUseCJWalk = false;

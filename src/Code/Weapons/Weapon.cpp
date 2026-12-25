@@ -19,6 +19,9 @@
 //   offsets); bDoGunFlash starts true and is cleared; the gun-shell switch starts with the AK case (its static counter
 //   is declared at 1177, 7 lines after the switch), then the Uzi case, pistols, shotguns.
 #include "Weapon.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include "../Audio/PC/GameAudioEvents.h"
 #include "../Audio/PC/GlobalSpeechContexts.h"
 #include "BulletInfo.h"
@@ -1136,6 +1139,15 @@ void CWeapon::DoBulletImpact(CEntity *pEntity, CEntity *pHitEntity, CVector *pSh
         pPlayerPed = (CPlayerPed *)pEntity;
         CCrime::ReportCrime(CRIME_POSSESSION_GUN, pHitEntity, pPlayerPed);
     }
+#ifdef SAMP_BUILD
+    if (pPlayerPed || (pEntity && pEntity->GetStatus() == STATUS_PLAYER))
+    {
+        const CVector sampHitPos = pHitEntity ? pColPoint->GetPosition() : *pShotTarget;
+        SampHook_OnBulletImpact(pHitEntity, (int)m_eWeaponType,
+                                pShotOrigin->x, pShotOrigin->y, pShotOrigin->z,
+                                sampHitPos.x, sampHitPos.y, sampHitPos.z);
+    }
+#endif
 
     if (pHitEntity)
     {
