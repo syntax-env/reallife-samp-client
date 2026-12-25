@@ -2364,6 +2364,7 @@ void Init() {
 }
 
 void Shutdown() {
+    SampHook_OnRenderCef2D(-1, -1);
     if (g_rw.initialized) {
         if (g_rw.fontRaster) {
             RwRasterDestroy(g_rw.fontRaster);
@@ -2926,7 +2927,14 @@ void Render(int screenWidth, int screenHeight) {
                       (g_dialog.active && (g_dialog.style == 1 || g_dialog.style == 3));
     SyncSoftKeyboard(needSoftKb);
 
-    RenderDrawDataRW(ImGui::GetDrawData());
+    bool imguiOnTop = g_dialog.active || g_chatInputOpen || g_scoreboardOpen || g_objEdit.active;
+    if (imguiOnTop) {
+        SampHook_OnRenderCef2D(screenWidth, screenHeight);
+        RenderDrawDataRW(ImGui::GetDrawData());
+    } else {
+        RenderDrawDataRW(ImGui::GetDrawData());
+        SampHook_OnRenderCef2D(screenWidth, screenHeight);
+    }
 }
 
 bool OnTouch(int actionType, int pointerId, int x, int y) {

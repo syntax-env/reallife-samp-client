@@ -5,6 +5,7 @@
 #include <SDL_syswm.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include "CefOsrWin.h"
 #include "CefWebView2Win.h"
 
 #ifdef _WIN32
@@ -82,7 +83,14 @@ bool NVEventEGLInit()
         SDL_VERSION(&wmInfo.version);
         if (SDL_GetWindowWMInfo(Window, &wmInfo))
         {
-            CefWebView2Win::Init(wmInfo.info.win.window);
+            if (CefOsrWin::Init(wmInfo.info.win.window, windowSize[0], windowSize[1]))
+            {
+                SampGetEngineHooks().on_render_cef_2d = CefOsrWin::RenderRW;
+            }
+            else
+            {
+                CefWebView2Win::Init(wmInfo.info.win.window);
+            }
         }
     }
 #endif
@@ -259,6 +267,10 @@ void OS_PointerLock(bool bLock)
 #ifdef SAMP_BUILD
     if (SampOverlay::IsInputCaptured())
         bLock = false;
+#ifdef _WIN32
+    if (CefOsrWin::IsInteractive())
+        bLock = false;
+#endif
 #endif
     PointerLocked = bLock;
     if (bLock)
@@ -374,14 +386,23 @@ static void UpdateInputMode()
     bool uiCaptured = SampOverlay::IsInputCaptured();
 #ifdef _WIN32
     static bool prevCefInteractive = false;
-    CefWebView2Win::Tick();
-    bool cefInteractive = CefWebView2Win::IsVisible();
+    bool cefInteractive = false;
+    if (CefOsrWin::IsActive())
+    {
+        CefOsrWin::Tick();
+        cefInteractive = CefOsrWin::IsInteractive();
+    }
+    else
+    {
+        CefWebView2Win::Tick();
+        cefInteractive = CefWebView2Win::IsVisible();
+        if (prevCefInteractive && !cefInteractive && Window)
+        {
+            SDL_RaiseWindow(Window);
+        }
+    }
     if (cefInteractive)
         uiCaptured = true;
-    if (prevCefInteractive && !cefInteractive && Window)
-    {
-        SDL_RaiseWindow(Window);
-    }
     prevCefInteractive = cefInteractive;
 #endif
     if (uiCaptured)
@@ -425,7 +446,8 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
         {
         case SDL_QUIT:
 #if defined(_WIN32) && defined(SAMP_BUILD)
-            CefWebView2Win::Shutdown();
+            if (CefOsrWin::IsActive()) CefOsrWin::Shutdown();
+            else CefWebView2Win::Shutdown();
 #endif
             ev->m_type = NV_EVENT_QUIT;
             return true;
@@ -433,7 +455,8 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
             {
 #if defined(_WIN32) && defined(SAMP_BUILD)
-                CefWebView2Win::Resize(event.window.data1, event.window.data2);
+                if (CefOsrWin::IsActive()) CefOsrWin::Resize(event.window.data1, event.window.data2);
+                else CefWebView2Win::Resize(event.window.data1, event.window.data2);
 #endif
                 ev->m_type = NV_EVENT_WINDOW_SIZE;
                 ev->m_data.m_size.m_w = event.window.data1;
@@ -464,7 +487,8 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
 #if defined(_WIN32) && defined(SAMP_BUILD)
                 int curW = 0, curH = 0;
                 SDL_GetWindowSize(Window, &curW, &curH);
-                CefWebView2Win::Resize(curW, curH);
+                if (CefOsrWin::IsActive()) CefOsrWin::Resize(curW, curH);
+                else CefWebView2Win::Resize(curW, curH);
 #endif
                 break;
             }
@@ -480,11 +504,39 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
 #if defined(_WIN32) && defined(SAMP_BUILD)
             if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_F11)
             {
-                CefWebView2Win::ToggleVisible();
+                if (CefOsrWin::IsActive()) CefOsrWin::ToggleVisible();
+                else CefWebView2Win::ToggleVisible();
                 break;
             }
-            if (CefWebView2Win::IsVisible())
+            if (CefOsrWin::IsActive())
+            {
+                if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
+                {
+                    int32_t vk = SdlScancodeToWinVk(event.key.keysym.scancode);
+                    uint32_t cefMods = 0;
+                    if (event.key.keysym.mod & KMOD_SHIFT) cefMods |= 2;  // EVENTFLAG_SHIFT_DOWN
+                    if (event.key.keysym.mod & KMOD_CTRL)  cefMods |= 4;  // EVENTFLAG_CONTROL_DOWN
+                    if (event.key.keysym.mod & KMOD_ALT)   cefMods |= 8;  // EVENTFLAG_ALT_DOWN
+                    if (!event.key.repeat && vk != 0)
+                    {
+                        int32_t ompMods = ((event.key.keysym.mod & KMOD_SHIFT) ? 1 : 0) |
+                                          ((event.key.keysym.mod & KMOD_CTRL) ? 2 : 0) |
+                                          ((event.key.keysym.mod & KMOD_ALT) ? 4 : 0);
+                        OmpCefHandshake::OnKeyEvent(vk, (int32_t)event.key.keysym.scancode,
+                                                    event.type == SDL_KEYDOWN, ompMods);
+                    }
+                    if (vk != 0)
+                    {
+                        CefOsrWin::OnKeyEvent(vk, (int)event.key.keysym.scancode,
+                                              event.type == SDL_KEYDOWN, cefMods);
+                    }
+                    break;
+                }
+            }
+            else if (CefWebView2Win::IsVisible())
+            {
                 break;
+            }
             if (!event.key.repeat && !SampOverlay::IsInputCaptured())
             {
                 int32_t vk = SdlScancodeToWinVk(event.key.keysym.scancode);
@@ -544,10 +596,30 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             break;
 #ifdef SAMP_BUILD
         case SDL_TEXTINPUT:
+#ifdef _WIN32
+            if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
+            {
+                CefOsrWin::OnTextInput(event.text.text);
+                break;
+            }
+#endif
             SampOverlay::OnTextInput(event.text.text);
             break;
 #endif
         case SDL_MOUSEMOTION:
+#if defined(_WIN32) && defined(SAMP_BUILD)
+            if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
+            {
+                MouseX = event.motion.x;
+                MouseY = event.motion.y;
+                uint32_t mods = 0;
+                if (event.motion.state & SDL_BUTTON_LMASK) mods |= 16; // EVENTFLAG_LEFT_MOUSE_BUTTON
+                if (event.motion.state & SDL_BUTTON_MMASK) mods |= 32; // EVENTFLAG_MIDDLE_MOUSE_BUTTON
+                if (event.motion.state & SDL_BUTTON_RMASK) mods |= 64; // EVENTFLAG_RIGHT_MOUSE_BUTTON
+                CefOsrWin::OnMouseMove(event.motion.x, event.motion.y, mods);
+                break;
+            }
+#endif
             if (SDL_GetRelativeMouseMode())
             {
                 __sync_fetch_and_add(&LockedMoveX, event.motion.xrel);
@@ -558,9 +630,30 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             break;
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP:
+#if defined(_WIN32) && defined(SAMP_BUILD)
+            if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
+            {
+                MouseX = event.button.x;
+                MouseY = event.button.y;
+                int btn = 0;
+                if (event.button.button == SDL_BUTTON_RIGHT) btn = 1;
+                else if (event.button.button == SDL_BUTTON_MIDDLE) btn = 2;
+                else if (event.button.button != SDL_BUTTON_LEFT) break;
+                CefOsrWin::OnMouseButton(event.button.x, event.button.y, btn,
+                                         event.type == SDL_MOUSEBUTTONDOWN, 0);
+                break;
+            }
+#endif
             SendMouseButton(event.button);
             break;
         case SDL_MOUSEWHEEL:
+#if defined(_WIN32) && defined(SAMP_BUILD)
+            if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
+            {
+                CefOsrWin::OnMouseWheel(MouseX, MouseY, event.wheel.x * 120, event.wheel.y * 120, 0);
+                break;
+            }
+#endif
             SendMouseWheel(event.wheel.y);
             break;
         case SDL_CONTROLLERDEVICEADDED:

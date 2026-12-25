@@ -78,6 +78,7 @@ add_executable(gtasa
   "${ROOT}/port/samp/reallife/OmpCefHandshake.cpp"
   "${ROOT}/port/samp/reallife/SampVoiceClient.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefWebView2Win.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefOsrWin.cpp"
 )
 
 target_include_directories(gtasa PRIVATE
@@ -93,6 +94,7 @@ target_include_directories(gtasa PRIVATE
   "${ROOT}/thirdparty/libpng-1.6.34"
   "${ROOT}/thirdparty/mpg123-1.13.3/Mobile"
   "${ROOT}/thirdparty/webview2"
+  "${ROOT}/thirdparty/cef"
   "${ROOT}/thirdparty/opus/include"
   "${ROOT}/port/samp"
   "${ROOT}/port/samp/core"
@@ -153,3 +155,13 @@ add_custom_command(TARGET gtasa POST_BUILD
     "${ROOT}/thirdparty/webview2/WebView2Loader.dll"
     "$<TARGET_FILE_DIR:gtasa>/WebView2Loader.dll"
 )
+
+# Dedicated minimal CEF subprocess executable (<build>/cef/cef_helper.exe)
+add_executable(cef_helper WIN32
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefHelperMain.cpp"
+)
+target_include_directories(cef_helper PRIVATE "${ROOT}/thirdparty/cef")
+set_target_properties(cef_helper PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/cef"
+)
+add_dependencies(gtasa cef_helper)

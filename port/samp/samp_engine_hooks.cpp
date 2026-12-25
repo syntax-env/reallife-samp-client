@@ -109,6 +109,10 @@ void SampHook_OnRender2D() {
     if (g_hooks.on_render_2d) g_hooks.on_render_2d();
 }
 
+void SampHook_OnRenderCef2D(int screenW, int screenH) {
+    if (g_hooks.on_render_cef_2d) g_hooks.on_render_cef_2d(screenW, screenH);
+}
+
 void SampHook_OnRenderRadarGangOverlay(bool fullMap) {
     if (g_hooks.on_render_radar_gang_overlay) g_hooks.on_render_radar_gang_overlay(fullMap);
 }

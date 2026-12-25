@@ -26,6 +26,7 @@ struct SampEngineHooks {
     // Render hooks
     void (*on_render_world)() = nullptr;
     void (*on_render_2d)() = nullptr;
+    void (*on_render_cef_2d)(int screenW, int screenH) = nullptr;
     void (*on_render_radar_gang_overlay)(bool fullMap) = nullptr;
     bool (*on_render_ped)(void *ped) = nullptr;
     void (*on_pre_render_object)(void *obj) = nullptr;
@@ -62,6 +63,7 @@ void SampHook_OnGameProcess();
 void SampHook_OnGameShutdown();
 void SampHook_OnRenderWorld();
 void SampHook_OnRender2D();
+void SampHook_OnRenderCef2D(int screenW, int screenH);
 void SampHook_OnRenderRadarGangOverlay(bool fullMap);
 bool SampHook_OnRenderPed(void *ped);
 void SampHook_OnPreRenderObject(void *obj);

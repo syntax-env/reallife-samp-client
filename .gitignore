@@ -14,3 +14,8 @@ __pycache__/
 
 # the Linux port's data directory (port/linux/setup-data.sh)
 gamedata/
+
+# CEF runtime binaries (only thirdparty/cef/include/ C API headers are tracked)
+thirdparty/cef/*
+!thirdparty/cef/include/
+thirdparty/cef_dl/
