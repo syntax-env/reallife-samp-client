@@ -296,6 +296,7 @@ CheckpointState g_checkpoint;
 RaceCheckpointState g_raceCheckpoint;
 SampWorldPools::SampPickupTriggerFn g_onPickupTrigger = nullptr;
 float g_worldAnimTime = 0.0f;
+SampWorldPools::RemoteMeleeHitCallback g_onRemoteMeleeHit = nullptr;
 bool g_disableRemoteVehCollisions = false;
 
 int g_streamedPlayerCount = 0;
@@ -713,39 +714,56 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
         }
     }
 
-    // Synced SA-MP 1..1844 on-foot animations (skip standard locomotion/idle handled by SetMoveAnim)
+    // Synced SA-MP 1..1844 on-foot animations (skip standard locomotion/idle/facial/fall handled by engine)
     bool playedSyncedAttackAnim = false;
     bool fireJustPressed = ((sync.keys & 4) != 0) && ((slot.lastKeys & 4) == 0);
+    auto isExplicitPedEmote = [](const char *n) -> bool {
+        return strcasecmp(n, "handsup") == 0 ||
+               strcasecmp(n, "cower") == 0 ||
+               strcasecmp(n, "duck_cower") == 0 ||
+               strcasecmp(n, "fucku") == 0 ||
+               strcasecmp(n, "phone_in") == 0 ||
+               strcasecmp(n, "phone_out") == 0 ||
+               strcasecmp(n, "phone_talk") == 0 ||
+               strcasecmp(n, "seat_down") == 0 ||
+               strcasecmp(n, "seat_up") == 0 ||
+               strcasecmp(n, "seat_idle") == 0 ||
+               strcasecmp(n, "xpressscratch") == 0;
+    };
+    auto isMeleeAttackLib = [](const char *l) -> bool {
+        return strcasecmp(l, "SWORD") == 0 || strcasecmp(l, "KNIFE") == 0 ||
+               strcasecmp(l, "BASEBALL") == 0 || strcasecmp(l, "CHAINSAW") == 0 ||
+               strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
+               strncasecmp(l, "FIGHT_", 6) == 0;
+    };
+
     if (sync.animId != slot.lastAnimId || (fireJustPressed && sync.animId != 0)) {
         if (sync.animId != 0) {
             char lib[64] = {}, name[64] = {};
             if (samp::LookupSampAnimById(sync.animId, lib, sizeof(lib), name, sizeof(name))) {
-                bool isDefaultLoco =
-                    (strcasecmp(lib, "PED") == 0 &&
-                     (strncasecmp(name, "IDLE_", 5) == 0 ||
-                      strncasecmp(name, "walk_", 5) == 0 ||
-                      strncasecmp(name, "run_", 4) == 0 ||
-                      strncasecmp(name, "sprint_", 7) == 0 ||
-                      strncasecmp(name, "JUMP_", 5) == 0 ||
-                      strcasecmp(name, "WEAPON_crouch") == 0)) ||
-                    strcasecmp(name, "sword_idle") == 0 ||
-                    strcasecmp(name, "bat_idle") == 0 ||
-                    strcasecmp(name, "fightb_idle") == 0 ||
-                    strcasecmp(name, "idle_csaw") == 0;
+                bool isDefaultLoco = false;
+                if (strcasecmp(lib, "PED") == 0) {
+                    isDefaultLoco = !isExplicitPedEmote(name);
+                } else if (strcasecmp(name, "sword_idle") == 0 ||
+                           strcasecmp(name, "bat_idle") == 0 ||
+                           strcasecmp(name, "fightb_idle") == 0 ||
+                           strcasecmp(name, "idle_csaw") == 0 ||
+                           strcasecmp(name, "fightidle") == 0) {
+                    isDefaultLoco = true;
+                }
+
                 if (!isDefaultLoco) {
-                    uint8_t flagsByte = (uint8_t)((sync.animFlags >> 8) & 0xFF);
-                    bool loop = (flagsByte & 0x01) != 0;
-                    bool lockX = (flagsByte & 0x02) != 0;
-                    bool lockY = (flagsByte & 0x04) != 0;
-                    bool freeze = (flagsByte & 0x08) != 0;
-                    float delta = (float)(sync.animFlags & 0xFF);
-                    if (delta < 1.0f || delta > 20.0f) delta = 4.0f;
-                    ApplyPlayerAnimation(slot.ped, lib, name, delta, loop, lockX, lockY, freeze, 0);
+                    bool isMeleeLib = isMeleeAttackLib(lib);
+                    // Standard SA-MP animFlags uses GTA ABA_FLAG_ISLOOPED (0x0002).
+                    // Never freeze from OnFootSync (only RPC_ApplyAnimation / specialAction freezes),
+                    // and never loop melee attack swings.
+                    bool loop = !isMeleeLib && ((sync.animFlags & 0x0002) != 0);
+                    float delta = isMeleeLib ? 8.0f : 4.0f;
+                    ApplyPlayerAnimation(slot.ped, lib, name, delta, loop, false, false, false, 0);
                     slot.playingSyncedAnim = true;
-                    if (strcasecmp(lib, "SWORD") == 0 || strcasecmp(lib, "KNIFE") == 0 ||
-                        strcasecmp(lib, "BASEBALL") == 0 || strcasecmp(lib, "CHAINSAW") == 0 ||
-                        strcasecmp(lib, "DILDO") == 0 || strcasecmp(lib, "FLOWERS") == 0 ||
-                        strncasecmp(lib, "FIGHT_", 6) == 0) {
+                    POOL_LOGI("Remote pid=%u synced anim %u -> %s:%s (flags=0x%04X)",
+                              playerId, sync.animId, lib, name, sync.animFlags);
+                    if (isMeleeLib) {
                         playedSyncedAttackAnim = true;
                         slot.lastMeleeTime = g_worldAnimTime;
                     }
@@ -762,11 +780,11 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
 
     // Fallback melee swing animation when remote player presses FIRE with melee/unarmed weapon
     // and did not already trigger a weapon attack anim via sync.animId.
-    // Uses direct weapon IFP animations (SWORD:sword_1..4 for Katana, etc.) instead of CTaskSimpleFight,
-    // which stays stuck in MCOMBO_IDLE forever on non-player CCivilianPed instances.
+    bool triggeredFallbackMelee = false;
     if (!playedSyncedAttackAnim && slot.currentWeapon <= 15 && (sync.keys & 4) && !wantDuck &&
         (g_worldAnimTime - slot.lastMeleeTime) >= 0.38f) {
         slot.lastMeleeTime = g_worldAnimTime;
+        triggeredFallbackMelee = true;
         uint8_t idx = slot.meleeComboIdx++;
         const char *lib = "FIGHT_B";
         const char *anim = "fightb_1";
@@ -813,6 +831,35 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
             }
         }
         ApplyPlayerAnimation(slot.ped, lib, anim, 8.0f, false, false, false, false, 0);
+    }
+
+    // Victim-side melee hit check: if this remote player just swung a melee weapon (Katana, Bat,
+    // Fist, etc.) within melee reach while facing the local player, notify SampClient to apply
+    // damage & send TakeDamage (matches standard SA-MP client-authoritative melee damage).
+    if ((playedSyncedAttackAnim || triggeredFallbackMelee) && slot.currentWeapon <= 15 && g_onRemoteMeleeHit) {
+        if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
+            if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
+                CVector ap = slot.ped->GetPosition();
+                CVector lp = localPed->GetPosition();
+                float dx = lp.x - ap.x;
+                float dy = lp.y - ap.y;
+                float dz = lp.z - ap.z;
+                float dist2D = sqrtf(dx * dx + dy * dy);
+                float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
+                               slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
+                               slot.currentWeapon == 15)
+                                  ? 2.25f
+                                  : 1.65f;
+                if (dist2D <= reach && fabsf(dz) < 1.5f) {
+                    float fwdX = -sinf(slot.targetHeading);
+                    float fwdY = cosf(slot.targetHeading);
+                    float dot = (dist2D > 0.05f) ? ((dx * fwdX + dy * fwdY) / dist2D) : 1.0f;
+                    if (dot >= 0.15f) {
+                        g_onRemoteMeleeHit(playerId, slot.currentWeapon);
+                    }
+                }
+            }
+        }
     }
 
     // Update or clear remote gun aiming stance if keys stopped aiming/firing
@@ -2406,11 +2453,15 @@ void UpdateAll(float dt) {
             }
 
             slot.lastMoveState = desired;
-            // Don't stomp over an active synced/melee attack animation (e.g. Katana slash) with SetMoveAnim
-            bool inNamedAnim = slot.playingSyncedAnim ||
-                               ((g_worldAnimTime - slot.lastMeleeTime) < 0.55f) ||
-                               (slot.ped->GetPedIntelligence() &&
-                                slot.ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+            // Don't stomp over an active synced/melee attack animation (e.g. Katana slash) with SetMoveAnim.
+            // Auto-clear playingSyncedAnim once the non-looped named anim task finishes naturally.
+            bool hasNamedAnimTask = (slot.ped->GetPedIntelligence() &&
+                                     slot.ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+            if (slot.playingSyncedAnim && !hasNamedAnimTask && slot.specialAction < 5 &&
+                (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
+                slot.playingSyncedAnim = false;
+            }
+            bool inNamedAnim = hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.45f);
             if (!inNamedAnim) {
                 slot.ped->SetMoveState((eMoveState)desired);
                 slot.ped->SetMoveAnim();
@@ -2844,6 +2895,10 @@ void DestroyPickup(int32_t pickupId) {
 CPed *GetRemotePlayerPed(uint16_t playerId) {
     if (playerId >= kMaxPlayers) return nullptr;
     return GetValidPed(g_players[playerId]);
+}
+
+void SetRemoteMeleeHitCallback(RemoteMeleeHitCallback cb) {
+    g_onRemoteMeleeHit = cb;
 }
 
 void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,

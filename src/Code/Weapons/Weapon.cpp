@@ -1056,7 +1056,20 @@ bool8 CWeapon::GenerateDamageEvent(CPed *pHitPed, CEntity *pEntity, eWeaponType 
         return true;
 
     if (!event.AffectsPed(pHitPed))
+    {
+#ifdef SAMP_BUILD
+        // Remote SA-MP player peds have bNotDamagedByMelee/Bullets=1 so local GTA physics
+        // cannot kill them locally, but we still report local player melee/collision hits to SA-MP.
+        if (pEntity &&
+            (pEntity == FindPlayerPed(-1) ||
+             (pEntity->GetType() == ENTITY_TYPE_VEHICLE && ((CVehicle *)pEntity)->pDriver == FindPlayerPed(-1))) &&
+            pHitPed != FindPlayerPed(-1))
+        {
+            SampHook_OnPedDamage(pHitPed, pEntity, (int)WeaponType, (int)PieceType, (float)WeaponDamage);
+        }
+#endif
         return false;
+    }
 
     if (FindPlayerPed(-1) == pEntity)
         CCrime::ReportCrime(CRIME_HIT_PED, pHitPed, (CPed *)pEntity);

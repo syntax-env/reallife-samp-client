@@ -243,6 +243,10 @@ void SetPickupCallback(SampPickupTriggerFn fn);
 void CreatePickup(int32_t pickupId, int32_t modelId, int32_t type, float x, float y, float z);
 void DestroyPickup(int32_t pickupId);
 
+// Remote player melee hit callback (notifies SampClient when a remote player's melee swing hits local player)
+using RemoteMeleeHitCallback = void (*)(uint16_t attackerId, uint8_t weaponId);
+void SetRemoteMeleeHitCallback(RemoteMeleeHitCallback cb);
+
 // Player Animations (direct CAnimManager + CTaskSimpleRunNamedAnim)
 void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                           float fDelta, bool loop, bool lockX, bool lockY, bool freeze, uint32_t timeMs);

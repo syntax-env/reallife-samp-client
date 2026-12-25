@@ -968,23 +968,25 @@ static void SendLocalSync() {
     }
 
     // Current SA-MP 1..1844 animation ID + flags:
-    // Iterate ALL active anim associations (not just the first, which is usually PED:IDLE_STANCE
-    // or PED:run_player) so Katana / melee attacks (SWORD:sword_1..4, KNIFE:*, BASEBALL:*,
-    // FIGHT_B:*) and partial/scripted anims are sent to remote players instead of idle/locomotion.
+    // Only send explicit non-PED action/attack/emote animations (e.g. SWORD:sword_1..4, KNIFE:*,
+    // BASEBALL:*, FIGHT_B:*, DANCING:*, etc.) or an active scripted CTaskSimpleRunNamedAnim.
+    // Never send facial/ambient/fall/turn/stance PED associations so standing players always
+    // transmit clean PED:idle_stance (1189) instead of random animations.
     if (ped->m_pRwObject) {
+        bool hasScriptedNamedAnim =
+            (ped->GetPedIntelligence() &&
+             ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+
         CAnimBlendAssociation *bestAction = nullptr;
         uint16_t bestActionId = 0;
         float bestActionBlend = -1.0f;
 
-        CAnimBlendAssociation *bestBase = nullptr;
-        uint16_t bestBaseId = 0;
-        float bestBaseBlend = -1.0f;
-
         for (CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject);
              assoc != nullptr;
              assoc = RpAnimBlendGetNextAssociation(assoc)) {
+            if (assoc->IsFlagSet(ABA_FLAG_FACIAL)) continue;
             float blend = assoc->GetBlendAmount();
-            if (blend <= 0.01f) continue;
+            if (blend <= 0.15f) continue;
             CAnimBlendHierarchy *hier = assoc->GetAnimHierarchy();
             if (!hier) continue;
             int32 blkIdx = hier->GetAnimBlock();
@@ -995,49 +997,48 @@ static void SendLocalSync() {
             uint16_t sampAnimId = samp::FindSampAnimIdByBlockAndHash(blk->m_name, hier->GetHashKey());
             if (sampAnimId == 0) continue;
 
-            bool isBaseLoco = false;
             char lib[64] = {}, name[64] = {};
-            if (samp::LookupSampAnimById(sampAnimId, lib, sizeof(lib), name, sizeof(name))) {
-                if (strcasecmp(lib, "PED") == 0 &&
-                    (strncasecmp(name, "IDLE_", 5) == 0 ||
-                     strncasecmp(name, "walk_", 5) == 0 ||
-                     strncasecmp(name, "run_", 4) == 0 ||
-                     strncasecmp(name, "sprint_", 7) == 0 ||
-                     strcasecmp(name, "WEAPON_crouch") == 0)) {
-                    isBaseLoco = true;
-                } else if (strcasecmp(name, "sword_idle") == 0 ||
-                           strcasecmp(name, "bat_idle") == 0 ||
-                           strcasecmp(name, "fightb_idle") == 0 ||
-                           strcasecmp(name, "idle_csaw") == 0) {
-                    isBaseLoco = true;
+            if (!samp::LookupSampAnimById(sampAnimId, lib, sizeof(lib), name, sizeof(name))) continue;
+
+            bool isIdleOrLoco = false;
+            if (strcasecmp(lib, "PED") == 0) {
+                // Only sync PED:* anims when an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
+                if (!hasScriptedNamedAnim ||
+                    strncasecmp(name, "idle", 4) == 0 ||
+                    strncasecmp(name, "woman_", 6) == 0 ||
+                    strncasecmp(name, "walk_", 5) == 0 ||
+                    strncasecmp(name, "run_", 4) == 0 ||
+                    strncasecmp(name, "sprint_", 7) == 0 ||
+                    strncasecmp(name, "jog_", 4) == 0 ||
+                    strncasecmp(name, "jump_", 5) == 0 ||
+                    strncasecmp(name, "fall_", 5) == 0 ||
+                    strncasecmp(name, "fac", 3) == 0 ||
+                    strncasecmp(name, "turn_", 5) == 0 ||
+                    strcasecmp(name, "weapon_crouch") == 0) {
+                    isIdleOrLoco = true;
                 }
+            } else if (strcasecmp(name, "sword_idle") == 0 ||
+                       strcasecmp(name, "bat_idle") == 0 ||
+                       strcasecmp(name, "fightb_idle") == 0 ||
+                       strcasecmp(name, "idle_csaw") == 0 ||
+                       strcasecmp(name, "fightidle") == 0) {
+                isIdleOrLoco = true;
             }
 
-            if (!isBaseLoco) {
-                if (blend > bestActionBlend) {
-                    bestAction = assoc;
-                    bestActionId = sampAnimId;
-                    bestActionBlend = blend;
-                }
-            } else {
-                if (blend > bestBaseBlend) {
-                    bestBase = assoc;
-                    bestBaseId = sampAnimId;
-                    bestBaseBlend = blend;
-                }
+            if (!isIdleOrLoco && blend > bestActionBlend) {
+                bestAction = assoc;
+                bestActionId = sampAnimId;
+                bestActionBlend = blend;
             }
         }
 
-        CAnimBlendAssociation *chosen = bestAction ? bestAction : bestBase;
-        uint16_t chosenId = bestAction ? bestActionId : bestBaseId;
-        if (chosen && chosenId != 0) {
-            uint8_t flagsByte = 0;
-            if (chosen->IsFlagSet(ABA_FLAG_ISLOOPED)) flagsByte |= 0x01;
-            if (chosen->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) flagsByte |= 0x02;
-            if (chosen->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) flagsByte |= 0x04;
-            if (!chosen->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) flagsByte |= 0x08;
-            uint16_t animFlags = (uint16_t)(4 | ((uint16_t)flagsByte << 8));
-            sync.dwAnimation = (uint32_t)chosenId | ((uint32_t)animFlags << 16);
+        if (bestAction && bestActionId != 0) {
+            uint16_t animFlags = 0x8004;
+            if (bestAction->IsFlagSet(ABA_FLAG_ISLOOPED)) animFlags |= 0x0002;
+            sync.dwAnimation = (uint32_t)bestActionId | ((uint32_t)animFlags << 16);
+        } else {
+            // Standard SA-MP 0.3.7 standing idle (PED:idle_stance = 1189, flags = 0x8004)
+            sync.dwAnimation = 1189u | (0x8004u << 16);
         }
     }
 
@@ -1170,10 +1171,17 @@ static void OnBulletImpact(void *hitEntityPtr, int weaponId,
                 bul.vecOffsets[0] = hx - ep.x;
                 bul.vecOffsets[1] = hy - ep.y;
                 bul.vecOffsets[2] = hz - ep.z;
-                bool sameTeam = (g_localTeam != 255 && SampWorldPools::GetRemotePlayerTeam(pid) == g_localTeam);
-                if (!sameTeam) {
-                    SendGiveTakeDamage(false, pid, GetWeaponSampDamage(wid), wid, EstimateBodyPart(hz, ep.z));
-                }
+                // Always report GiveDamage to server (RP servers commonly use team=0 for all players).
+                float dmg = GetWeaponSampDamage(wid);
+                uint32_t bp = EstimateBodyPart(hz, ep.z);
+                SendGiveTakeDamage(false, pid, dmg, wid, bp);
+                // Visual blood feedback on the hit remote player
+                CVector bPos(hx, hy, hz);
+                CVector bDir(hx - ox, hy - oy, hz - oz);
+                float dLen = bDir.Magnitude();
+                if (dLen > 0.01f) bDir *= (0.35f / dLen);
+                g_fx.AddBlood(bPos, bDir, 10, ((CPed *)hitEnt)->m_lightingFromCollision);
+                SAMP_LOGI("Bullet HIT pid=%u wpn=%u dmg=%.1f bp=%u", pid, wid, dmg, bp);
             } else {
                 uint16_t aid = SampWorldPools::FindActorId((CPed *)hitEnt);
                 if (aid != 0xFFFF) {
@@ -1263,13 +1271,56 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
 
     uint16_t pid = SampWorldPools::FindPlayerId(victim);
     if (pid == 0xFFFF) return;
-    if (g_localTeam != 255 && SampWorldPools::GetRemotePlayerTeam(pid) == g_localTeam) return;
 
     float dmg = (damageFactor > 0.0f) ? (damageFactor * 0.33f) : GetWeaponSampDamage((uint8_t)weaponId);
     if (dmg < 1.0f) dmg = GetWeaponSampDamage((uint8_t)weaponId);
     if (dmg > 100.0f) dmg = 100.0f;
     uint32_t bp = (hitZone >= 3 && hitZone <= 9) ? (uint32_t)hitZone : 3;
     SendGiveTakeDamage(false, pid, dmg, (uint32_t)weaponId, bp);
+    // Blood feedback on melee hit against remote player
+    CVector vp = victim->GetPosition();
+    CVector lp = localPed->GetPosition();
+    CVector dir(vp.x - lp.x, vp.y - lp.y, 0.15f);
+    float dLen = dir.Magnitude();
+    if (dLen > 0.01f) dir *= (0.3f / dLen);
+    CVector bPos(vp.x, vp.y, vp.z + 0.2f);
+    g_fx.AddBlood(bPos, dir, 12, victim->m_lightingFromCollision);
+    SAMP_LOGI("Melee/Ped HIT pid=%u wpn=%d dmg=%.1f bp=%u", pid, weaponId, dmg, bp);
+}
+
+static void OnRemoteMeleeHitLocal(uint16_t attackerId, uint8_t weaponId) {
+    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) return;
+    // FiveM knife damage is applied authoritatively server-side via rl_fivem_knife.inc
+    if (weaponId == WEAPONTYPE_KNIFE) return;
+    bool sameTeam = (g_localTeam != 255 && g_localTeam != 0 &&
+                     SampWorldPools::GetRemotePlayerTeam(attackerId) == g_localTeam);
+    if (sameTeam) return;
+
+    CPlayerPed *ped = GetLocalPed();
+    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle) return;
+
+    float dmg = GetWeaponSampDamage(weaponId);
+    g_lastDamagerId = attackerId;
+    g_lastDamageReason = weaponId;
+    g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
+    SendGiveTakeDamage(true, attackerId, dmg, weaponId, 3);
+    if (ped->m_nArmour > 0.0f) {
+        float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
+        ped->m_nArmour -= absorbed;
+        dmg -= absorbed;
+    }
+    if (dmg > 0.0f) {
+        ped->m_nHealth -= dmg;
+        if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
+    }
+    g_prevLocalHealth = ped->m_nHealth;
+    g_prevLocalArmour = ped->m_nArmour;
+    CVector lp = ped->GetPosition();
+    CVector bPos(lp.x, lp.y, lp.z + 0.25f);
+    CVector bDir(0.0f, 0.0f, 0.15f);
+    g_fx.AddBlood(bPos, bDir, 12, ped->m_lightingFromCollision);
+    SAMP_LOGI("Took melee hit from pid=%u wpn=%u -> hp=%.1f ar=%.1f",
+              attackerId, weaponId, ped->m_nHealth, ped->m_nArmour);
 }
 
 // FiveM-style 2-hit knife combat (cross-platform: PC LMB + Mobile normal Attack button)
@@ -1379,9 +1430,11 @@ static void HandleIncomingBulletSync(Packet *pkt) {
         }
     }
 
-    // If this bullet hit the local player, apply damage & notify server via TakeDamage
+    // If this bullet hit the local player, apply damage & notify server via TakeDamage.
+    // Note: treat team 0 and 255 as non-team (RP servers commonly pass team=0 in SetSpawnInfo).
     if (bul.byteHitType == 1 && bul.wHitID == g_localPlayerId && g_spawned) {
-        bool sameTeam = (g_localTeam != 255 && SampWorldPools::GetRemotePlayerTeam(shooterId) == g_localTeam);
+        bool sameTeam = (g_localTeam != 255 && g_localTeam != 0 &&
+                         SampWorldPools::GetRemotePlayerTeam(shooterId) == g_localTeam);
         if (!sameTeam) {
             if (CPlayerPed *ped = GetLocalPed()) {
                 float dmg = GetWeaponSampDamage(bul.byteWeaponID);
@@ -1401,6 +1454,8 @@ static void HandleIncomingBulletSync(Packet *pkt) {
                 }
                 g_prevLocalHealth = ped->m_nHealth;
                 g_prevLocalArmour = ped->m_nArmour;
+                SAMP_LOGI("Took bullet from pid=%u wpn=%u -> hp=%.1f ar=%.1f",
+                          shooterId, bul.byteWeaponID, ped->m_nHealth, ped->m_nArmour);
             }
         }
     }
@@ -1571,8 +1626,8 @@ static void RPC_OnSetSpawnInfo(RPCParameters *params) {
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     bs.Read((char *)&g_spawnInfo, sizeof(PlayerSpawnInfo));
     g_hasSpawnInfo = true;
-    SAMP_LOGI("RPC_ScrSetSpawnInfo: skin=%d pos=(%.1f, %.1f, %.1f)",
-              g_spawnInfo.iSkin, g_spawnInfo.vecPos[0], g_spawnInfo.vecPos[1], g_spawnInfo.vecPos[2]);
+    SAMP_LOGI("RPC_ScrSetSpawnInfo: skin=%d team=%u pos=(%.1f, %.1f, %.1f)",
+              g_spawnInfo.iSkin, g_spawnInfo.byteTeam, g_spawnInfo.vecPos[0], g_spawnInfo.vecPos[1], g_spawnInfo.vecPos[2]);
 }
 
 static void RPC_OnSpawnPlayer(RPCParameters *) {
@@ -3088,12 +3143,16 @@ static void HandleIncomingPlayerSync(Packet *pkt) {
     }
 
     bool hasAnim = false;
-    bs.Read(hasAnim);
-    if (hasAnim) {
-        uint32_t dwAnim = 0;
-        bs.Read(dwAnim);
-        sync.animId = (uint16_t)(dwAnim & 0xFFFF);
-        sync.animFlags = (uint16_t)((dwAnim >> 16) & 0xFFFF);
+    if (bs.GetNumberOfUnreadBits() >= 1) {
+        bs.Read(hasAnim);
+        if (hasAnim && bs.GetNumberOfUnreadBits() >= 32) {
+            uint16_t animId = 0;
+            uint16_t animFlags = 0;
+            bs.Read(animId);
+            bs.Read(animFlags);
+            sync.animId = animId;
+            sync.animFlags = animFlags;
+        }
     }
 
     SampWorldPools::ApplyRemoteOnFootSync(playerId, sync);
@@ -3813,6 +3872,7 @@ void RegisterClientHooks() {
     h.on_game_shutdown = OnGameShutdown;
     h.on_bullet_impact = OnBulletImpact;
     h.on_ped_damage = OnPedDamage;
+    SampWorldPools::SetRemoteMeleeHitCallback(OnRemoteMeleeHitLocal);
 }
 
 void OnRawKey(int vkCode, bool pressed) {
