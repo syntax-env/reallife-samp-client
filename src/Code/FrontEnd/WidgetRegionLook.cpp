@@ -55,6 +55,13 @@ void CWidgetRegionLook::Update()
     if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD)
         m_fTapHoldTime = 0.0f;
 
+#ifdef SAMP_BUILD
+    // On foot in SA-MP PvP, holding the look area to aim/track enemies should never trigger
+    // the 0.5s singleplayer 180-degree look-behind camera flip.
+    if (!FindPlayerVehicle(-1, false))
+        m_fTapHoldTime = 0.0f;
+#endif
+
     // holding the region (where nothing above cancels the hold) looks back until the touch ends
     if (m_fTapHoldTime > 0.5f)
         m_bLookBack = true;

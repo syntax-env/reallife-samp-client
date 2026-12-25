@@ -36,6 +36,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Audio/AudioEngine.h"
 #include "Code/Audio/PC/GameAudioEvents.h"
 #include "Code/Collision/ColPoint.h"
+#include "Code/Control/gamelogic.h"
 #include "Code/Control/stuntjump.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/Clock.h"
@@ -51,6 +52,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Effects/fx.h"
 #include "Code/FrontEnd/Radar.h"
 #include "Code/FrontEnd/TouchInterface.h"
+#include "Code/FrontEnd/Widget.h"
 #include "Code/Maths/Quaternion.h"
 #include "Code/Objects/Object.h"
 #include "Code/Peds/PedIntelligence.h"
@@ -65,6 +67,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
 #include "Code/skeleton/skeleton.h"
+#include "OSWrapper/OS_BASE/LIB/LIBInput.h"
 
 #include "pools/SampAnimTable.h"
 #include "pools/SampWorldPools.h"
@@ -163,6 +166,9 @@ uint32_t g_syncCounter = 0;
 uint16_t g_lastVehicleId = 0xFFFF;
 bool g_wasDead = false;
 uint32_t g_deathFrame = 0;
+uint32_t g_deathMs = 0;
+float g_envDmgAccum = 0.0f;
+uint16_t g_lastOnFootKeys = 0;
 bool g_serverControllable = true;
 bool g_cefControlsLocked = false;
 uint8_t g_lastWeaponId = 0;
@@ -318,6 +324,12 @@ static void ApplyPlayerSkin(int32_t skinId) {
     CPlayerPed *ped = GetLocalPed();
     if (!ped || skinId < 0 || skinId > 311) return;
     if (skinId == 74) skinId = 0;  // invalid GTA:SA ped slot
+    if (ped->GetModelIndex() == skinId && ped->m_pRwObject) {
+        if (SampHook_UseCJWalk()) {
+            ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+        }
+        return;
+    }
     if (!CStreaming::HasModelLoaded(skinId)) {
         if (!CStreaming::HasValidStreamEntry(skinId)) {
             SAMP_LOGW("Skin model %d has no valid stream entry, keeping current skin", skinId);
@@ -327,7 +339,20 @@ static void ApplyPlayerSkin(int32_t skinId) {
         CStreaming::LoadAllRequestedModels(true);
     }
     if (CStreaming::HasModelLoaded(skinId)) {
+        eWeaponType curWpn = ped->GetWeapon() ? ped->GetWeapon()->m_eWeaponType : WEAPONTYPE_UNARMED;
+        ped->RemoveWeaponModel(-1);
+        ped->DeleteRwObject();
+        ped->m_nModelIndex = -1;
         ped->SetModelIndex((uint32)skinId);
+        if (SampHook_UseCJWalk()) {
+            ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+        }
+        if (curWpn != WEAPONTYPE_UNARMED) {
+            CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(curWpn, 1);
+            if (wi && wi->GetModelId() > 0 && CStreaming::HasModelLoaded(wi->GetModelId())) {
+                ped->AddWeaponModel(wi->GetModelId());
+            }
+        }
         SAMP_LOGI("Applied local player skin=%d", skinId);
     } else {
         SAMP_LOGW("Skin model %d failed to stream", skinId);
@@ -411,6 +436,14 @@ static void PerformLocalSpawn() {
         return;
     }
 
+    if (ped->GetPedState() == PED_DEAD || ped->GetPedState() == PED_DIE || !ped->IsAlive()) {
+        ped->SetInitialState(false);
+        ped->SetUsesCollision(true);
+    }
+    CWorld::Players[0].PlayerState = CPlayerInfo::PLAYERSTATE_PLAYING;
+    CGameLogic::GameState = CGameLogic::GAMESTATE_PLAYING;
+    SampWorldPools::ClearPlayerAnimations(ped);
+
     ApplyPlayerSkin(g_spawnInfo.iSkin);
     ApplyPlayerPos(g_spawnInfo.vecPos[0], g_spawnInfo.vecPos[1], g_spawnInfo.vecPos[2] + 0.5f);
     ApplyPlayerHeadingDeg(g_spawnInfo.fRotation);
@@ -418,6 +451,7 @@ static void PerformLocalSpawn() {
     ped->m_nArmour = 0.0f;
     g_prevLocalHealth = 100.0f;
     g_prevLocalArmour = 0.0f;
+    g_envDmgAccum = 0.0f;
     ped->ClearWeapons();
     for (int i = 0; i < 3; ++i) {
         if (g_spawnInfo.iSpawnWeapons[i] > 0) {
@@ -553,9 +587,16 @@ static void PackOnFootKeys(CPed *ped, uint16_t &lr, uint16_t &ud, uint16_t &keys
         keys |= 4;                                      // KEY_FIRE
     }
     if (pad->GetSprint(0)) keys |= 8;                   // KEY_SPRINT
-    if (pad->GetExitVehicle()) keys |= 16;              // KEY_SECONDARY_ATTACK
+    // On mobile, avoid calling pad->GetExitVehicle() unconditionally because it passes
+    // nFrameCount=1 to CTouchInterface, forcing a ghost car-enter button visible every 40ms.
+    {
+        CWidget *enterCarW = CTouchInterface::GetWidget(CTouchInterface::WIDGET_ENTER_CAR);
+        bool allowExitPoll = (pad->NewState.ButtonTriangle != 0) || (enterCarW && enterCarW->GetEnabled());
+        if (allowExitPoll && pad->GetExitVehicle()) keys |= 16; // KEY_SECONDARY_ATTACK
+    }
     if (pad->GetJump()) keys |= 32;                     // KEY_JUMP
-    if (pad->GetTarget(false)) keys |= 128;             // KEY_HANDBRAKE / AIM
+    // CPad::GetTarget(false) always returns false in GTA:SA Mobile; use TheCamera.IsTargetingActive()
+    if (TheCamera.IsTargetingActive() || pad->GetTarget(true)) keys |= 128; // KEY_HANDBRAKE / AIM
     if (pad->GetDuck()) keys |= 2;                      // KEY_CROUCH
     if (pad->GetPedWalk()) keys |= 1024;                // KEY_WALK
     if (pad->GetLookLeft(false)) keys |= 256;           // KEY_LOOK_LEFT
@@ -747,11 +788,11 @@ static void SendPassengerSync(CPlayerPed *ped, CVehicle *veh, uint16_t vehId, ui
     uint8_t exKeys = ConsumeAdditionalKeys();
     uint8_t driveBy = (ped->GetPedIntelligence() &&
                        ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY)) ? 1 : 0;
-    // SA-MP PASSENGER_SYNC_DATA: 16-bit packed (seat:2 | driveBy:2 | weapon:6 | exKey:2)
-    uint16_t packed = (uint16_t)((seatId & 0x03) | ((driveBy & 0x03) << 2) |
-                                 ((wpnType & 0x3F) << 4) | ((exKeys & 0x03) << 10));
-    sync.seatFlags = (uint8_t)(packed & 0xFF);
-    sync.currentWeapon = (uint8_t)((packed >> 8) & 0xFF);
+    // SA-MP 0.3.7 PASSENGER_SYNC_DATA wire bit layout:
+    //   seatFlags:     bits 0..5 = seatId (6b), bit 6 = driveBy (1b), bit 7 = cuffed (1b)
+    //   currentWeapon: bits 0..5 = weaponId (6b), bits 6..7 = additionalKey (2b)
+    sync.seatFlags = (uint8_t)((seatId & 0x3F) | ((driveBy & 0x01) << 6));
+    sync.currentWeapon = (uint8_t)((wpnType & 0x3F) | ((exKeys & 0x03) << 6));
     PackOnFootKeys(ped, sync.lrAnalog, sync.udAnalog, sync.keys);
 
     float hp = ped->m_nHealth;
@@ -897,6 +938,7 @@ static void SendLocalSync() {
 
     OnFootSyncData sync{};
     PackOnFootKeys(ped, sync.lrAnalog, sync.udAnalog, sync.wKeys);
+    g_lastOnFootKeys = sync.wKeys;
     const CVector &pos = ped->GetPosition();
     sync.vecPos[0] = pos.x;
     sync.vecPos[1] = pos.y;
@@ -1002,8 +1044,9 @@ static void SendLocalSync() {
 
             bool isIdleOrLoco = false;
             if (strcasecmp(lib, "PED") == 0) {
-                // Only sync PED:* anims when an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
-                if (!hasScriptedNamedAnim ||
+                bool isClimbOrSwim = (strncasecmp(name, "climb_", 6) == 0 || strncasecmp(name, "swim_", 5) == 0);
+                // Only sync PED:* anims when climb/swim or an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
+                if (!isClimbOrSwim && (!hasScriptedNamedAnim ||
                     strncasecmp(name, "idle", 4) == 0 ||
                     strncasecmp(name, "woman_", 6) == 0 ||
                     strncasecmp(name, "walk_", 5) == 0 ||
@@ -1014,12 +1057,17 @@ static void SendLocalSync() {
                     strncasecmp(name, "fall_", 5) == 0 ||
                     strncasecmp(name, "fac", 3) == 0 ||
                     strncasecmp(name, "turn_", 5) == 0 ||
-                    strcasecmp(name, "weapon_crouch") == 0) {
+                    strcasecmp(name, "weapon_crouch") == 0)) {
                     isIdleOrLoco = true;
                 }
             } else if (strcasecmp(name, "sword_idle") == 0 ||
                        strcasecmp(name, "bat_idle") == 0 ||
                        strcasecmp(name, "fightb_idle") == 0 ||
+                       strcasecmp(name, "fightc_idle") == 0 ||
+                       strcasecmp(name, "fightd_idle") == 0 ||
+                       strcasecmp(name, "fighte_idle") == 0 ||
+                       strcasecmp(name, "knife_idle") == 0 ||
+                       strcasecmp(name, "knife_part") == 0 ||
                        strcasecmp(name, "idle_csaw") == 0 ||
                        strcasecmp(name, "fightidle") == 0) {
                 isIdleOrLoco = true;
@@ -1034,7 +1082,8 @@ static void SendLocalSync() {
 
         if (bestAction && bestActionId != 0) {
             uint16_t animFlags = 0x8004;
-            if (bestAction->IsFlagSet(ABA_FLAG_ISLOOPED)) animFlags |= 0x0002;
+            // SA-MP 0.3.7 wire animFlags: high byte bit 0 (0x0100) is loop (low byte is frameDelta).
+            if (bestAction->IsFlagSet(ABA_FLAG_ISLOOPED)) animFlags |= 0x0100;
             sync.dwAnimation = (uint32_t)bestActionId | ((uint32_t)animFlags << 16);
         } else {
             // Standard SA-MP 0.3.7 standing idle (PED:idle_stance = 1189, flags = 0x8004)
@@ -1133,7 +1182,8 @@ static void SendAimSync() {
         }
     }
     aim.byteWeaponState = wState;
-    float aspect = (RsGlobal.screenHeight > 0) ? ((float)RsGlobal.screenWidth / (float)RsGlobal.screenHeight) : 1.777f;
+    // SA-MP 0.3.7 AimSync bAspectRatio encodes (height / width) * 255 (e.g. 16:9 -> ~143)
+    float aspect = (RsGlobal.screenWidth > 0) ? ((float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth) : 0.5625f;
     int arByte = (int)(aspect * 255.0f);
     if (arByte < 0) arByte = 0;
     if (arByte > 255) arByte = 255;
@@ -1272,7 +1322,8 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
     uint16_t pid = SampWorldPools::FindPlayerId(victim);
     if (pid == 0xFFFF) return;
 
-    float dmg = (damageFactor > 0.0f) ? (damageFactor * 0.33f) : GetWeaponSampDamage((uint8_t)weaponId);
+    float dmg = (weaponId <= 15) ? GetWeaponSampDamage((uint8_t)weaponId)
+                                 : ((damageFactor > 0.0f) ? (damageFactor * 0.33f) : GetWeaponSampDamage((uint8_t)weaponId));
     if (dmg < 1.0f) dmg = GetWeaponSampDamage((uint8_t)weaponId);
     if (dmg > 100.0f) dmg = 100.0f;
     uint32_t bp = (hitZone >= 3 && hitZone <= 9) ? (uint32_t)hitZone : 3;
@@ -1290,19 +1341,23 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
 
 static void OnRemoteMeleeHitLocal(uint16_t attackerId, uint8_t weaponId) {
     if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) return;
-    // FiveM knife damage is applied authoritatively server-side via rl_fivem_knife.inc
-    if (weaponId == WEAPONTYPE_KNIFE) return;
     bool sameTeam = (g_localTeam != 255 && g_localTeam != 0 &&
                      SampWorldPools::GetRemotePlayerTeam(attackerId) == g_localTeam);
     if (sameTeam) return;
+
+    // Record last attacker even for FiveM Knife so when server-side rl_fivem_knife.inc
+    // applies lethal SetPlayerHealth(0), RPC_Death attributes the kill to the stabber (not suicide).
+    g_lastDamagerId = attackerId;
+    g_lastDamageReason = weaponId;
+    g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
+
+    // FiveM knife damage is applied authoritatively server-side via rl_fivem_knife.inc
+    if (weaponId == WEAPONTYPE_KNIFE) return;
 
     CPlayerPed *ped = GetLocalPed();
     if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle) return;
 
     float dmg = GetWeaponSampDamage(weaponId);
-    g_lastDamagerId = attackerId;
-    g_lastDamageReason = weaponId;
-    g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
     SendGiveTakeDamage(true, attackerId, dmg, weaponId, 3);
     if (ped->m_nArmour > 0.0f) {
         float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
@@ -1334,7 +1389,7 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
         return;
     }
     CPlayerPed *ped = GetLocalPed();
-    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle) {
+    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle || ped->m_nPedFlags.bIsDucking) {
         g_prevKnifeAttackHeld = false;
         return;
     }
@@ -1393,6 +1448,17 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
         ped->m_vecMoveSpeed.y = ny * 0.22f;
     }
 
+    // Abort any GTA melee fight task on the secondary slot so it doesn't battle our lunge-stab anim
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        CTaskManager *tm = intel->GetTaskManager();
+        if (CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK)) {
+            if (sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_FIGHT) {
+                sec->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+                tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
+            }
+        }
+    }
+
     // Crisp alternating lunge-stab animation with fast recovery (no stiff freeze)
     const char *stabAnim = (g_knifeComboToggle++ & 1) ? "knife_1" : "knife_3";
     SampWorldPools::ApplyPlayerAnimation(ped, "KNIFE", stabAnim, 8.0f, false, true, true, false, 340);
@@ -1418,9 +1484,11 @@ static void HandleIncomingBulletSync(Packet *pkt) {
     uint8_t pktId = 0;
     uint16_t shooterId = 0;
     SampBulletSyncData bul{};
-    bs.Read(pktId);
-    bs.Read(shooterId);
-    bs.Read((char *)&bul, sizeof(SampBulletSyncData));
+    if (!bs.Read(pktId) || !bs.Read(shooterId) || !bs.Read((char *)&bul, sizeof(SampBulletSyncData))) return;
+    if (!isfinite(bul.vecOrigin[0]) || !isfinite(bul.vecOrigin[1]) || !isfinite(bul.vecOrigin[2]) ||
+        !isfinite(bul.vecHitPos[0]) || !isfinite(bul.vecHitPos[1]) || !isfinite(bul.vecHitPos[2])) {
+        return;
+    }
     RealLifeProtocols::AddBulletTracer(bul.vecOrigin[0], bul.vecOrigin[1], bul.vecOrigin[2],
                                        bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2], 0xFF5533FF);
 
@@ -1432,11 +1500,12 @@ static void HandleIncomingBulletSync(Packet *pkt) {
 
     // If this bullet hit the local player, apply damage & notify server via TakeDamage.
     // Note: treat team 0 and 255 as non-team (RP servers commonly pass team=0 in SetSpawnInfo).
-    if (bul.byteHitType == 1 && bul.wHitID == g_localPlayerId && g_spawned) {
+    if (bul.byteHitType == 1 && bul.wHitID == g_localPlayerId && g_spawned && !g_wasDead) {
         bool sameTeam = (g_localTeam != 255 && g_localTeam != 0 &&
                          SampWorldPools::GetRemotePlayerTeam(shooterId) == g_localTeam);
         if (!sameTeam) {
             if (CPlayerPed *ped = GetLocalPed()) {
+                if (ped->m_nHealth <= 0.0f) return;
                 float dmg = GetWeaponSampDamage(bul.byteWeaponID);
                 uint32_t bodyPart = EstimateBodyPart(bul.vecHitPos[2], ped->GetPosition().z);
                 g_lastDamagerId = shooterId;
@@ -1454,6 +1523,11 @@ static void HandleIncomingBulletSync(Packet *pkt) {
                 }
                 g_prevLocalHealth = ped->m_nHealth;
                 g_prevLocalArmour = ped->m_nArmour;
+                CVector hitPos(bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2]);
+                CVector bDir(bul.vecHitPos[0] - bul.vecOrigin[0], bul.vecHitPos[1] - bul.vecOrigin[1], 0.15f);
+                float dLen = bDir.Magnitude();
+                if (dLen > 0.01f) bDir *= (0.3f / dLen);
+                g_fx.AddBlood(hitPos, bDir, 10, ped->m_lightingFromCollision);
                 SAMP_LOGI("Took bullet from pid=%u wpn=%u -> hp=%.1f ar=%.1f",
                           shooterId, bul.byteWeaponID, ped->m_nHealth, ped->m_nArmour);
             }
@@ -1971,8 +2045,8 @@ static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listI
         return;
     }
     const char *txt = inputText ? inputText : "";
-    uint8_t txtLen = (uint8_t)strlen(txt);
-    if (txtLen > 128) txtLen = 128;
+    size_t rawLen = strlen(txt);
+    uint8_t txtLen = (rawLen > 128) ? 128 : (uint8_t)rawLen;
 
     RakNet::BitStream bs;
     bs.Write(dialogId);
@@ -2022,12 +2096,13 @@ static void SendChatOrCommand(const char *text) {
         g_rakClient->RPC(&RPC_ServerCommand, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
         SAMP_LOGI("Sent RPC_ServerCommand: %s", text);
     } else {
-        uint8_t len = (uint8_t)strlen(text);
+        size_t rawLen = strlen(text);
+        uint8_t len = (rawLen > 144) ? 144 : (uint8_t)rawLen;
         RakNet::BitStream bs;
         bs.Write(len);
         bs.Write(text, len);
         g_rakClient->RPC(&RPC_Chat, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
-        SAMP_LOGI("Sent RPC_Chat: %s", text);
+        SAMP_LOGI("Sent RPC_Chat: %.*s", (int)len, text);
     }
 }
 
@@ -2073,9 +2148,10 @@ static void RPC_OnServerQuit(RPCParameters *params) {
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     uint16_t playerId = 0;
     uint8_t reason = 0;
-    bs.Read(playerId);
+    if (!bs.Read(playerId)) return;
     bs.Read(reason);
     SampWorldPools::OnServerQuit(playerId);
+    RealLifeProtocols::OnRemotePlayerQuit(playerId);
 }
 
 static void RPC_OnWorldPlayerAdd(RPCParameters *params) {
@@ -2133,7 +2209,7 @@ static void RPC_OnWorldVehicleAdd(RPCParameters *params) {
     if (!params || !params->input) return;
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     NewVehicleWire nv{};
-    bs.Read((char *)&nv, sizeof(NewVehicleWire));
+    if (!bs.Read((char *)&nv, sizeof(NewVehicleWire))) return;
     int c1 = (nv.bodyColor1 >= 0 && nv.bodyColor1 <= 255) ? nv.bodyColor1 : (int)nv.color1;
     int c2 = (nv.bodyColor2 >= 0 && nv.bodyColor2 <= 255) ? nv.bodyColor2 : (int)nv.color2;
     SampWorldPools::AddVehicle(nv.vehicleId, nv.modelId, nv.pos[0], nv.pos[1], nv.pos[2],
@@ -3101,35 +3177,34 @@ static void HandleIncomingPlayerSync(Packet *pkt) {
     uint16_t playerId = 0;
     SampOnFootSyncData sync{};
 
-    bs.Read(pktId);
-    bs.Read(playerId);
+    if (!bs.Read(pktId) || !bs.Read(playerId)) return;
 
     bool hasLR = false, hasUD = false;
-    bs.Read(hasLR);
-    if (hasLR) bs.Read(sync.lrAnalog);
-    bs.Read(hasUD);
-    if (hasUD) bs.Read(sync.udAnalog);
+    if (!bs.Read(hasLR)) return;
+    if (hasLR && !bs.Read(sync.lrAnalog)) return;
+    if (!bs.Read(hasUD)) return;
+    if (hasUD && !bs.Read(sync.udAnalog)) return;
 
-    bs.Read(sync.keys);
-    bs.Read((char *)sync.pos, sizeof(sync.pos));
+    if (!bs.Read(sync.keys)) return;
+    if (!bs.Read((char *)sync.pos, sizeof(sync.pos))) return;
 
     float w = 1.0f, x = 0.0f, y = 0.0f, z = 0.0f;
-    bs.ReadNormQuat(w, x, y, z);
+    if (!bs.ReadNormQuat(w, x, y, z)) return;
     sync.quat[0] = w;
     sync.quat[1] = x;
     sync.quat[2] = y;
     sync.quat[3] = z;
 
     uint8_t hpAr = 0;
-    bs.Read(hpAr);
+    if (!bs.Read(hpAr)) return;
     sync.health = UnpackHealthNibble(hpAr >> 4);
     sync.armour = UnpackHealthNibble(hpAr & 0x0F);
 
     uint8_t wpnByte = 0;
-    bs.Read(wpnByte);
+    if (!bs.Read(wpnByte)) return;
     sync.currentWeapon = wpnByte & 0x3F;
-    bs.Read(sync.specialAction);
-    bs.ReadVector(sync.moveSpeed[0], sync.moveSpeed[1], sync.moveSpeed[2]);
+    if (!bs.Read(sync.specialAction)) return;
+    if (!bs.ReadVector(sync.moveSpeed[0], sync.moveSpeed[1], sync.moveSpeed[2])) return;
 
     bool hasSurf = false;
     bs.Read(hasSurf);
@@ -3165,34 +3240,30 @@ static void HandleIncomingVehicleSync(Packet *pkt) {
     uint16_t playerId = 0;
     SampInCarSyncData sync{};
 
-    bs.Read(pktId);
-    bs.Read(playerId);
-    bs.Read(sync.vehicleId);
-    bs.Read(sync.lrAnalog);
-    bs.Read(sync.udAnalog);
-    bs.Read(sync.keys);
+    if (!bs.Read(pktId) || !bs.Read(playerId) || !bs.Read(sync.vehicleId) ||
+        !bs.Read(sync.lrAnalog) || !bs.Read(sync.udAnalog) || !bs.Read(sync.keys)) return;
 
     float w = 1.0f, x = 0.0f, y = 0.0f, z = 0.0f;
-    bs.ReadNormQuat(w, x, y, z);
+    if (!bs.ReadNormQuat(w, x, y, z)) return;
     sync.quat[0] = w;
     sync.quat[1] = x;
     sync.quat[2] = y;
     sync.quat[3] = z;
 
-    bs.Read((char *)sync.pos, sizeof(sync.pos));
-    bs.ReadVector(sync.moveSpeed[0], sync.moveSpeed[1], sync.moveSpeed[2]);
+    if (!bs.Read((char *)sync.pos, sizeof(sync.pos))) return;
+    if (!bs.ReadVector(sync.moveSpeed[0], sync.moveSpeed[1], sync.moveSpeed[2])) return;
 
     uint16_t vehHp = 1000;
-    bs.Read(vehHp);
+    if (!bs.Read(vehHp)) return;
     sync.carHealth = (float)vehHp;
 
     uint8_t hpAr = 0;
-    bs.Read(hpAr);
+    if (!bs.Read(hpAr)) return;
     sync.playerHealth = UnpackHealthNibble(hpAr >> 4);
     sync.playerArmour = UnpackHealthNibble(hpAr & 0x0F);
 
     uint8_t wpnByte = 0;
-    bs.Read(wpnByte);
+    if (!bs.Read(wpnByte)) return;
     sync.currentWeapon = wpnByte & 0x3F;
 
     bool bCheck = false;
@@ -3457,6 +3528,7 @@ static void RegisterCoreRpcs() {
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrApplyPlayerAnimation, RPC_OnApplyPlayerAnimation);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrClearPlayerAnimations, RPC_OnClearPlayerAnimations);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_ScrEditObject, RPC_OnEditObject);
+    g_rakClient->RegisterAsRemoteProcedureCall(&RPC_EditObject, RPC_OnEditObject);
     g_rakClient->RegisterAsRemoteProcedureCall(&RPC_EditAttachedObject, RPC_OnEditAttachedObject);
     RegisterWorldRpcs(g_rakClient);
 }
@@ -3673,8 +3745,13 @@ static void OnGameProcess() {
             g_cefControlsLocked = wantLock;
             if (g_serverControllable && !g_cefControlsLocked) {
                 UnlockGameControls();
-            } else if (CPad *pad = CPad::GetPad(0)) {
-                pad->DisablePlayerControls = 0x20;
+            } else {
+                SampOverlay::ReleaseAllQuickKeys();
+                LIB_ClearInputNextUpdate();
+                if (CPad *pad = CPad::GetPad(0)) {
+                    pad->Clear(false, true);
+                    pad->DisablePlayerControls = 0x20;
+                }
             }
         }
     }
@@ -3712,11 +3789,22 @@ static void OnGameProcess() {
             float curHp = ped->m_nHealth;
             float curAr = ped->m_nArmour;
             float lostTotal = (g_prevLocalHealth - curHp) + (g_prevLocalArmour - curAr);
-            if (lostTotal > 0.5f && !g_wasDead) {
-                uint8_t envReason = ((nowMs - g_lastEnvDamageMs) < 1500) ? g_lastEnvDamageWeapon : 54;
-                if (ped->m_nPhysicalFlags.bIsInWater && envReason == 54) envReason = 53;
-                uint16_t issuer = ((nowMs - g_lastDamageMs) < 1500) ? g_lastDamagerId : 0xFFFF;
-                SendGiveTakeDamage(true, issuer, lostTotal, envReason, 3);
+            if (lostTotal > 0.001f && !g_wasDead) {
+                // Accumulate fractional per-frame damage (fire/drowning at 120-300 FPS) so it never drops
+                g_envDmgAccum += lostTotal;
+                if (g_envDmgAccum >= 0.5f) {
+                    uint8_t envReason = ((nowMs - g_lastEnvDamageMs) < 1500) ? g_lastEnvDamageWeapon : 54;
+                    if (ped->m_nPhysicalFlags.bIsInWater && envReason == 54) envReason = 53;
+                    uint16_t issuer = 0xFFFF;
+                    if (envReason != 53 && envReason != 54 && envReason != 37 &&
+                        (nowMs - g_lastDamageMs) < 1500) {
+                        issuer = g_lastDamagerId;
+                    }
+                    SendGiveTakeDamage(true, issuer, g_envDmgAccum, envReason, 3);
+                    g_envDmgAccum = 0.0f;
+                }
+            } else if (lostTotal < -0.5f) {
+                g_envDmgAccum = 0.0f;
             }
             g_prevLocalHealth = curHp;
             g_prevLocalArmour = curAr;
@@ -3724,13 +3812,15 @@ static void OnGameProcess() {
             if (!g_wasDead && ped->m_nHealth <= 0.0f) {
                 g_wasDead = true;
                 g_deathFrame = g_frameCount;
+                g_deathMs = nowMs;
+                g_envDmgAccum = 0.0f;
                 bool recentAttacker = (g_lastDamagerId != 0xFFFF && (nowMs - g_lastDamageMs) < 10000);
                 SendDeathRpc(recentAttacker ? g_lastDamageReason : 255,
                              recentAttacker ? g_lastDamagerId : 0xFFFF);
                 g_lastDamagerId = 0xFFFF;
                 g_lastDamageReason = 255;
                 SampOverlay::AddChatMessage(0xFF6666FF, "* You died — respawning...");
-            } else if (g_wasDead && (g_frameCount - g_deathFrame) >= 120) {
+            } else if (g_wasDead && (nowMs - g_deathMs) >= 3500) {
                 g_wasDead = false;
                 if (g_hasSpawnInfo) {
                     PerformLocalSpawn();
@@ -3794,7 +3884,9 @@ static void OnGameProcess() {
             g_lastSyncSentMs = nowMs;
             SendLocalSync();
         }
-        uint32_t aimRateMs = (g_rawHeldKeys & 4) ? g_firingSendRateMs : 100;
+        uint32_t aimRateMs = ((g_lastOnFootKeys & (4 | 128)) != 0 || (g_rawHeldKeys & 4) != 0)
+                                 ? g_firingSendRateMs
+                                 : 100;
         if ((nowMs - g_lastAimSentMs) >= aimRateMs) {
             g_lastAimSentMs = nowMs;
             SendAimSync();

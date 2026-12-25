@@ -545,10 +545,10 @@ struct VoiceMicHudState {
     float cy = 0.0f;
     float iconSize = 52.0f;
     float normX = -1.0f;      // < 0 means default right-edge anchor
-    float normY = 0.56f;
+    float normY = 0.24f;      // above right-side combat/enter-car buttons so mic never overlaps
     float sizeScale = 1.0f;   // 0.50 .. 2.20
     float savedNormX = -1.0f; // snapshot when GTA:SA AdjustableHUD opens (for Cancel)
-    float savedNormY = 0.56f;
+    float savedNormY = 0.24f;
     float savedSizeScale = 1.0f;
     bool configLoaded = false;
     bool inAdjustableHud = false;
@@ -1195,16 +1195,8 @@ static void DrawQuickKeysBar(float sw, float sh) {
 }
 
 static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
-    if (g_dialog.active || g_chatInputOpen || g_hideHudHeld) return false;
-    if (g_screenW <= 0 || g_screenH <= 0) return false;
-    LayoutQuickKeys((float)g_screenW, (float)g_screenH);
-
-    // Collapsed shows "..." (0) and "/" cmd/chat (1); expanded shows all keys across 2 lines
-    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 2;
-    float fx = (float)x;
-    float fy = (float)y;
-
-    // Release / cancel any button owned by this pointer
+    // Always process UP/CANCEL for buttons currently held by this pointer, EVEN if a dialog,
+    // chat bar, or HUD hide opened mid-press (prevents leaked activePointer / stuck g_rawHeldKeys).
     if (actionType == 1 || actionType == 4) {
         for (int i = 0; i < kQuickKeyCount; ++i) {
             QuickKeyBtn &b = g_quickKeys[i];
@@ -1213,7 +1205,7 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
                 b.pressed = false;
                 if (b.isEscape) {
                     SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, false);
-                } else if (!b.isToggle && b.vkCode != 0) {
+                } else if (!b.isToggle && !b.isChatCmd && b.vkCode != 0) {
                     samp::OnRawKey(b.vkCode, false);
                 }
                 return true;
@@ -1221,6 +1213,15 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
         }
         return false;
     }
+
+    if (g_dialog.active || g_chatInputOpen || g_hideHudHeld) return false;
+    if (g_screenW <= 0 || g_screenH <= 0) return false;
+    LayoutQuickKeys((float)g_screenW, (float)g_screenH);
+
+    // Collapsed shows "..." (0) and "/" cmd/chat (1); expanded shows all keys across 2 lines
+    int visibleCount = g_quickKeysExpanded ? kQuickKeyCount : 2;
+    float fx = (float)x;
+    float fy = (float)y;
 
     // Move: keep consuming touches owned by an active circular button
     if (actionType == 3) {
@@ -1249,24 +1250,29 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
         }
         if (bestIdx >= 0) {
             QuickKeyBtn &b = g_quickKeys[bestIdx];
-            b.activePointer = pointerId;
-            b.pressed = true;
             b.rippleAnim = 0.01f;
-            if (b.isToggle) {
-                g_quickKeysExpanded = !g_quickKeysExpanded;
-            } else if (b.isChatCmd) {
+            if (b.isChatCmd) {
+                // One-shot trigger: do NOT hold activePointer while chat input opens
+                b.activePointer = -1;
+                b.pressed = false;
                 g_chatInputOpen = true;
                 g_chatInputFocusNext = true;
                 g_chatInputBuf[0] = '/';
                 g_chatInputBuf[1] = '\0';
                 SyncSoftKeyboard(true);
-            } else if (b.isScoreboard) {
-                g_scoreboardOpen = !g_scoreboardOpen;
-                samp::OnRawKey(b.vkCode, true);
-            } else if (b.isEscape) {
-                SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, true);
-            } else if (b.vkCode != 0) {
-                samp::OnRawKey(b.vkCode, true);
+            } else {
+                b.activePointer = pointerId;
+                b.pressed = true;
+                if (b.isToggle) {
+                    g_quickKeysExpanded = !g_quickKeysExpanded;
+                } else if (b.isScoreboard) {
+                    g_scoreboardOpen = !g_scoreboardOpen;
+                    samp::OnRawKey(b.vkCode, true);
+                } else if (b.isEscape) {
+                    SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, true);
+                } else if (b.vkCode != 0) {
+                    samp::OnRawKey(b.vkCode, true);
+                }
             }
             return true;
         }
@@ -2541,9 +2547,31 @@ bool IsChatInputOpen() {
     return g_chatInputOpen;
 }
 
+bool NeedsSoftKeyboard() {
+    return g_chatInputOpen ||
+           (g_dialog.active && (g_dialog.style == 1 || g_dialog.style == 3));
+}
+
 bool IsInputCaptured() {
     bool classSel = g_classSelectActive && !OmpCefHandshake::HasFocusedBrowser();
     return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode || g_objEdit.active || classSel;
+}
+
+void ReleaseAllQuickKeys() {
+#if defined(__ANDROID__) || defined(__APPLE__)
+    for (int i = 0; i < kQuickKeyCount; ++i) {
+        QuickKeyBtn &b = g_quickKeys[i];
+        if (b.activePointer != -1 || b.pressed) {
+            b.activePointer = -1;
+            b.pressed = false;
+            if (b.isEscape) {
+                SampOverlay::OnKeyEvent(SAMP_KEY_ESCAPE, false);
+            } else if (!b.isToggle && !b.isChatCmd && b.vkCode != 0) {
+                samp::OnRawKey(b.vkCode, false);
+            }
+        }
+    }
+#endif
 }
 
 void UpdateStats(const SampOverlayStats &stats) {
@@ -2938,6 +2966,8 @@ void Render(int screenWidth, int screenHeight) {
     }
 }
 
+static bool g_overlayOwnsPointer[10] = {};
+
 bool OnTouch(int actionType, int pointerId, int x, int y) {
     if (HandleVoiceMicTouch(actionType, pointerId, x, y)) {
         return true;
@@ -2947,7 +2977,29 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
         return true;
     }
 #endif
-    if (pointerId != 0) return (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode);
+    bool validSlot = (pointerId >= 0 && pointerId < 10);
+    bool modalActive = (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode);
+
+    // If a touch started on the game world before a modal opened, let its UP/CANCEL pass through
+    // to GTA:SA's touch layer so the touch slot never stays stuck DOWN forever.
+    if (validSlot && (actionType == 1 || actionType == 4)) {
+        bool owned = g_overlayOwnsPointer[pointerId];
+        g_overlayOwnsPointer[pointerId] = false;
+        if (pointerId == 0) {
+            g_touchX = (float)x;
+            g_touchY = (float)y;
+            g_touchDown = false;
+            g_pendingClickUp = true;
+        }
+        return owned;
+    }
+
+    if (pointerId != 0) {
+        if (actionType == 2 && validSlot) {
+            g_overlayOwnsPointer[pointerId] = modalActive;
+        }
+        return validSlot ? g_overlayOwnsPointer[pointerId] : modalActive;
+    }
 
     g_touchX = (float)x;
     g_touchY = (float)y;
@@ -2956,28 +3008,28 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
     if (actionType == 2) {
         g_touchDown = true;
         g_pendingClickDown = true;
-    } else if (actionType == 1 || actionType == 4) {
-        g_touchDown = false;
-        g_pendingClickUp = true;
     }
 
+    bool consume = false;
     if (CAdjustableHUD::GetInstance() != nullptr) {
         // Let GTA:SA's AdjustableHUD handle all touches outside our Mic Size/X/Y panel.
         bool insidePanel = g_voiceMicHud.panelOpen &&
                            (float)x >= g_voiceMicHud.panelMinX && (float)x <= g_voiceMicHud.panelMaxX &&
                            (float)y >= g_voiceMicHud.panelMinY && (float)y <= g_voiceMicHud.panelMaxY;
-        return insidePanel || g_wantCaptureMouse;
+        consume = insidePanel || g_wantCaptureMouse;
+    } else if (modalActive) {
+        consume = true; // Modal dialog, chat/cmd input, or Mic HUD editor captures touches
+    } else if (x < (int)(g_screenW * 0.45f) && y < (int)(g_screenH * 0.36f)) {
+        // Check if touch is inside the top-left chat control area
+        consume = g_wantCaptureMouse;
     }
 
-    if (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode) {
-        return true; // Modal dialog, chat/cmd input, or Mic HUD editor captures touches
+    if (actionType == 2 && validSlot) {
+        g_overlayOwnsPointer[pointerId] = consume;
+    } else if (actionType == 3 && validSlot) {
+        consume = g_overlayOwnsPointer[pointerId];
     }
-
-    // Check if touch is inside the top-left chat control area
-    if (x < (int)(g_screenW * 0.45f) && y < (int)(g_screenH * 0.36f)) {
-        return g_wantCaptureMouse;
-    }
-    return false;
+    return consume;
 }
 
 bool OnKeyEvent(int sampKey, bool pressed) {

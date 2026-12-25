@@ -1329,6 +1329,11 @@ int16 CTaskSimpleFight::ChooseAttackAI(CPed *pPed)
 
 bool CTaskSimpleFight::FindTargetOnGround(CPed *pPed)
 {
+#ifdef SAMP_BUILD
+    // Disable singleplayer ground-stomp targeting so melee PvP combos never break near corpses or crouched players.
+    (void)pPed;
+    return false;
+#endif
     if (!CLocalisation::KickingWhenDown())
         return false;
 

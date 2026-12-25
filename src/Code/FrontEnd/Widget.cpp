@@ -154,6 +154,13 @@ void CWidget::Update()
     {
         for (int ndx = 0; ndx < MAX_TOUCHES; ndx++)
         {
+#ifdef SAMP_BUILD
+            // Never let a sliding button steal an active camera-look or movement-stick drag.
+            CWidget *pInit = m_pInitialTouchWidget[ndx];
+            if (pInit && (pInit == CTouchInterface::GetWidget(CTouchInterface::WIDGET_LOOK) ||
+                          pInit == CTouchInterface::GetWidget(CTouchInterface::WIDGET_PED_MOVE)))
+                continue;
+#endif
             if (CTouchInterface::IsTouchDown(ndx) == true &&
                 CoordsAreInsideWidget(CTouchInterface::GetTouchPosition(ndx), true) == true)
                 m_nTouchIndex = ndx;
@@ -352,6 +359,21 @@ void CWidget::SetInitialTouchWidget(int nTouchIndex, CWidget *pInitialTouchWidge
 
     if (pInitialTouchWidget)
     {
+#ifdef SAMP_BUILD
+        // Protect active camera-look / movement-stick finger so a stray second finger touching
+        // empty screen during 3+ finger claw play never hijacks m_nTouchIndex.
+        if (pInitialTouchWidget == CTouchInterface::GetWidget(CTouchInterface::WIDGET_LOOK) ||
+            pInitialTouchWidget == CTouchInterface::GetWidget(CTouchInterface::WIDGET_PED_MOVE))
+        {
+            int cur = pInitialTouchWidget->m_nTouchIndex;
+            if (cur >= 0 && cur < MAX_TOUCHES && cur != nTouchIndex &&
+                CTouchInterface::IsTouchDown(cur) &&
+                m_pInitialTouchWidget[cur] == pInitialTouchWidget)
+            {
+                return;
+            }
+        }
+#endif
         pInitialTouchWidget->m_nTouchIndex = nTouchIndex;
         m_pInitialTouchWidget[nTouchIndex]->OnInitialTouch();
     }

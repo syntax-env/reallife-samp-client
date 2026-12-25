@@ -209,6 +209,7 @@ void CGameLogic::Update()
         {
             const CTask *pTaskSimplest = pPlayerInfo->pPed->GetPedIntelligence()->GetTaskActiveSimplest();
 
+#ifndef SAMP_BUILD
             if (pPlayerInfo->pPed->GetPedState() == PED_DEAD ||
                 (pPlayerInfo->pPed->GetPedState() == PED_DIE && pPlayerInfo->pPed->m_nPedFlags.bIsDyingStuck))
             {
@@ -232,6 +233,7 @@ void CGameLogic::Update()
                     CMessages::AddBigMessage(pText, BUSTED_MESSAGE_TIME_MS, BIG_MESSAGE_WASTED);
                 }
             }
+#endif
         }
     }
 

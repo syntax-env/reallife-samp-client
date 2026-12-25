@@ -33,11 +33,12 @@ char StorageBaseRootBuffer[512];
 static char g_iosDataDir[512] = "";
 
 // Thread-safe event queue fed by UIKit main thread, drained by game thread
+constexpr int kIosEventQueueCap = 512;
 struct IosEventNode {
     NVEvent ev;
 };
 static pthread_mutex_t g_evMutex = PTHREAD_MUTEX_INITIALIZER;
-static IosEventNode g_evQueue[64];
+static IosEventNode g_evQueue[kIosEventQueueCap];
 static int g_evHead = 0;
 static int g_evTail = 0;
 static int g_startupEvent = 0;
@@ -45,7 +46,7 @@ static int g_startupEvent = 0;
 extern "C" void IOS_PushEvent(int type, int a, int b)
 {
     pthread_mutex_lock(&g_evMutex);
-    int next = (g_evTail + 1) % 64;
+    int next = (g_evTail + 1) % kIosEventQueueCap;
     if (next != g_evHead) {
         NVEvent &ev = g_evQueue[g_evTail].ev;
         memset(&ev, 0, sizeof(ev));
@@ -62,7 +63,25 @@ extern "C" void IOS_PushEvent(int type, int a, int b)
 extern "C" void IOS_DispatchTouch(int actionType, int trackNum, int x, int y)
 {
     if (trackNum < 0 || trackNum >= 10) return;
+#ifdef SAMP_BUILD
+    // Enqueue onto game-thread event queue so UIKit main thread never races
+    // AND_TouchEvent / LIBInput / SampOverlay::OnTouch against the game thread.
+    pthread_mutex_lock(&g_evMutex);
+    int next = (g_evTail + 1) % kIosEventQueueCap;
+    if (next != g_evHead) {
+        NVEvent &ev = g_evQueue[g_evTail].ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.m_type = NV_EVENT_TOUCH_SLOT;
+        ev.m_data.m_touchSlot.m_action = actionType;
+        ev.m_data.m_touchSlot.m_slot = trackNum;
+        ev.m_data.m_touchSlot.m_x = x;
+        ev.m_data.m_touchSlot.m_y = y;
+        g_evTail = next;
+    }
+    pthread_mutex_unlock(&g_evMutex);
+#else
     AND_TouchEvent(actionType, trackNum, x, y);
+#endif
 }
 
 extern "C" void IOS_DispatchTextUtf8(const char *utf8)
@@ -180,7 +199,7 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
     pthread_mutex_lock(&g_evMutex);
     if (g_evHead != g_evTail) {
         *ev = g_evQueue[g_evHead].ev;
-        g_evHead = (g_evHead + 1) % 64;
+        g_evHead = (g_evHead + 1) % kIosEventQueueCap;
         pthread_mutex_unlock(&g_evMutex);
         return true;
     }

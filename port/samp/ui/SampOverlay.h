@@ -140,7 +140,9 @@ void ShowDialog(int16_t dialogId, uint8_t style, const char *title,
 void CloseDialog();
 bool IsDialogActive();
 bool IsChatInputOpen();
+bool NeedsSoftKeyboard();
 bool IsInputCaptured();
+void ReleaseAllQuickKeys();
 
 void UpdateStats(const SampOverlayStats &stats);
 void SetNametags(const SampNametagEntry *entries, int count);

@@ -24,6 +24,7 @@
 #endif
 
 #include "Code/Animation/AnimManager.h"
+#include "Code/Animation/RpAnimBlend.h"
 #include "Code/Control/CarCtrl.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/Pools.h"
@@ -83,7 +84,12 @@ struct RemotePlayerSlot {
 
     // Sync state for smooth interpolation
     bool hasSync = false;
+    bool isDead = false;
+    float deathTime = 0.0f;
+    float lastSyncTime = 0.0f;
+    float syncedPos[3] = {};
     float targetPos[3] = {};
+    float lastSectorPos[3] = {};
     float moveSpeed[3] = {};
     float targetHeading = 0.0f;
     float smoothSpeed = 0.0f;
@@ -101,6 +107,7 @@ struct RemotePlayerSlot {
     bool isDriveBy = false;
     bool aimingGun = false;
     float lastMeleeTime = 0.0f;
+    float lastMeleeHitTime = -10.0f;
     uint8_t meleeComboIdx = 0;
     bool hasAim = false;
     SampAimSyncData aim{};
@@ -236,6 +243,7 @@ constexpr int kMaxAttachedObjects = 256;
 struct AttachedObjectSlot {
     bool active = false;
     CPed *ped = nullptr;
+    int32 pedHandle = -1;
     uint32_t slot = 0;
     int modelId = 0;
     int sampBone = 1;
@@ -488,6 +496,9 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     RemotePlayerSlot &slot = g_players[playerId];
     slot.connected = true;
     slot.streamedIn = true;
+    slot.isDead = false;
+    slot.deathTime = 0.0f;
+    slot.lastSyncTime = g_worldAnimTime;
     slot.team = team;
     slot.showNameTag = true;
     slot.skin = skin;
@@ -495,9 +506,15 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.ped = ped;
     slot.pedHandle = CPools::GetPedRef(ped);
     slot.hasSync = true;
+    slot.syncedPos[0] = x;
+    slot.syncedPos[1] = y;
+    slot.syncedPos[2] = z;
     slot.targetPos[0] = x;
     slot.targetPos[1] = y;
     slot.targetPos[2] = z;
+    slot.lastSectorPos[0] = x;
+    slot.lastSectorPos[1] = y;
+    slot.lastSectorPos[2] = z;
     slot.moveSpeed[0] = 0.0f;
     slot.moveSpeed[1] = 0.0f;
     slot.moveSpeed[2] = 0.0f;
@@ -505,6 +522,16 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.smoothSpeed = 0.0f;
     slot.inVehicleId = 0xFFFF;
     slot.currentWeapon = 0;
+    slot.lastKeys = 0;
+    slot.specialAction = 0;
+    slot.lastAnimId = 0;
+    slot.lastAnimFlags = 0;
+    slot.playingSyncedAnim = false;
+    slot.isDucking = false;
+    slot.isDriveBy = false;
+    slot.aimingGun = false;
+    slot.lastMeleeTime = -10.0f;
+    slot.lastMeleeHitTime = -10.0f;
     slot.lastMoveState = PEDMOVE_STILL;
     g_streamedPlayerCount++;
 
@@ -512,10 +539,25 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
               playerId, slot.name, skin, x, y, z, g_streamedPlayerCount);
 }
 
+static void ClearPedAttachedObjects(CPed *ped) {
+    if (!ped) return;
+    for (int i = 0; i < kMaxAttachedObjects; ++i) {
+        if (g_attached[i].active && g_attached[i].ped == ped) {
+            if (g_attached[i].objHandle >= 0) {
+                if (CObject *o = CPools::GetObject(g_attached[i].objHandle)) {
+                    delete o;
+                }
+            }
+            g_attached[i] = AttachedObjectSlot{};
+        }
+    }
+}
+
 void RemoveRemotePlayer(uint16_t playerId) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
     if (slot.ped) {
+        ClearPedAttachedObjects(slot.ped);
         CPed *validPed = GetValidPed(slot);
         if (validPed) {
             if (slot.inVehicleId < kMaxVehicles) {
@@ -533,6 +575,7 @@ void RemoveRemotePlayer(uint16_t playerId) {
         if (g_streamedPlayerCount > 0) g_streamedPlayerCount--;
     }
     slot.streamedIn = false;
+    slot.isDead = false;
     slot.hasSync = false;
     slot.inVehicleId = 0xFFFF;
 }
@@ -595,12 +638,26 @@ void SetRemotePlayerSkin(uint16_t playerId, uint32_t skin) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
     slot.skin = skin;
-    if (slot.ped && skin <= 311 && skin != 74 && EnsureModelLoaded((int)skin)) {
-        CBaseModelInfo *mi = CModelInfo::GetModelInfo((int)skin);
-        if (mi && mi->GetModelType() == 7 && mi->GetRwObject() != nullptr) {
-            slot.ped->SetModelIndex(skin);
-            if (SampHook_UseCJWalk()) {
-                slot.ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+    CPed *ped = GetValidPed(slot);
+    if (ped && skin <= 311 && skin != 74) {
+        if (ped->GetModelIndex() == (int)skin && ped->m_pRwObject) {
+            if (SampHook_UseCJWalk()) ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+            return;
+        }
+        if (EnsureModelLoaded((int)skin)) {
+            CBaseModelInfo *mi = CModelInfo::GetModelInfo((int)skin);
+            if (mi && mi->GetModelType() == 7 && mi->GetRwObject() != nullptr) {
+                uint8_t curWpn = slot.currentWeapon;
+                ped->RemoveWeaponModel(-1);
+                ped->DeleteRwObject();
+                ped->m_nModelIndex = -1;
+                ped->SetModelIndex(skin);
+                if (SampHook_UseCJWalk()) {
+                    ped->m_motionAnimGroup = ANIM_PLAYER_PED;
+                }
+                if (curWpn > 0 && curWpn <= 46) {
+                    EquipPedWeapon(ped, curWpn);
+                }
             }
         }
     }
@@ -626,25 +683,71 @@ void SetRemotePlayerShowNameTag(uint16_t playerId, bool show) {
     g_players[playerId].showNameTag = show;
 }
 
+static void AbortSecondaryTask(CPed *ped, int slotIdx) {
+    if (!ped || !ped->GetPedIntelligence()) return;
+    CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
+    if (CTask *sec = tm->GetTaskSecondary(slotIdx)) {
+        sec->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+    }
+    tm->SetTaskSecondary(nullptr, slotIdx);
+}
+
 void OnRemotePlayerDeath(uint16_t playerId) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
-    if (slot.ped) {
-        slot.ped->m_nHealth = 0.0f;
+    slot.isDead = true;
+    slot.deathTime = g_worldAnimTime;
+    slot.aimingGun = false;
+    slot.isDucking = false;
+    slot.isDriveBy = false;
+    slot.playingSyncedAnim = false;
+    CPed *ped = GetValidPed(slot);
+    if (ped) {
+        if (ped->m_nPedFlags.bInVehicle) {
+            RemovePedFromVehicle(ped);
+            slot.inVehicleId = 0xFFFF;
+        }
+        AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_ATTACK);
+        AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_DUCK);
+        ped->m_nPedFlags.bIsDucking = 0;
+        ped->m_nHealth = 0.0f;
+        ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        ped->m_nPhysicalFlags.bDoGravity = 1;
+        ApplyPlayerAnimation(ped, "PED", "KO_shot_front", 4.0f, false, false, false, true, 0);
     }
 }
 
 void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
-    if (!slot.ped || !IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
+    CPed *ped = GetValidPed(slot);
+    if (!ped || !IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
 
-    if (slot.inVehicleId != 0xFFFF || slot.ped->m_nPedFlags.bInVehicle) {
-        RemovePedFromVehicle(slot.ped);
+    // Keep dead remote corpses down instead of letting stale in-flight OnFootSync packets
+    // resurrect them upright. Only auto-revive if the player healed/respawned >= 1.0s after death.
+    if (slot.isDead) {
+        float dx = sync.pos[0] - slot.syncedPos[0];
+        float dy = sync.pos[1] - slot.syncedPos[1];
+        float dz = sync.pos[2] - slot.syncedPos[2];
+        bool warpedAway = (dx * dx + dy * dy + dz * dz) > 9.0f;
+        if ((g_worldAnimTime - slot.deathTime) >= 1.0f && (sync.health >= 25 || warpedAway)) {
+            slot.isDead = false;
+            ClearPlayerAnimations(ped);
+        } else {
+            return;
+        }
+    }
+
+    if (slot.inVehicleId != 0xFFFF || ped->m_nPedFlags.bInVehicle) {
+        RemovePedFromVehicle(ped);
         slot.inVehicleId = 0xFFFF;
     }
 
     slot.hasSync = true;
+    slot.lastSyncTime = g_worldAnimTime;
+    slot.syncedPos[0] = sync.pos[0];
+    slot.syncedPos[1] = sync.pos[1];
+    slot.syncedPos[2] = sync.pos[2];
     slot.targetPos[0] = sync.pos[0];
     slot.targetPos[1] = sync.pos[1];
     slot.targetPos[2] = sync.pos[2];
@@ -659,12 +762,12 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
 
     // Only RPC_WorldPlayerDeath (OnRemotePlayerDeath) should kill a remote ped;
     // avoid killing them locally if compressed health nibble rounds down to 0.
-    slot.ped->m_nHealth = (sync.health > 0) ? (float)sync.health : 1.0f;
-    slot.ped->m_nArmour = (float)sync.armour;
+    ped->m_nHealth = (sync.health > 0) ? (float)sync.health : 1.0f;
+    ped->m_nArmour = (float)sync.armour;
 
     if (sync.currentWeapon != slot.currentWeapon) {
         slot.currentWeapon = sync.currentWeapon;
-        EquipPedWeapon(slot.ped, sync.currentWeapon);
+        EquipPedWeapon(ped, sync.currentWeapon);
     }
 
     // Apply special actions (handsup, dance, cuffed, carry, drink/smoke, crouch)
@@ -672,20 +775,20 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
         uint8_t prevAct = slot.specialAction;
         slot.specialAction = sync.specialAction;
         switch (sync.specialAction) {
-            case 5:  ApplyPlayerAnimation(slot.ped, "DANCING", "DAN_LOOP_A", 4.0f, true, false, false, false, 0); break;
-            case 6:  ApplyPlayerAnimation(slot.ped, "DANCING", "DAN_LEFT_A", 4.0f, true, false, false, false, 0); break;
-            case 7:  ApplyPlayerAnimation(slot.ped, "DANCING", "DAN_RIGHT_A", 4.0f, true, false, false, false, 0); break;
-            case 8:  ApplyPlayerAnimation(slot.ped, "DANCING", "DNCE_M_A", 4.0f, true, false, false, false, 0); break;
-            case 10: ApplyPlayerAnimation(slot.ped, "PED", "handsup", 4.1f, false, false, false, true, 0); break;
-            case 11: ApplyPlayerAnimation(slot.ped, "PED", "phone_in", 4.0f, false, false, false, true, 0); break;
+            case 5:  ApplyPlayerAnimation(ped, "DANCING", "DAN_LOOP_A", 4.0f, true, false, false, false, 0); break;
+            case 6:  ApplyPlayerAnimation(ped, "DANCING", "DAN_LEFT_A", 4.0f, true, false, false, false, 0); break;
+            case 7:  ApplyPlayerAnimation(ped, "DANCING", "DAN_RIGHT_A", 4.0f, true, false, false, false, 0); break;
+            case 8:  ApplyPlayerAnimation(ped, "DANCING", "DNCE_M_A", 4.0f, true, false, false, false, 0); break;
+            case 10: ApplyPlayerAnimation(ped, "PED", "handsup", 4.1f, false, false, false, true, 0); break;
+            case 11: ApplyPlayerAnimation(ped, "PED", "phone_in", 4.0f, false, false, false, true, 0); break;
             case 20:
             case 22:
-            case 23: ApplyPlayerAnimation(slot.ped, "BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0); break;
-            case 21: ApplyPlayerAnimation(slot.ped, "SMOKING", "M_smk_in", 4.0f, true, false, false, false, 0); break;
-            case 24: ApplyPlayerAnimation(slot.ped, "PED", "cower", 4.0f, false, false, false, true, 0); break;
-            case 25: ApplyPlayerAnimation(slot.ped, "CARRY", "crry_prtial", 4.1f, false, false, false, true, 0); break;
+            case 23: ApplyPlayerAnimation(ped, "BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0); break;
+            case 21: ApplyPlayerAnimation(ped, "SMOKING", "M_smk_in", 4.0f, true, false, false, false, 0); break;
+            case 24: ApplyPlayerAnimation(ped, "PED", "cower", 4.0f, false, false, false, true, 0); break;
+            case 25: ApplyPlayerAnimation(ped, "CARRY", "crry_prtial", 4.1f, false, false, false, true, 0); break;
             case 0:
-                if (prevAct >= 5) ClearPlayerAnimations(slot.ped);
+                if (prevAct >= 5) ClearPlayerAnimations(ped);
                 break;
             default: break;
         }
@@ -695,19 +798,20 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
     bool wantDuck = ((sync.keys & 2) != 0) || (sync.specialAction == 1);
     if (wantDuck != slot.isDucking) {
         slot.isDucking = wantDuck;
-        if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
             CTaskManager *tm = intel->GetTaskManager();
             if (wantDuck) {
                 tm->SetTaskSecondary(new CTaskSimpleDuck(0, 0, -1), CTaskManager::TASK_SECONDARY_DUCK);
             } else {
-                tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_DUCK);
+                AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_DUCK);
+                ped->m_nPedFlags.bIsDucking = 0;
             }
         }
     }
 
     // Apply jump edge trigger (KEY_JUMP = 32)
     if ((sync.keys & 32) && !(slot.lastKeys & 32) && !wantDuck) {
-        if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
             if (!intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_JUMP)) {
                 intel->AddTaskPrimary(new CTaskComplexJump(0), false);
             }
@@ -728,13 +832,44 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                strcasecmp(n, "seat_down") == 0 ||
                strcasecmp(n, "seat_up") == 0 ||
                strcasecmp(n, "seat_idle") == 0 ||
-               strcasecmp(n, "xpressscratch") == 0;
+               strcasecmp(n, "xpressscratch") == 0 ||
+               strncasecmp(n, "climb_", 6) == 0 ||
+               strncasecmp(n, "swim_", 5) == 0;
     };
-    auto isMeleeAttackLib = [](const char *l) -> bool {
-        return strcasecmp(l, "SWORD") == 0 || strcasecmp(l, "KNIFE") == 0 ||
-               strcasecmp(l, "BASEBALL") == 0 || strcasecmp(l, "CHAINSAW") == 0 ||
-               strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
-               strncasecmp(l, "FIGHT_", 6) == 0;
+    // Strictly match offensive melee attack swings — NEVER treat stagger (*_hit_*),
+    // guard/block (*_block), idle (*_idle), or stealth-ready (*_part) as attacks!
+    auto isMeleeAttackAnim = [](const char *l, const char *n) -> bool {
+        bool isMeleeLib =
+            strcasecmp(l, "SWORD") == 0 || strcasecmp(l, "KNIFE") == 0 ||
+            strcasecmp(l, "BASEBALL") == 0 || strcasecmp(l, "CHAINSAW") == 0 ||
+            strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
+            strncasecmp(l, "FIGHT_", 6) == 0;
+        if (!isMeleeLib) return false;
+        auto hasSub = [](const char *hay, const char *needle) -> bool {
+            size_t nlen = strlen(needle);
+            for (const char *p = hay; *p; ++p) {
+                if (strncasecmp(p, needle, nlen) == 0) return true;
+            }
+            return false;
+        };
+        if (hasSub(n, "hit") || hasSub(n, "block") || hasSub(n, "idle") ||
+            hasSub(n, "part") || hasSub(n, "getup") || hasSub(n, "start") ||
+            hasSub(n, "end") || hasSub(n, "_g")) {
+            return false;
+        }
+        return true;
+    };
+    auto isMeleeIdleOrNonLoco = [](const char *n) -> bool {
+        return strcasecmp(n, "sword_idle") == 0 ||
+               strcasecmp(n, "bat_idle") == 0 ||
+               strcasecmp(n, "fightb_idle") == 0 ||
+               strcasecmp(n, "fightc_idle") == 0 ||
+               strcasecmp(n, "fightd_idle") == 0 ||
+               strcasecmp(n, "fighte_idle") == 0 ||
+               strcasecmp(n, "knife_idle") == 0 ||
+               strcasecmp(n, "knife_part") == 0 ||
+               strcasecmp(n, "idle_csaw") == 0 ||
+               strcasecmp(n, "fightidle") == 0;
     };
 
     if (sync.animId != slot.lastAnimId || (fireJustPressed && sync.animId != 0)) {
@@ -744,36 +879,32 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                 bool isDefaultLoco = false;
                 if (strcasecmp(lib, "PED") == 0) {
                     isDefaultLoco = !isExplicitPedEmote(name);
-                } else if (strcasecmp(name, "sword_idle") == 0 ||
-                           strcasecmp(name, "bat_idle") == 0 ||
-                           strcasecmp(name, "fightb_idle") == 0 ||
-                           strcasecmp(name, "idle_csaw") == 0 ||
-                           strcasecmp(name, "fightidle") == 0) {
+                } else if (isMeleeIdleOrNonLoco(name)) {
                     isDefaultLoco = true;
                 }
 
                 if (!isDefaultLoco) {
-                    bool isMeleeLib = isMeleeAttackLib(lib);
-                    // Standard SA-MP animFlags uses GTA ABA_FLAG_ISLOOPED (0x0002).
+                    bool isMeleeAtk = isMeleeAttackAnim(lib, name);
+                    // SA-MP 0.3.7 wire animFlags: high byte bit 0 (0x0100) is loop.
                     // Never freeze from OnFootSync (only RPC_ApplyAnimation / specialAction freezes),
                     // and never loop melee attack swings.
-                    bool loop = !isMeleeLib && ((sync.animFlags & 0x0002) != 0);
-                    float delta = isMeleeLib ? 8.0f : 4.0f;
-                    ApplyPlayerAnimation(slot.ped, lib, name, delta, loop, false, false, false, 0);
+                    bool loop = !isMeleeAtk && ((sync.animFlags & 0x0100) != 0);
+                    float delta = isMeleeAtk ? 8.0f : 4.0f;
+                    ApplyPlayerAnimation(ped, lib, name, delta, loop, false, false, false, 0);
                     slot.playingSyncedAnim = true;
                     POOL_LOGI("Remote pid=%u synced anim %u -> %s:%s (flags=0x%04X)",
                               playerId, sync.animId, lib, name, sync.animFlags);
-                    if (isMeleeLib) {
+                    if (isMeleeAtk) {
                         playedSyncedAttackAnim = true;
                         slot.lastMeleeTime = g_worldAnimTime;
                     }
                 } else if (slot.playingSyncedAnim && slot.specialAction < 5) {
-                    ClearPlayerAnimations(slot.ped);
+                    ClearPlayerAnimations(ped);
                     slot.playingSyncedAnim = false;
                 }
             }
         } else if (slot.playingSyncedAnim && slot.specialAction < 5) {
-            ClearPlayerAnimations(slot.ped);
+            ClearPlayerAnimations(ped);
             slot.playingSyncedAnim = false;
         }
     }
@@ -830,16 +961,17 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                 break;
             }
         }
-        ApplyPlayerAnimation(slot.ped, lib, anim, 8.0f, false, false, false, false, 0);
+        ApplyPlayerAnimation(ped, lib, anim, 8.0f, false, false, false, false, 0);
     }
 
     // Victim-side melee hit check: if this remote player just swung a melee weapon (Katana, Bat,
     // Fist, etc.) within melee reach while facing the local player, notify SampClient to apply
     // damage & send TakeDamage (matches standard SA-MP client-authoritative melee damage).
-    if ((playedSyncedAttackAnim || triggeredFallbackMelee) && slot.currentWeapon <= 15 && g_onRemoteMeleeHit) {
+    if ((playedSyncedAttackAnim || triggeredFallbackMelee) && slot.currentWeapon <= 15 &&
+        g_onRemoteMeleeHit && (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
         if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
             if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
-                CVector ap = slot.ped->GetPosition();
+                CVector ap = ped->GetPosition();
                 CVector lp = localPed->GetPosition();
                 float dx = lp.x - ap.x;
                 float dy = lp.y - ap.y;
@@ -855,6 +987,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                     float fwdY = cosf(slot.targetHeading);
                     float dot = (dist2D > 0.05f) ? ((dx * fwdX + dy * fwdY) / dist2D) : 1.0f;
                     if (dot >= 0.15f) {
+                        slot.lastMeleeHitTime = g_worldAnimTime;
                         g_onRemoteMeleeHit(playerId, slot.currentWeapon);
                     }
                 }
@@ -865,9 +998,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
     // Update or clear remote gun aiming stance if keys stopped aiming/firing
     if (slot.aimingGun && !(sync.keys & 128) && !(sync.keys & 4)) {
         slot.aimingGun = false;
-        if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
-            intel->GetTaskManager()->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
-        }
+        AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_ATTACK);
     }
 
     slot.lastKeys = sync.keys;
@@ -936,22 +1067,30 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
         }
     }
 
-    if (pSlot.ped) {
-        if (vSlot.active && vSlot.veh &&
-            (pSlot.inVehicleId != sync.vehicleId || !pSlot.ped->m_nPedFlags.bInVehicle)) {
-            PutPedInVehicle(pSlot.ped, sync.vehicleId, 0);
+    if (CPed *ped = GetValidPed(pSlot)) {
+        if (pSlot.isDead) {
+            pSlot.isDead = false;
+            ClearPlayerAnimations(ped);
+        }
+        if (vSlot.active && GetValidVehicle(vSlot) &&
+            (pSlot.inVehicleId != sync.vehicleId || !ped->m_nPedFlags.bInVehicle)) {
+            PutPedInVehicle(ped, sync.vehicleId, 0);
         }
         pSlot.inVehicleId = sync.vehicleId;
         pSlot.seatId = 0;
         pSlot.hasSync = true;
+        pSlot.lastSyncTime = g_worldAnimTime;
+        pSlot.syncedPos[0] = sync.pos[0];
+        pSlot.syncedPos[1] = sync.pos[1];
+        pSlot.syncedPos[2] = sync.pos[2];
         pSlot.targetPos[0] = sync.pos[0];
         pSlot.targetPos[1] = sync.pos[1];
         pSlot.targetPos[2] = sync.pos[2];
-        pSlot.ped->m_nHealth = (sync.playerHealth > 0) ? (float)sync.playerHealth : 1.0f;
-        pSlot.ped->m_nArmour = (float)sync.playerArmour;
+        ped->m_nHealth = (sync.playerHealth > 0) ? (float)sync.playerHealth : 1.0f;
+        ped->m_nArmour = (float)sync.playerArmour;
         if (sync.currentWeapon != pSlot.currentWeapon) {
             pSlot.currentWeapon = sync.currentWeapon;
-            EquipPedWeapon(pSlot.ped, sync.currentWeapon);
+            EquipPedWeapon(ped, sync.currentWeapon);
         }
     }
 }
@@ -959,36 +1098,48 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
 void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sync) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &pSlot = g_players[playerId];
-    if (!pSlot.ped || !IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
+    CPed *ped = GetValidPed(pSlot);
+    if (!ped || !IsFinitePos(sync.pos[0], sync.pos[1], sync.pos[2])) return;
 
-    uint16_t packed = (uint16_t)sync.seatFlags | ((uint16_t)sync.currentWeapon << 8);
-    uint8_t seat = (uint8_t)(packed & 0x03);
-    uint8_t driveBy = (uint8_t)((packed >> 2) & 0x03);
-    uint8_t weapon = (uint8_t)((packed >> 4) & 0x3F);
+    if (pSlot.isDead) {
+        pSlot.isDead = false;
+        ClearPlayerAnimations(ped);
+    }
+
+    // SA-MP 0.3.7 PASSENGER_SYNC_DATA wire bit layout:
+    //   seatFlags:     bits 0..5 = seatId (6b), bit 6 = driveBy (1b), bit 7 = cuffed (1b)
+    //   currentWeapon: bits 0..5 = weaponId (6b), bits 6..7 = additionalKey (2b)
+    uint8_t seat = (uint8_t)(sync.seatFlags & 0x3F);
+    uint8_t driveBy = (uint8_t)((sync.seatFlags >> 6) & 0x01);
+    uint8_t weapon = (uint8_t)(sync.currentWeapon & 0x3F);
     if (seat == 0) seat = 1;
-    if (sync.vehicleId < kMaxVehicles && g_vehicles[sync.vehicleId].veh &&
-        (pSlot.inVehicleId != sync.vehicleId || !pSlot.ped->m_nPedFlags.bInVehicle)) {
-        PutPedInVehicle(pSlot.ped, sync.vehicleId, seat);
+    if (sync.vehicleId < kMaxVehicles && GetValidVehicle(g_vehicles[sync.vehicleId]) &&
+        (pSlot.inVehicleId != sync.vehicleId || !ped->m_nPedFlags.bInVehicle)) {
+        PutPedInVehicle(ped, sync.vehicleId, seat);
     }
 
     pSlot.inVehicleId = sync.vehicleId;
     pSlot.seatId = seat;
     pSlot.hasSync = true;
+    pSlot.lastSyncTime = g_worldAnimTime;
+    pSlot.syncedPos[0] = sync.pos[0];
+    pSlot.syncedPos[1] = sync.pos[1];
+    pSlot.syncedPos[2] = sync.pos[2];
     pSlot.targetPos[0] = sync.pos[0];
     pSlot.targetPos[1] = sync.pos[1];
     pSlot.targetPos[2] = sync.pos[2];
-    pSlot.ped->m_nHealth = (sync.playerHealth > 0) ? (float)sync.playerHealth : 1.0f;
-    pSlot.ped->m_nArmour = (float)sync.playerArmour;
+    ped->m_nHealth = (sync.playerHealth > 0) ? (float)sync.playerHealth : 1.0f;
+    ped->m_nArmour = (float)sync.playerArmour;
     if (weapon != pSlot.currentWeapon) {
         pSlot.currentWeapon = weapon;
-        EquipPedWeapon(pSlot.ped, weapon);
+        EquipPedWeapon(ped, weapon);
     }
 
     // Passenger drive-by lean-out stance
-    bool wantDriveBy = (driveBy != 0) && pSlot.ped->m_nPedFlags.bInVehicle;
+    bool wantDriveBy = (driveBy != 0) && ped->m_nPedFlags.bInVehicle;
     if (wantDriveBy != pSlot.isDriveBy) {
         pSlot.isDriveBy = wantDriveBy;
-        if (CPedIntelligence *intel = pSlot.ped->GetPedIntelligence()) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
             CTaskManager *tm = intel->GetTaskManager();
             if (wantDriveBy) {
                 CVector tgt(sync.pos[0] + pSlot.aim.vecAimf1[0] * 25.0f,
@@ -998,7 +1149,7 @@ void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sy
                 tm->SetTaskSecondary(new CTaskSimpleGangDriveBy(nullptr, &tgt, 60.0f, 0, 8, rhs),
                                      CTaskManager::TASK_SECONDARY_ATTACK);
             } else {
-                tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
+                AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_ATTACK);
             }
         }
     }
@@ -1009,7 +1160,8 @@ void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
     RemotePlayerSlot &slot = g_players[playerId];
     slot.hasAim = true;
     slot.aim = aim;
-    if (!slot.streamedIn || !slot.ped) return;
+    CPed *ped = GetValidPed(slot);
+    if (!slot.streamedIn || !ped || slot.isDead) return;
 
     // Sync tank/firetruck/SWAT turret angle for vehicle drivers
     if (slot.inVehicleId < kMaxVehicles && slot.seatId == 0) {
@@ -1038,16 +1190,16 @@ void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
             if (ax * ax + ay * ay > 0.001f) {
                 slot.targetHeading = atan2f(-ax, ay);
             }
-            if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
+            if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
                 CTaskManager *tm = intel->GetTaskManager();
-                CVector pedPos = slot.ped->GetPosition();
+                CVector pedPos = ped->GetPosition();
                 CVector aimTarget(pedPos.x + aim.vecAimf1[0] * 30.0f,
                                   pedPos.y + aim.vecAimf1[1] * 30.0f,
                                   pedPos.z + 0.5f + aim.vecAimf1[2] * 30.0f);
                 int8 cmd = (aim.byteWeaponState == 3) ? GCOMMAND_RELOAD : GCOMMAND_AIM;
                 CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
                 if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_USE_GUN) {
-                    static_cast<CTaskSimpleUseGun *>(sec)->Reset(slot.ped, nullptr, aimTarget, cmd, 1);
+                    static_cast<CTaskSimpleUseGun *>(sec)->Reset(ped, nullptr, aimTarget, cmd, 1);
                 } else {
                     tm->SetTaskSecondary(new CTaskSimpleUseGun(nullptr, aimTarget, cmd, 1, true),
                                          CTaskManager::TASK_SECONDARY_ATTACK);
@@ -1056,9 +1208,7 @@ void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
             }
         } else if (slot.aimingGun) {
             slot.aimingGun = false;
-            if (CPedIntelligence *intel = slot.ped->GetPedIntelligence()) {
-                intel->GetTaskManager()->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
-            }
+            AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_ATTACK);
         }
     }
 }
@@ -1113,7 +1263,7 @@ uint16_t FindNearestKnifeTarget(float px, float py, float pz, float fwdX, float 
 
     for (int i = 0; i < kMaxPlayers; ++i) {
         RemotePlayerSlot &s = g_players[i];
-        if (!s.streamedIn || !s.ped || s.pedHandle < 0 || s.inVehicleId != 0xFFFF) continue;
+        if (!s.streamedIn || s.isDead || !s.ped || s.pedHandle < 0 || s.inVehicleId != 0xFFFF) continue;
         CPed *p = CPools::GetPed(s.pedHandle);
         if (p != s.ped || p->m_nHealth <= 0.0f) continue;
 
@@ -1131,6 +1281,13 @@ uint16_t FindNearestKnifeTarget(float px, float py, float pz, float fwdX, float 
         if (dist > 0.15f) {
             dot = (dx / dist) * fwdX + (dy / dist) * fwdY;
             if (dot < minDot) continue;
+        }
+
+        // Prevent stabbing through walls, buildings, or solid map objects
+        if (!CWorld::GetIsLineOfSightClear(CVector(px, py, pz + 0.5f),
+                                           CVector(tp.x, tp.y, tp.z + 0.5f),
+                                           true, false, false, true, false, false, false)) {
+            continue;
         }
 
         // Prefer targets closer and more centered in front of the attacker
@@ -1471,7 +1628,7 @@ void ApplyTrailerSync(const SampTrailerSyncData &sync) {
 
 CVehicle *GetVehicle(uint16_t vehicleId) {
     if (vehicleId >= kMaxVehicles) return nullptr;
-    return g_vehicles[vehicleId].veh;
+    return GetValidVehicle(g_vehicles[vehicleId]);
 }
 
 uint16_t FindVehicleId(CVehicle *veh) {
@@ -1987,7 +2144,10 @@ static RpMaterial *ApplyObjMatCB(RpMaterial *mat, void *data) {
     int idx = ctx->matIdx++;
     if (idx < kMaxObjectMaterials && ctx->slot->materials[idx].active && g_savedObjMatCount < 512) {
         const ObjectMaterialOverride &ov = ctx->slot->materials[idx];
-        g_savedObjMats[g_savedObjMatCount++] = {mat, RpMaterialGetTexture(mat), *RpMaterialGetColor(mat)};
+        RwTexture *origTex = RpMaterialGetTexture(mat);
+        // AddRef original texture so RpMaterialSetTexture(mat, ov.tex) cannot destroy a refCount==1 texture
+        if (origTex) RwTextureAddRef(origTex);
+        g_savedObjMats[g_savedObjMatCount++] = {mat, origTex, *RpMaterialGetColor(mat)};
         if (ov.tex) {
             RpMaterialSetTexture(mat, ov.tex);
         }
@@ -2032,7 +2192,9 @@ void OnPostRenderObject(void *objPtr) {
     (void)objPtr;
     for (int i = 0; i < g_savedObjMatCount; ++i) {
         RpMaterial *mat = g_savedObjMats[i].mat;
-        RpMaterialSetTexture(mat, g_savedObjMats[i].tex);
+        RwTexture *origTex = g_savedObjMats[i].tex;
+        RpMaterialSetTexture(mat, origTex);
+        if (origTex) RwTextureDestroy(origTex); // release our temporary AddRef
         RpMaterialSetColor(mat, &g_savedObjMats[i].color);
     }
     g_savedObjMatCount = 0;
@@ -2352,14 +2514,28 @@ void UpdateAll(float dt) {
         slot.veh->UpdateRwFrame();
     }
 
-    // 2. Update synced remote players
+    // 2. Update synced remote players (frame-rate independent tight melee PvP interpolation)
+    float pedPosAlpha = 1.0f - expf(-dt * 24.0f);
+    float pedRotAlpha = 1.0f - expf(-dt * 28.0f);
+    float spdAlpha = 1.0f - expf(-dt * 14.0f);
+    if (pedPosAlpha > 1.0f) pedPosAlpha = 1.0f;
+    if (pedRotAlpha > 1.0f) pedRotAlpha = 1.0f;
+    if (spdAlpha > 1.0f) spdAlpha = 1.0f;
+
     for (int i = 0; i < kMaxPlayers; ++i) {
         RemotePlayerSlot &slot = g_players[i];
         if (!slot.streamedIn || !slot.hasSync) continue;
-        if (!GetValidPed(slot)) { slot.streamedIn = false; continue; }
+        CPed *ped = GetValidPed(slot);
+        if (!ped) { slot.streamedIn = false; continue; }
+
+        // Keep dead remote corpses grounded & still until respawn
+        if (slot.isDead) {
+            ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+            continue;
+        }
 
         // If seated in a streamed vehicle, let GTA:SA keep the ped attached to the seat
-        if (slot.inVehicleId != 0xFFFF && slot.ped->m_nPedFlags.bInVehicle && slot.ped->m_pMyVehicle) {
+        if (slot.inVehicleId != 0xFFFF && ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle) {
             continue;
         }
 
@@ -2384,45 +2560,74 @@ void UpdateAll(float dt) {
                 slot.targetPos[2] = op.z + m.zx * o[0] + m.zy * o[1] + m.zz * o[2];
             }
         } else {
-            // Advance target slightly by synced velocity (dead-reckoning between 30Hz ticks)
-            slot.targetPos[0] += slot.moveSpeed[0] * dt * 0.5f;
-            slot.targetPos[1] += slot.moveSpeed[1] * dt * 0.5f;
-            slot.targetPos[2] += slot.moveSpeed[2] * dt * 0.5f;
+            // Bounded dead-reckoning using GTA's 50Hz velocity units (m per 20ms tick),
+            // capped to 120ms and 0.55m so melee hitboxes stay crisp without overshooting.
+            float sinceSync = g_worldAnimTime - slot.lastSyncTime;
+            if (sinceSync < 0.0f) sinceSync = 0.0f;
+            float extrapTicks = (sinceSync < 0.12f ? sinceSync : 0.12f) * 50.0f;
+            float ex = slot.moveSpeed[0] * extrapTicks;
+            float ey = slot.moveSpeed[1] * extrapTicks;
+            float ez = slot.moveSpeed[2] * extrapTicks;
+            float eLenSq = ex * ex + ey * ey + ez * ez;
+            if (eLenSq > 0.55f * 0.55f) {
+                float sc = 0.55f / sqrtf(eLenSq);
+                ex *= sc; ey *= sc; ez *= sc;
+            }
+            slot.targetPos[0] = slot.syncedPos[0] + ex;
+            slot.targetPos[1] = slot.syncedPos[1] + ey;
+            slot.targetPos[2] = slot.syncedPos[2] + ez;
         }
 
-        CVector cur = slot.ped->GetPosition();
+        CVector cur = ped->GetPosition();
         float dx = slot.targetPos[0] - cur.x;
         float dy = slot.targetPos[1] - cur.y;
         float dz = slot.targetPos[2] - cur.z;
         float distSq = dx * dx + dy * dy + dz * dz;
 
+        CVector finalPos = cur;
         if (distSq > 25.0f) {
-            slot.ped->Teleport(CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]), false);
+            finalPos = CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
+            ped->Teleport(finalPos, false);
+            slot.lastSectorPos[0] = finalPos.x;
+            slot.lastSectorPos[1] = finalPos.y;
+            slot.lastSectorPos[2] = finalPos.z;
         } else if (distSq > 0.0001f) {
             // Smooth position update without Teleport() resetting tasks/ground state
-            CVector nextPos(cur.x + dx * alpha, cur.y + dy * alpha, cur.z + dz * alpha);
-            slot.ped->SetPosition(nextPos);
-            slot.ped->UpdateRwMatrix();
-            slot.ped->UpdateRwFrame();
+            finalPos = CVector(cur.x + dx * pedPosAlpha, cur.y + dy * pedPosAlpha, cur.z + dz * pedPosAlpha);
+            ped->SetPosition(finalPos);
+            ped->UpdateRwMatrix();
+            ped->UpdateRwFrame();
+
+            // Refresh CWorld sector lists when ped moves > 1.5m so melee & bullet collision stay accurate
+            float sdx = finalPos.x - slot.lastSectorPos[0];
+            float sdy = finalPos.y - slot.lastSectorPos[1];
+            if (sdx * sdx + sdy * sdy > 2.25f) {
+                CWorld::Remove(ped);
+                CWorld::Add(ped);
+                slot.lastSectorPos[0] = finalPos.x;
+                slot.lastSectorPos[1] = finalPos.y;
+                slot.lastSectorPos[2] = finalPos.z;
+            }
         }
 
         // Smooth shortest-angle heading interpolation
-        float curH = slot.ped->m_fCurrentHeading;
+        float curH = ped->m_fCurrentHeading;
         float diffH = slot.targetHeading - curH;
         while (diffH > kPi) diffH -= 2.0f * kPi;
         while (diffH < -kPi) diffH += 2.0f * kPi;
-        float nextH = curH + diffH * alpha;
-        slot.ped->m_fCurrentHeading = nextH;
-        slot.ped->m_fDesiredHeading = slot.targetHeading;
-        slot.ped->SetHeading(nextH);
+        float nextH = curH + diffH * pedRotAlpha;
+        ped->m_fCurrentHeading = nextH;
+        ped->m_fDesiredHeading = slot.targetHeading;
+        ped->SetHeading(nextH);
 
-        // Zero GTA physics velocity so gravity/collisions don't fight synced interpolation
-        slot.ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        // Disable gravity & zero physics velocity so GTA physics don't fight synced interpolation
+        ped->m_nPhysicalFlags.bDoGravity = 0;
+        ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
 
         // Smooth horizontal speed with hysteresis -> native GTA:SA CPed::SetMoveState + SetMoveAnim
-        if (slot.ped->m_pRwObject && slot.ped->m_nHealth > 0.0f) {
+        if (ped->m_pRwObject && ped->m_nHealth > 0.0f) {
             float rawSpd = hypotf(slot.moveSpeed[0], slot.moveSpeed[1]);
-            slot.smoothSpeed = slot.smoothSpeed * 0.78f + rawSpd * 0.22f;
+            slot.smoothSpeed = slot.smoothSpeed + (rawSpd - slot.smoothSpeed) * spdAlpha;
             float s = slot.smoothSpeed;
 
             int desired = slot.lastMoveState;
@@ -2455,16 +2660,16 @@ void UpdateAll(float dt) {
             slot.lastMoveState = desired;
             // Don't stomp over an active synced/melee attack animation (e.g. Katana slash) with SetMoveAnim.
             // Auto-clear playingSyncedAnim once the non-looped named anim task finishes naturally.
-            bool hasNamedAnimTask = (slot.ped->GetPedIntelligence() &&
-                                     slot.ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+            bool hasNamedAnimTask = (ped->GetPedIntelligence() &&
+                                     ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
             if (slot.playingSyncedAnim && !hasNamedAnimTask && slot.specialAction < 5 &&
                 (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
                 slot.playingSyncedAnim = false;
             }
             bool inNamedAnim = hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.45f);
             if (!inNamedAnim) {
-                slot.ped->SetMoveState((eMoveState)desired);
-                slot.ped->SetMoveAnim();
+                ped->SetMoveState((eMoveState)desired);
+                ped->SetMoveAnim();
             }
         }
     }
@@ -2572,9 +2777,10 @@ static RpAtomic *AttachTintAtomicCB(RpAtomic *atomic, void *data) {
 
 void RenderAttachedObjectsForPed(CPed *ped) {
     if (!ped || !ped->m_pRwObject || !ped->m_nFlags.bIsVisible) return;
+    int32 pedRef = CPools::GetPedRef(ped);
     bool any = false;
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
-        if (g_attached[i].active && g_attached[i].ped == ped) { any = true; break; }
+        if (g_attached[i].active && g_attached[i].ped == ped && g_attached[i].pedHandle == pedRef) { any = true; break; }
     }
     if (!any) return;
 
@@ -2586,7 +2792,7 @@ void RenderAttachedObjectsForPed(CPed *ped) {
 
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         AttachedObjectSlot &a = g_attached[i];
-        if (!a.active || a.ped != ped) continue;
+        if (!a.active || a.ped != ped || a.pedHandle != pedRef) continue;
         CObject *obj = (a.objHandle >= 0) ? CPools::GetObject(a.objHandle) : nullptr;
         if (!obj) {
             a.active = false;
@@ -2646,10 +2852,12 @@ int GatherNametags(SampNametagEntry *out, int maxCount, float maxDist, bool test
     int count = 0;
 
     for (int i = 0; i < kMaxPlayers && count < maxCount; ++i) {
-        const RemotePlayerSlot &slot = g_players[i];
-        if (!slot.streamedIn || !slot.ped || !slot.showNameTag) continue;
+        RemotePlayerSlot &slot = g_players[i];
+        if (!slot.streamedIn || !slot.showNameTag) continue;
+        CPed *ped = GetValidPed(slot);
+        if (!ped) { slot.streamedIn = false; continue; }
 
-        CVector pos = slot.ped->GetPosition();
+        CVector pos = ped->GetPosition();
         float dx = pos.x - camPos.x;
         float dy = pos.y - camPos.y;
         float dz = pos.z - camPos.z;
@@ -2677,8 +2885,8 @@ int GatherNametags(SampNametagEntry *out, int maxCount, float maxDist, bool test
         e.screenX = screenPos.x;
         e.screenY = screenPos.y;
         e.distance = sqrtf(distSq);
-        e.health = slot.ped->m_nHealth;
-        e.armour = slot.ped->m_nArmour;
+        e.health = ped->m_nHealth;
+        e.armour = ped->m_nArmour;
     }
     return count;
 }
@@ -2930,7 +3138,7 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     if (strcasecmp(animName, "null") == 0) return;
 
     int32 flags = ABA_FLAG_ISPARTIAL;
-    if (loop || (timeMs > 0 && !freeze)) flags |= ABA_FLAG_ISLOOPED;
+    if (loop) flags |= ABA_FLAG_ISLOOPED;
     if (lockX) flags |= ABA_FLAG_CANEXTRACTVELOCITY;
     if (lockY) flags |= ABA_FLAG_CANEXTRACTXVELOCITY;
     if (!freeze) flags |= ABA_FLAG_ISFINISHAUTOREMOVE;
@@ -2939,6 +3147,19 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     float blend = (fDelta > 0.1f && fDelta < 20.0f) ? fDelta : 4.0f;
 
     if (!ped->GetPedIntelligence()) return;
+
+    // Abort any existing TASK_SIMPLE_NAMED_ANIM cleanly first so consecutive replays of the
+    // same animation (e.g. knife_1 / sword_1 / knife_hit_1) are never rejected by TaskAnims.cpp
+    // finding an existing callback on the clump.
+    {
+        CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
+        if (CTask *cur = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY)) {
+            if (cur->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM) {
+                cur->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+                tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+            }
+        }
+    }
 
     bool queued = false;
     {
@@ -2950,7 +3171,7 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
         }
         // ~CEventScriptCommand() deletes `task` here (AddEvent clones it when queued).
     }
-    if (!queued && ped->IsAlive()) {
+    if (!queued) {
         // Fallback: allocate a fresh task exclusively owned by CTaskManager.
         // Never pass `task` from CEventScriptCommand into SetTask, because ~CEventScriptCommand()
         // frees m_pTask immediately on scope exit, leaving a dangling CTask* whose vtable triggers
@@ -2968,7 +3189,26 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
 
 void ClearPlayerAnimations(CPed *ped) {
     if (!ped || !ped->GetPedIntelligence()) return;
-    ped->GetPedIntelligence()->GetTaskManager()->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+    CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
+    if (CTask *prim = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY)) {
+        prim->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+    }
+    tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+
+    // Fade out any leftover frozen/partial associations glued to the clump
+    if (ped->m_pRwObject) {
+        RpClump *clump = (RpClump *)ped->m_pRwObject;
+        for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+             a != nullptr;
+             a = RpAnimBlendGetNextAssociation(a)) {
+            if (a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
+            if (a->IsFlagSet(ABA_FLAG_ISPARTIAL) || !a->IsFlagSet(ABA_FLAG_ISPLAYING)) {
+                a->SetBlendDelta(-8.0f);
+                a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_ISFINISHAUTOREMOVE);
+            }
+        }
+        CAnimManager::BlendAnimation(clump, ped->m_motionAnimGroup, ANIM_STD_IDLE, 8.0f);
+    }
 }
 
 static int SampBoneToInternalBone(int sampBone) {
@@ -3011,6 +3251,7 @@ void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, in
     AttachedObjectSlot &a = g_attached[freeIdx];
     a.active = true;
     a.ped = ped;
+    a.pedHandle = CPools::GetPedRef(ped);
     a.slot = slot;
     a.modelId = modelId;
     a.sampBone = sampBone;

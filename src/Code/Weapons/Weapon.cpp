@@ -1153,7 +1153,8 @@ void CWeapon::DoBulletImpact(CEntity *pEntity, CEntity *pHitEntity, CVector *pSh
         CCrime::ReportCrime(CRIME_POSSESSION_GUN, pHitEntity, pPlayerPed);
     }
 #ifdef SAMP_BUILD
-    if (pPlayerPed || (pEntity && pEntity->GetStatus() == STATUS_PLAYER))
+    if ((pPlayerPed || (pEntity && pEntity->GetStatus() == STATUS_PLAYER)) &&
+        nIncrementalHit <= 0 && pHitEntity != pEntity)
     {
         const CVector sampHitPos = pHitEntity ? pColPoint->GetPosition() : *pShotTarget;
         SampHook_OnBulletImpact(pHitEntity, (int)m_eWeaponType,

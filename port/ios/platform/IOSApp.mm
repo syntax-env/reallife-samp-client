@@ -398,8 +398,8 @@ static void *GameThreadMain(void *arg)
             self.cefWebView.userInteractionEnabled = wantFocus;
         }
     }
-    // Auto-show soft keyboard when SA-MP chat or input dialog opens
-    BOOL wantKb = SampOverlay::IsChatInputOpen() ? YES : NO;
+    // Auto-show soft keyboard when SA-MP chat OR input/password dialog is open
+    BOOL wantKb = SampOverlay::NeedsSoftKeyboard() ? YES : NO;
     if (wantKb && !self.softKeyboardVisible) {
         self.softKeyboardVisible = YES;
         [self.keyboardField becomeFirstResponder];
@@ -411,9 +411,9 @@ static void *GameThreadMain(void *arg)
 }
 
 - (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
-    if (string.length == 0 && range.length > 0) {
-        IOS_DispatchSpecialKey(1); // Backspace
-    } else if (string.length > 0) {
+    // Backspace is already delivered cleanly by GTASAKeyboardField::deleteBackward;
+    // do not fire a second backspace here when string is empty.
+    if (string.length > 0) {
         IOS_DispatchTextUtf8(string.UTF8String);
     }
     textField.text = @" "; // Keep non-empty so deleteBackward always fires

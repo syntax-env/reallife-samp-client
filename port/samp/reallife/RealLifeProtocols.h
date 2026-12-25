@@ -31,6 +31,7 @@ using VoicePacketCallbackFn = void (*)(const uint8_t *data, size_t len);
 namespace RealLifeProtocols {
 
 void ResetAll();
+void OnRemotePlayerQuit(uint16_t playerId);
 
 // Packet dispatchers called from SampClient::OnGameProcess()
 void OnCefPacket(const uint8_t *data, size_t len);          // Packet 220

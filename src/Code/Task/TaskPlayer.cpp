@@ -268,6 +268,7 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
 
         if (pTargetPed || pPad->GetTarget(false) || pPlayerPed->GetPedIntelligence()->GetTaskSecondaryAttack())
         {
+#ifndef SAMP_BUILD
             if (!pTargetPed && CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD && pPlayerPed->m_pMouseLockOnRecruitPed)
                 pTargetPed = pPlayerPed->m_pMouseLockOnRecruitPed;
 
@@ -296,6 +297,7 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
                 if (pStealthReadyAnim)
                     pStealthReadyAnim->SetBlendAmount(-2.0f);
             }
+#endif
 
             int8 nButtonPress = pPad->MeleeAttackJustDown();
 #ifdef SAMP_BUILD

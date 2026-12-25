@@ -8,7 +8,7 @@
 #include "OSWrapper/OS_BASE/OS/OSTime.h"
 #include "OSWrapper/OS_BASE/LIB/LIBInput.h"
 #include <stdlib.h>
-#ifdef GTASA_WINDOWS
+#if defined(GTASA_WINDOWS) || defined(SAMP_BUILD)
 #include <pthread.h>
 static pthread_mutex_t g_libInputMutex = PTHREAD_MUTEX_INITIALIZER;
 struct LibInputLock {

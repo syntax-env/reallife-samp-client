@@ -622,6 +622,11 @@ void OnZoneDomePacket(const uint8_t *data, size_t len) {
                 return;
             }
             if (id >= kMaxZones) return;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+                !std::isfinite(r) || !std::isfinite(h) || !std::isfinite(targetR) ||
+                !std::isfinite(shrinkDur) || !std::isfinite(pulse)) {
+                return;
+            }
             ZoneState &zn = g_zones[id];
             zn.active = true;
             zn.style = style;
@@ -643,6 +648,7 @@ void OnZoneDomePacket(const uint8_t *data, size_t len) {
             float targetR = 0, shrinkDur = 0;
             if (!ReadLE(data, len, off, id) || !ReadLE(data, len, off, targetR) || !ReadLE(data, len, off, shrinkDur)) return;
             if (id >= kMaxZones || !g_zones[id].active) return;
+            if (!std::isfinite(targetR) || !std::isfinite(shrinkDur)) return;
             ZoneState &zn = g_zones[id];
             if (zn.shrinkDuration > 0.001f) {
                 float t = (float)((now - zn.shrinkStartSec) / zn.shrinkDuration);
@@ -778,6 +784,12 @@ void AddBulletTracer(float ox, float oy, float oz, float hx, float hy, float hz,
     g_tracers[slot] = {true, ox, oy, oz, hx, hy, hz, rgbaColor, NowSec()};
 }
 
+void OnRemotePlayerQuit(uint16_t playerId) {
+    if (playerId >= SampWorldPools::kMaxPlayers) return;
+    std::lock_guard<std::mutex> lk(g_clothesMutex);
+    g_remoteOutfits[playerId] = PlayerOutfitState{};
+}
+
 void Process() {
     uint8_t soundTier = 0;
     float soundVol = 1.0f;
@@ -798,6 +810,13 @@ void Process() {
 
     CPlayerPed *ped = CWorld::Players[0].pPed;
     if (!ped || !ped->GetPlayerData() || !ped->GetPlayerData()->m_pClothes) return;
+    // CClothes::RebuildPlayer is only valid for CJ (model 0); calling it on non-CJ skins
+    // crashes inside CClothesBuilder / RpClump rebuild.
+    if (ped->GetModelIndex() != 0 || !ped->GetRwObject()) {
+        g_cjResetPending = false;
+        g_cjRebuildPending = false;
+        return;
+    }
 
     CPedClothesDesc *desc = ped->GetPlayerData()->m_pClothes;
     if (g_cjResetPending) {
@@ -989,7 +1008,7 @@ bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, s
         uint32_t chunkLen = ReadBE32(raw.data() + pos);
         const uint8_t *type = raw.data() + pos + 4;
         pos += 8;
-        if (pos + chunkLen + 4 > raw.size()) return false;
+        if (chunkLen > raw.size() - pos || raw.size() - pos - chunkLen < 4) return false;
         const uint8_t *cd = raw.data() + pos;
         if (memcmp(type, "IHDR", 4) == 0) {
             if (chunkLen < 13) return false;

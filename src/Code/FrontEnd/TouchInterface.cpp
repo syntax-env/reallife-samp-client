@@ -1,4 +1,7 @@
 #include "TouchInterface.h"
+#ifdef SAMP_BUILD
+#include "../Core/Camera.h"
+#endif
 #include "Widget.h"
 #include "WidgetButton.h"
 #include "WidgetButtonAnimated.h"
@@ -1336,6 +1339,10 @@ void CTouchInterface::Clear()
             }
             if (nOnWidget == 2)
             {
+                // In SA-MP PvP, never let two stray fingers on WIDGET_LOOK freeze camera
+                // rotation unless the player is actually zoomed in 1st-person scope/camera.
+                if (ndx == WIDGET_LOOK && !TheCamera.Using1stPersonWeaponMode())
+                    continue;
                 CWidget::SetPinchZoomWidget(w);
                 m_bPinchZoom = (CWidget::m_pPinchZoomWidget != NULL);
                 if (!(w->m_nFlags & WIDGET_FLAG_INPUT_FALLS_THROUGH))

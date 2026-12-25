@@ -81,8 +81,14 @@ static void Hookless_InitApkAssets(jobject assetManager) {
     jboolean PREFIX##_nativeHasCefFocus(JNIEnv *, jobject) {                                     \
         return OmpCefHandshake::HasFocusedBrowser() ? JNI_TRUE : JNI_FALSE;                      \
     }                                                                                            \
+    jboolean PREFIX##_nativeIsGameMenuActive(JNIEnv *, jobject) {                                \
+        return OmpCefHandshake::IsGameMenuActive() ? JNI_TRUE : JNI_FALSE;                       \
+    }                                                                                            \
     jboolean PREFIX##_nativeIsOverlayInputCaptured(JNIEnv *, jobject) {                          \
         return SampOverlay::IsInputCaptured() ? JNI_TRUE : JNI_FALSE;                            \
+    }                                                                                            \
+    jboolean PREFIX##_nativeNeedsSoftKeyboard(JNIEnv *, jobject) {                               \
+        return SampOverlay::NeedsSoftKeyboard() ? JNI_TRUE : JNI_FALSE;                          \
     }                                                                                            \
     jboolean PREFIX##_nativeOnKeyEvent(JNIEnv *, jobject, jint key, jboolean pressed) {          \
         return SampOverlay::OnKeyEvent((int)key, pressed == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;    \

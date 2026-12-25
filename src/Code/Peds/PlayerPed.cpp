@@ -1313,6 +1313,15 @@ void CPlayerPed::MakeChangesForNewWeapon(eWeaponType NewWeaponType)
     CWeapon *pCurrWeapon = GetWeapon();
     pCurrWeapon->StopWeaponEffect();
 
+#ifdef SAMP_BUILD
+    // Abort any active melee fight task so switching Katana/Knife -> Gun mid-swing never blocks gun aiming.
+    if (GetPedIntelligence())
+    {
+        if (CTask *pFight = GetPedIntelligence()->GetTaskFighting())
+            pFight->MakeAbortable(this, CTask::ABORT_PRIORITY_IMMEDIATE, NULL);
+    }
+#endif
+
     if (GetPedState() == PED_SNIPER_MODE)
         TheCamera.ClearPlayerWeaponMode();
 

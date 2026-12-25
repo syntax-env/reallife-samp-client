@@ -1715,6 +1715,13 @@ Int32 CPad::GetWeapon(CPed *pPed, bool bShoulderPossible)
             }
             else if (MobileSettings::IsFreeAimMode() == true)
             {
+#ifdef SAMP_BUILD
+                // Allow direct hold-to-fire on WIDGET_ATTACK for standard free-aim guns on mobile
+                // (zero aimlock), alongside ADS shoot buttons WIDGET_VC_SHOOT / WIDGET_VC_SHOOT_ALT.
+                if (!WeaponUsesTargetingButton() &&
+                    CTouchInterface::IsTouched(CTouchInterface::WIDGET_ATTACK, NULL, 1))
+                    return PAD_BUTTON_PRESSED;
+#endif
                 bool bVCPressed = WeaponUsesTargetingButton()
                                       ? CTouchInterface::IsReleased(CTouchInterface::WIDGET_VC_SHOOT, NULL, 1)
                                       : CTouchInterface::IsTouched(CTouchInterface::WIDGET_VC_SHOOT, NULL, 1);
@@ -1998,6 +2005,9 @@ bool CPad::WillBulletHitSomething(CPed *pPed)
 }
 
 static float m_fKeyboardEnterTargetingTime;
+#ifdef SAMP_BUILD
+static bool s_bFreeAimHoldFire = false;
+#endif
 
 int CPad::GetEnterTargeting()
 {
@@ -2051,15 +2061,37 @@ int CPad::GetEnterTargeting()
             WeaponType != WEAPONTYPE_FLAMETHROWER && WeaponType != WEAPONTYPE_SPRAYCAN &&
             WeaponType != WEAPONTYPE_EXTINGUISHER && !bCarryingItem)
         {
+#ifdef SAMP_BUILD
+            // On mobile touch + PC keyboard, holding WIDGET_ATTACK enters free-aim and fires
+            // immediately with zero lock-on (releasing auto-exits free-aim in GetExitTargeting).
+            if (!WeaponUsesTargetingButton())
+            {
+                if (CTouchInterface::IsTouched(CTouchInterface::WIDGET_ATTACK, NULL, 1))
+                {
+                    s_bFreeAimHoldFire = (CHID::GetInputType() != HID_INPUT_TYPE_KEYBOARD);
+                    return 1;
+                }
+                if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD &&
+                    CTouchInterface::IsTouched(CTouchInterface::WIDGET_ENTER_TARGETING, NULL, 1))
+                {
+                    s_bFreeAimHoldFire = false;
+                    return 1;
+                }
+            }
+#else
             if (CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD && !WeaponUsesTargetingButton())
             {
                 if (CTouchInterface::IsTouched(CTouchInterface::WIDGET_ATTACK, NULL, 1) ||
                     CTouchInterface::IsTouched(CTouchInterface::WIDGET_ENTER_TARGETING, NULL, 1))
                     return 1;
             }
+#endif
 
             if (CTouchInterface::IsReleased(CTouchInterface::WIDGET_ENTER_TARGETING, NULL, 1) == true)
             {
+#ifdef SAMP_BUILD
+                s_bFreeAimHoldFire = false;
+#endif
                 m_fKeyboardEnterTargetingTime = OS_TimeAccurate();
                 return 1;
             }
@@ -2160,6 +2192,33 @@ bool CPad::GetExitTargeting()
         }
 #endif
 
+#ifdef SAMP_BUILD
+        // On mobile touch:
+        // 1. If entered via hold-to-fire WIDGET_ATTACK, exit free-aim immediately on finger release.
+        // 2. If in toggled ADS and the player taps/holds Sprint, break out of ADS cleanly so
+        //    they are never trapped unable to sprint/jump during PvP.
+        if (CHID::GetInputType() != HID_INPUT_TYPE_KEYBOARD)
+        {
+            if (s_bFreeAimHoldFire && !CTouchInterface::IsTouched(CTouchInterface::WIDGET_ATTACK, NULL, 1))
+            {
+                s_bFreeAimHoldFire = false;
+                pPlayer->ClearWeaponTarget();
+                pPlayer->GetPlayerData()->m_bFreeAiming = false;
+                return true;
+            }
+            if (!s_bFreeAimHoldFire &&
+                ((CTouchInterface::GetWidget(CTouchInterface::WIDGET_BUTTON_SPRINT) &&
+                  CTouchInterface::IsTouched(CTouchInterface::WIDGET_BUTTON_SPRINT, NULL, 1)) ||
+                 (!CTouchInterface::GetWidget(CTouchInterface::WIDGET_BUTTON_SPRINT) &&
+                  CTouchInterface::IsTouched(CTouchInterface::WIDGET_SPRINT, NULL, 1))))
+            {
+                pPlayer->ClearWeaponTarget();
+                pPlayer->GetPlayerData()->m_bFreeAiming = false;
+                return true;
+            }
+        }
+#endif
+
         if (CHID::GetInputType() != HID_INPUT_TYPE_KEYBOARD ||
             CTouchInterface::IsTouched(CTouchInterface::WIDGET_ATTACK, NULL, 1) ||
             CTouchInterface::IsTouched(CTouchInterface::WIDGET_ENTER_TARGETING, NULL, 1) || WeaponUsesTargetingButton())
@@ -2170,8 +2229,10 @@ bool CPad::GetExitTargeting()
                 CWeaponInfo::GetWeaponInfo(pPlayer->GetWeapon()->GetWeaponType(), pPlayer->GetWeaponSkill());
             bShowWidget = pWeaponInfo->GetWeaponFireType() != FIRETYPE_MELEE;
 
+#ifndef SAMP_BUILD
             if (CTouchInterface::IsSwiped(CTouchInterface::WIDGET_EXIT_TARGETING, bShowWidget))
                 return false;
+#endif
             if (CTouchInterface::IsReleased(CTouchInterface::WIDGET_EXIT_TARGETING, NULL, bShowWidget) != true)
                 return false;
 
@@ -2180,6 +2241,9 @@ bool CPad::GetExitTargeting()
                 return false;
         }
 
+#ifdef SAMP_BUILD
+        s_bFreeAimHoldFire = false;
+#endif
         pPlayer->ClearWeaponTarget();
         pPlayer->GetPlayerData()->m_bFreeAiming = false;
         return true;

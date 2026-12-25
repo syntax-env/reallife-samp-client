@@ -1248,10 +1248,12 @@ bool RenderLayer(const std::string& relDffPath,
         RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, RWRSTATE(FALSE));
     }
 
-    // Restore original frame immediately so cached atomic never holds a dangling ped frame
-    if (cc->origFrame) {
-        RpAtomicSetFrame(cc->atomic, cc->origFrame);
+    // Restore original frame and detach ped HAnim hierarchy immediately so cached atomic
+    // never holds a dangling ped frame or freed RpHAnimHierarchy across frames/player quits.
+    if (cc->isSkinned) {
+        RpSkinAtomicSetHAnimHierarchy(cc->atomic, nullptr);
     }
+    RpAtomicSetFrame(cc->atomic, cc->origFrame);
     return true;
 }
 
@@ -1278,7 +1280,7 @@ std::string ResolveBodyDff(const GenderCatalog& cat, bool isFemale, uint16_t bod
         }
     }
     std::string rel = FormatZeroPad2OrRaw(isFemale ? "fbody/of_fbodyt_" : "body/of_bodyt_", bodyId, ".dff");
-    if (FileExists(g_outfitRoot + rel)) return rel;
+    if (GetCachedClump(rel)) return rel;
     return isFemale ? "fbody/of_fbodyt_01.dff" : "body/of_bodyt_01.dff";
 }
 
@@ -1290,7 +1292,7 @@ std::string ResolveLegsBodyDff(const GenderCatalog& cat, bool isFemale, uint16_t
         }
     }
     std::string rel = FormatZeroPad2OrRaw(isFemale ? "fbody/of_fbodyl_" : "body/of_bodyl_", legsId, ".dff");
-    if (FileExists(g_outfitRoot + rel)) return rel;
+    if (GetCachedClump(rel)) return rel;
     return isFemale ? "fbody/of_fbodyl_01.dff" : "body/of_bodyl_01.dff";
 }
 
@@ -1374,7 +1376,7 @@ bool COutfitSystem::RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit
     // 1. Head
     {
         std::string headDff = FormatZeroPad2OrRaw(isFemale ? "fhead/of_fhead_" : "head/of_head_", headId, ".dff");
-        if (!FileExists(g_outfitRoot + headDff)) {
+        if (!GetCachedClump(headDff)) {
             headDff = isFemale ? "fhead/of_fhead_47.dff" : "head/of_head_04.dff";
         }
         std::string headTex;
