@@ -1019,18 +1019,26 @@ static void SendLocalSync() {
     }
 
     // Current SA-MP 1..1844 animation ID + flags:
-    // Only send explicit non-PED action/attack/emote animations (e.g. SWORD:sword_1..4, KNIFE:*,
-    // BASEBALL:*, FIGHT_B:*, DANCING:*, etc.) or an active scripted CTaskSimpleRunNamedAnim.
-    // Never send facial/ambient/fall/turn/stance PED associations so standing players always
-    // transmit clean PED:idle_stance (1189) instead of random animations.
+    // Send explicit non-PED action/attack/emote animations (e.g. SWORD:sword_1..4, KNIFE:*,
+    // BASEBALL:*, FIGHT_B:*, DANCING:*, gun crouchfire/reload, etc.), active scripted
+    // CTaskSimpleRunNamedAnim, explicit PED action anims (climb/swim/KO/getup/FightA),
+    // and accurate crouch anims (PED:weapon_crouch=1274, guncrouchfwd=1159, guncrouchbwd=1158,
+    // crouch_roll_l=1069, crouch_roll_r=1070) when ducking.
+    // Never send facial/ambient/fall/turn/stance/duck_cower PED associations so standing players
+    // transmit clean PED:idle_stance (1189) and crouching players transmit PED:weapon_crouch (1274).
     if (ped->m_pRwObject) {
         bool hasScriptedNamedAnim =
             (ped->GetPedIntelligence() &&
              ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+        bool isDucking = (ped->m_nPedFlags.bIsDucking != 0);
 
         CAnimBlendAssociation *bestAction = nullptr;
         uint16_t bestActionId = 0;
         float bestActionBlend = -1.0f;
+
+        CAnimBlendAssociation *bestCrouch = nullptr;
+        uint16_t bestCrouchId = 0;
+        float bestCrouchScore = -1.0f;
 
         for (CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject);
              assoc != nullptr;
@@ -1053,27 +1061,51 @@ static void SendLocalSync() {
             char lib[64] = {}, name[64] = {};
             if (!samp::LookupSampAnimById(sampAnimId, lib, sizeof(lib), name, sizeof(name))) continue;
 
+            float score = blend + (delta > 0.0f ? 0.5f : 0.0f);
+
             bool isIdleOrLoco = false;
             if (strcasecmp(lib, "PED") == 0) {
-                bool isExplicitSyncPed = (strncasecmp(name, "climb_", 6) == 0 ||
-                                          strncasecmp(name, "swim_", 5) == 0 ||
-                                          strncasecmp(name, "KO_", 3) == 0 ||
-                                          strncasecmp(name, "getup", 5) == 0 ||
-                                          strncasecmp(name, "FightA_", 7) == 0);
-                // Only sync PED:* anims when climb/swim/KO/getup or an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
-                if (!isExplicitSyncPed && (!hasScriptedNamedAnim ||
-                    strncasecmp(name, "idle", 4) == 0 ||
-                    strncasecmp(name, "woman_", 6) == 0 ||
-                    strncasecmp(name, "walk_", 5) == 0 ||
-                    strncasecmp(name, "run_", 4) == 0 ||
-                    strncasecmp(name, "sprint_", 7) == 0 ||
-                    strncasecmp(name, "jog_", 4) == 0 ||
-                    strncasecmp(name, "jump_", 5) == 0 ||
-                    strncasecmp(name, "fall_", 5) == 0 ||
-                    strncasecmp(name, "fac", 3) == 0 ||
-                    strncasecmp(name, "turn_", 5) == 0 ||
-                    strcasecmp(name, "weapon_crouch") == 0)) {
+                // Track crouch animations separately so weapon/action anims take precedence
+                // while crouching still accurately transmits weapon_crouch / guncrouch* / crouch_roll_*.
+                bool isCrouchRoll = (strcasecmp(name, "crouch_roll_l") == 0 ||
+                                     strcasecmp(name, "crouch_roll_r") == 0);
+                bool isCrouchMove = (strcasecmp(name, "guncrouchfwd") == 0 ||
+                                     strcasecmp(name, "guncrouchbwd") == 0);
+                bool isWeaponCrouch = (strcasecmp(name, "weapon_crouch") == 0);
+                if (isDucking && (isCrouchRoll || isCrouchMove || isWeaponCrouch)) {
+                    float crouchScore = score + (isCrouchRoll ? 4.0f : (isCrouchMove ? 2.0f : 0.0f));
+                    if (crouchScore > bestCrouchScore) {
+                        bestCrouch = assoc;
+                        bestCrouchId = sampAnimId;
+                        bestCrouchScore = crouchScore;
+                    }
                     isIdleOrLoco = true;
+                } else {
+                    bool isExplicitSyncPed = (strncasecmp(name, "climb_", 6) == 0 ||
+                                              strncasecmp(name, "swim_", 5) == 0 ||
+                                              strncasecmp(name, "KO_", 3) == 0 ||
+                                              strncasecmp(name, "getup", 5) == 0 ||
+                                              strncasecmp(name, "FightA_", 7) == 0);
+                    // Only sync PED:* anims when climb/swim/KO/getup/FightA or an explicit scripted
+                    // TASK_SIMPLE_NAMED_ANIM is running (never ambient duck_cower/idle/locomotion).
+                    if (!isExplicitSyncPed && (!hasScriptedNamedAnim ||
+                        strncasecmp(name, "idle", 4) == 0 ||
+                        strncasecmp(name, "woman_", 6) == 0 ||
+                        strncasecmp(name, "walk_", 5) == 0 ||
+                        strncasecmp(name, "run_", 4) == 0 ||
+                        strncasecmp(name, "sprint_", 7) == 0 ||
+                        strncasecmp(name, "jog_", 4) == 0 ||
+                        strncasecmp(name, "jump_", 5) == 0 ||
+                        strncasecmp(name, "fall_", 5) == 0 ||
+                        strncasecmp(name, "fac", 3) == 0 ||
+                        strncasecmp(name, "turn_", 5) == 0 ||
+                        strcasecmp(name, "weapon_crouch") == 0 ||
+                        strcasecmp(name, "guncrouchfwd") == 0 ||
+                        strcasecmp(name, "guncrouchbwd") == 0 ||
+                        strcasecmp(name, "crouch_roll_l") == 0 ||
+                        strcasecmp(name, "crouch_roll_r") == 0)) {
+                        isIdleOrLoco = true;
+                    }
                 }
             } else if (strcasecmp(name, "sword_idle") == 0 ||
                        strcasecmp(name, "bat_idle") == 0 ||
@@ -1088,7 +1120,6 @@ static void SendLocalSync() {
                 isIdleOrLoco = true;
             }
 
-            float score = blend + (delta > 0.0f ? 0.5f : 0.0f);
             if (!isIdleOrLoco && score > bestActionBlend) {
                 bestAction = assoc;
                 bestActionId = sampAnimId;
@@ -1096,11 +1127,21 @@ static void SendLocalSync() {
             }
         }
 
-        if (bestAction && bestActionId != 0) {
+        CAnimBlendAssociation *chosenAssoc = bestAction ? bestAction : (isDucking ? bestCrouch : nullptr);
+        uint16_t chosenId = bestAction ? bestActionId : (isDucking ? bestCrouchId : 0);
+
+        if (chosenAssoc && chosenId != 0) {
             uint16_t animFlags = 0x8004;
-            // SA-MP 0.3.7 wire animFlags: high byte bit 0 (0x0100) is loop (low byte is frameDelta).
-            if (bestAction->IsFlagSet(ABA_FLAG_ISLOOPED)) animFlags |= 0x0100;
-            sync.dwAnimation = (uint32_t)bestActionId | ((uint32_t)animFlags << 16);
+            // SA-MP 0.3.7 wire animFlags: low byte = frameDelta (4), high byte bits:
+            // 0x0100 = loop, 0x0200 = lockX, 0x0400 = lockY, 0x0800 = freeze, 0x8000 = active.
+            if (chosenAssoc->IsFlagSet(ABA_FLAG_ISLOOPED)) animFlags |= 0x0100;
+            if (chosenAssoc->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) animFlags |= 0x0200;
+            if (chosenAssoc->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) animFlags |= 0x0400;
+            if (!chosenAssoc->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) animFlags |= 0x0800;
+            sync.dwAnimation = (uint32_t)chosenId | ((uint32_t)animFlags << 16);
+        } else if (isDucking) {
+            // Standard SA-MP 0.3.7 crouching stance (PED:weapon_crouch = 1274, flags = 0x8004)
+            sync.dwAnimation = 1274u | (0x8004u << 16);
         } else {
             // Standard SA-MP 0.3.7 standing idle (PED:idle_stance = 1189, flags = 0x8004)
             sync.dwAnimation = 1189u | (0x8004u << 16);
@@ -3261,7 +3302,7 @@ static void HandleIncomingPlayerSync(Packet *pkt) {
         }
     }
 
-    SampWorldPools::ApplyRemoteOnFootSync(playerId, sync);
+    SampWorldPools::ApplyRemoteOnFootSync(playerId, sync, hasAnim);
 }
 
 static void HandleIncomingVehicleSync(Packet *pkt) {

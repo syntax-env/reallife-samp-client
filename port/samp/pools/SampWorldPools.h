@@ -120,7 +120,7 @@ uint8_t GetRemotePlayerTeam(uint16_t playerId);
 void SetRemotePlayerTeam(uint16_t playerId, uint8_t team);
 void SetRemotePlayerShowNameTag(uint16_t playerId, bool show);
 void OnRemotePlayerDeath(uint16_t playerId);
-void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync);
+void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bool hasAnim = true);
 void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync);
 void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sync);
 void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim);

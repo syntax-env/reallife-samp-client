@@ -722,7 +722,7 @@ void OnRemotePlayerDeath(uint16_t playerId) {
     }
 }
 
-void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
+void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bool hasAnim) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
     CPed *ped = GetValidPed(slot);
@@ -799,18 +799,33 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
         }
     }
 
-    // Apply crouch (KEY_CROUCH = 2 or SPECIAL_ACTION_DUCK = 1)
-    bool wantDuck = ((sync.keys & 2) != 0) || (sync.specialAction == 1);
-    if (wantDuck != slot.isDucking) {
-        slot.isDucking = wantDuck;
-        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
-            CTaskManager *tm = intel->GetTaskManager();
-            if (wantDuck) {
-                tm->SetTaskSecondary(new CTaskSimpleDuck(0, 0, -1), CTaskManager::TASK_SECONDARY_DUCK);
-            } else {
-                AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_DUCK);
-                ped->m_nPedFlags.bIsDucking = 0;
+    // Apply crouch (SPECIAL_ACTION_DUCK = 1 or crouch anim IDs: weapon_crouch=1274,
+    // guncrouchbwd=1158, guncrouchfwd=1159, crouch_roll_l=1069, crouch_roll_r=1070).
+    // NOTE: Must use DUCK_SCRIPT_CONTROLLED (not 0/DUCK_STANDALONE which plays ANIM_STD_DUCK_COWER "hide"!).
+    uint16_t effectiveAnimId = hasAnim ? sync.animId : slot.lastAnimId;
+    bool isCrouchAnim = (effectiveAnimId == 1274 || effectiveAnimId == 1158 || effectiveAnimId == 1159 ||
+                         effectiveAnimId == 1069 || effectiveAnimId == 1070);
+    bool wantDuck = (sync.specialAction == 1) || isCrouchAnim;
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        CTaskManager *tm = intel->GetTaskManager();
+        CTask *curDuck = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_DUCK);
+        if (wantDuck) {
+            if (!slot.isDucking || !curDuck || curDuck->GetTaskType() != CTaskTypes::TASK_SIMPLE_DUCK) {
+                slot.isDucking = true;
+                tm->SetTaskSecondary(new CTaskSimpleDuck(DUCK_SCRIPT_CONTROLLED, 0, -1),
+                                     CTaskManager::TASK_SECONDARY_DUCK);
+                curDuck = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_DUCK);
             }
+            // Trigger crouch-roll left/right if synced anim explicitly indicates a roll
+            if (hasAnim && (sync.animId == 1069 || sync.animId == 1070) && sync.animId != slot.lastAnimId &&
+                curDuck && curDuck->GetTaskType() == CTaskTypes::TASK_SIMPLE_DUCK) {
+                ((CTaskSimpleDuck *)curDuck)->ControlDuckMove(
+                    CVector2D(sync.animId == 1070 ? 1.0f : -1.0f, 0.0f));
+            }
+        } else if (slot.isDucking || curDuck != nullptr) {
+            slot.isDucking = false;
+            AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_DUCK);
+            ped->m_nPedFlags.bIsDucking = 0;
         }
     }
 
@@ -841,7 +856,8 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                strncasecmp(n, "climb_", 6) == 0 ||
                strncasecmp(n, "swim_", 5) == 0 ||
                strncasecmp(n, "KO_", 3) == 0 ||
-               strncasecmp(n, "getup", 5) == 0;
+               strncasecmp(n, "getup", 5) == 0 ||
+               strncasecmp(n, "FightA_", 7) == 0;
     };
     // Strictly match offensive melee attack swings — NEVER treat stagger (*_hit_*),
     // guard/block (*_block), idle (*_idle), or knife stealth-ready (knife_part) as attacks!
@@ -883,8 +899,10 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
     };
 
     bool sameAnimFireRetrigger =
-        fireJustPressed && sync.animId != 0 && (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f;
-    if (sync.animId != slot.lastAnimId || sameAnimFireRetrigger) {
+        fireJustPressed && effectiveAnimId != 0 && (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f;
+    // When hasAnim == false, the SA-MP server delta-omitted unchanged animation bits:
+    // keep the currently playing animation running instead of clearing it!
+    if (hasAnim && (sync.animId != slot.lastAnimId || sameAnimFireRetrigger)) {
         if (sync.animId != 0) {
             char lib[64] = {}, name[64] = {};
             if (samp::LookupSampAnimById(sync.animId, lib, sizeof(lib), name, sizeof(name))) {
@@ -897,12 +915,17 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
 
                 if (!isDefaultLoco) {
                     bool isMeleeAtk = isMeleeAttackAnim(lib, name);
-                    // SA-MP 0.3.7 wire animFlags: high byte bit 0 (0x0100) is loop.
+                    // SA-MP 0.3.7 wire animFlags: low byte = frameDelta,
+                    // 0x0100 = loop, 0x0200 = lockX, 0x0400 = lockY, 0x0800 = freeze.
                     // Never freeze from OnFootSync (only RPC_ApplyAnimation / specialAction freezes),
                     // and never loop melee attack swings.
                     bool loop = !isMeleeAtk && ((sync.animFlags & 0x0100) != 0);
-                    float delta = isMeleeAtk ? 8.0f : 4.0f;
-                    ApplyPlayerAnimation(ped, lib, name, delta, loop, false, false, false, 0);
+                    bool lockX = !isMeleeAtk && ((sync.animFlags & 0x0200) != 0);
+                    bool lockY = !isMeleeAtk && ((sync.animFlags & 0x0400) != 0);
+                    uint8_t rawDelta = (uint8_t)(sync.animFlags & 0x00FF);
+                    float delta = isMeleeAtk ? 8.0f
+                                             : ((rawDelta >= 1 && rawDelta <= 12) ? (float)rawDelta : 4.0f);
+                    ApplyPlayerAnimation(ped, lib, name, delta, loop, lockX, lockY, false, 0);
                     slot.playingSyncedAnim = true;
                     POOL_LOGI("Remote pid=%u synced anim %u -> %s:%s (flags=0x%04X)",
                               playerId, sync.animId, lib, name, sync.animFlags);
@@ -1023,8 +1046,10 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
     }
 
     slot.lastKeys = sync.keys;
-    slot.lastAnimId = sync.animId;
-    slot.lastAnimFlags = sync.animFlags;
+    if (hasAnim) {
+        slot.lastAnimId = sync.animId;
+        slot.lastAnimFlags = sync.animFlags;
+    }
 }
 
 void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
@@ -2755,7 +2780,23 @@ void UpdateAll(float dt) {
                 slot.playingSyncedAnim = false;
             }
             bool inNamedAnim = hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.45f);
-            if (!inNamedAnim) {
+            if (slot.isDucking) {
+                // Drive CTaskSimpleDuck forward/backward crouch-walk from synced horizontal velocity
+                if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+                    CTask *secDuck = intel->GetTaskManager()->GetTaskSecondary(CTaskManager::TASK_SECONDARY_DUCK);
+                    if (secDuck && secDuck->GetTaskType() == CTaskTypes::TASK_SIMPLE_DUCK) {
+                        float duckMoveY = 0.0f;
+                        if (rawSpd > 0.015f) {
+                            float fwdX = -sinf(slot.targetHeading);
+                            float fwdY = cosf(slot.targetHeading);
+                            float fwdDot = slot.moveSpeed[0] * fwdX + slot.moveSpeed[1] * fwdY;
+                            // CTaskSimpleDuck::SetMoveAnim: y < 0 => guncrouchfwd, y > 0 => guncrouchbwd
+                            duckMoveY = (fwdDot >= -0.005f) ? -1.0f : 1.0f;
+                        }
+                        ((CTaskSimpleDuck *)secDuck)->ControlDuckMove(CVector2D(0.0f, duckMoveY));
+                    }
+                }
+            } else if (!inNamedAnim) {
                 ped->SetMoveState((eMoveState)desired);
                 ped->SetMoveAnim();
             }
@@ -3291,16 +3332,27 @@ void ClearPlayerAnimations(CPed *ped) {
     // Fade out any leftover frozen/partial associations glued to the clump
     if (ped->m_pRwObject) {
         RpClump *clump = (RpClump *)ped->m_pRwObject;
+        bool keepDuck = (ped->m_nPedFlags.bIsDucking != 0);
         for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
              a != nullptr;
              a = RpAnimBlendGetNextAssociation(a)) {
             if (a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
+            if (keepDuck) {
+                int32 aid = a->GetAnimId();
+                if (aid == ANIM_STD_WEAPON_CROUCH || aid == ANIM_STD_WEAPON_CROUCH_FWD ||
+                    aid == ANIM_STD_WEAPON_CROUCH_BACK || aid == ANIM_STD_WEAPON_CROUCH_LEFT ||
+                    aid == ANIM_STD_WEAPON_CROUCH_RIGHT) {
+                    continue;
+                }
+            }
             if (a->IsFlagSet(ABA_FLAG_ISPARTIAL) || !a->IsFlagSet(ABA_FLAG_ISPLAYING)) {
                 a->SetBlendDelta(-8.0f);
                 a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_ISFINISHAUTOREMOVE);
             }
         }
-        CAnimManager::BlendAnimation(clump, ped->m_motionAnimGroup, ANIM_STD_IDLE, 8.0f);
+        if (!keepDuck) {
+            CAnimManager::BlendAnimation(clump, ped->m_motionAnimGroup, ANIM_STD_IDLE, 8.0f);
+        }
     }
 }
 
