@@ -1211,6 +1211,9 @@ function handleCmd(msg) {
     f.onload = () => {
       rec.loaded = true;
       try { f.contentWindow.__cefBrowserId = id; } catch(e){}
+      if (f.style.pointerEvents === 'auto') {
+        try { f.focus(); if (f.contentWindow) f.contentWindow.focus(); } catch(e){}
+      }
       while (rec.queue.length > 0) {
         const m = rec.queue.shift();
         try { f.contentWindow.postMessage(m, '*'); } catch(e){}
@@ -1238,7 +1241,7 @@ function handleCmd(msg) {
       if (foc) {
         rec.el.style.display = '';
         rec.el.style.zIndex = String(++topZ);
-        try { rec.el.focus(); } catch(e){}
+        try { rec.el.focus(); if (rec.el.contentWindow) rec.el.contentWindow.focus(); } catch(e){}
       }
     }
   } else if (ev === 'SetBrowserLayer') {

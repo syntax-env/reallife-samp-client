@@ -160,12 +160,27 @@ static int32_t SdlScancodeToWinVk(SDL_Scancode sc)
     case SDL_SCANCODE_ESCAPE: return 0x1B;
     case SDL_SCANCODE_SPACE: return 0x20;
     case SDL_SCANCODE_BACKSPACE: return 0x08;
+    case SDL_SCANCODE_PAGEUP: return 0x21;
+    case SDL_SCANCODE_PAGEDOWN: return 0x22;
+    case SDL_SCANCODE_END: return 0x23;
+    case SDL_SCANCODE_HOME: return 0x24;
     case SDL_SCANCODE_LEFT: return 0x25;
     case SDL_SCANCODE_UP: return 0x26;
     case SDL_SCANCODE_RIGHT: return 0x27;
     case SDL_SCANCODE_DOWN: return 0x28;
-    case SDL_SCANCODE_GRAVE: return 0xC0;
+    case SDL_SCANCODE_INSERT: return 0x2D;
+    case SDL_SCANCODE_DELETE: return 0x2E;
+    case SDL_SCANCODE_SEMICOLON: return 0xBA;
+    case SDL_SCANCODE_EQUALS: return 0xBB;
+    case SDL_SCANCODE_COMMA: return 0xBC;
+    case SDL_SCANCODE_MINUS: return 0xBD;
+    case SDL_SCANCODE_PERIOD: return 0xBE;
     case SDL_SCANCODE_SLASH: return 0xBF;
+    case SDL_SCANCODE_GRAVE: return 0xC0;
+    case SDL_SCANCODE_LEFTBRACKET: return 0xDB;
+    case SDL_SCANCODE_BACKSLASH: return 0xDC;
+    case SDL_SCANCODE_RIGHTBRACKET: return 0xDD;
+    case SDL_SCANCODE_APOSTROPHE: return 0xDE;
     case SDL_SCANCODE_LSHIFT:
     case SDL_SCANCODE_RSHIFT: return 0x10;
     case SDL_SCANCODE_LCTRL:
@@ -173,13 +188,37 @@ static int32_t SdlScancodeToWinVk(SDL_Scancode sc)
     case SDL_SCANCODE_LALT:
     case SDL_SCANCODE_RALT: return 0x12;
     case SDL_SCANCODE_CAPSLOCK: return 0x14;
-    case SDL_SCANCODE_KP_PLUS: return 0x6B;
+    case SDL_SCANCODE_KP_0: return 0x60;
+    case SDL_SCANCODE_KP_1: return 0x61;
     case SDL_SCANCODE_KP_2: return 0x62;
+    case SDL_SCANCODE_KP_3: return 0x63;
     case SDL_SCANCODE_KP_4: return 0x64;
+    case SDL_SCANCODE_KP_5: return 0x65;
     case SDL_SCANCODE_KP_6: return 0x66;
+    case SDL_SCANCODE_KP_7: return 0x67;
     case SDL_SCANCODE_KP_8: return 0x68;
+    case SDL_SCANCODE_KP_9: return 0x69;
+    case SDL_SCANCODE_KP_MULTIPLY: return 0x6A;
+    case SDL_SCANCODE_KP_PLUS: return 0x6B;
+    case SDL_SCANCODE_KP_MINUS: return 0x6D;
+    case SDL_SCANCODE_KP_PERIOD: return 0x6E;
+    case SDL_SCANCODE_KP_DIVIDE: return 0x6F;
     default: return 0;
     }
+}
+
+static uint32_t BuildCefModifiers(uint16_t sdlMod, uint32_t mouseMask)
+{
+    uint32_t m = 0;
+    if (sdlMod & KMOD_CAPS)  m |= (1u << 0);  // EVENTFLAG_CAPS_LOCK_ON
+    if (sdlMod & KMOD_SHIFT) m |= (1u << 1);  // EVENTFLAG_SHIFT_DOWN
+    if (sdlMod & KMOD_CTRL)  m |= (1u << 2);  // EVENTFLAG_CONTROL_DOWN
+    if (sdlMod & KMOD_ALT)   m |= (1u << 3);  // EVENTFLAG_ALT_DOWN
+    if (mouseMask & SDL_BUTTON_LMASK) m |= (1u << 4); // EVENTFLAG_LEFT_MOUSE_BUTTON
+    if (mouseMask & SDL_BUTTON_MMASK) m |= (1u << 5); // EVENTFLAG_MIDDLE_MOUSE_BUTTON
+    if (mouseMask & SDL_BUTTON_RMASK) m |= (1u << 6); // EVENTFLAG_RIGHT_MOUSE_BUTTON
+    if (sdlMod & KMOD_NUM)   m |= (1u << 8);  // EVENTFLAG_NUM_LOCK_ON
+    return m;
 }
 
 static void SendKey(const SDL_KeyboardEvent &key)
@@ -406,13 +445,14 @@ static void UpdateInputMode()
     prevCefInteractive = cefInteractive;
 #endif
     if (uiCaptured)
-        wantRelative = false;
-    static bool textInputActive = false;
-    if (uiCaptured != textInputActive)
     {
-        textInputActive = uiCaptured;
-        if (textInputActive) SDL_StartTextInput();
-        else SDL_StopTextInput();
+        wantRelative = false;
+        if (!SDL_IsTextInputActive()) SDL_StartTextInput();
+        SDL_ShowCursor(SDL_ENABLE);
+    }
+    else
+    {
+        if (SDL_IsTextInputActive()) SDL_StopTextInput();
     }
 #endif
     if (wantRelative != relative)
@@ -452,6 +492,16 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             ev->m_type = NV_EVENT_QUIT;
             return true;
         case SDL_WINDOWEVENT:
+#if defined(_WIN32) && defined(SAMP_BUILD)
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED && CefOsrWin::IsActive())
+            {
+                CefOsrWin::OnWindowFocusChanged(true);
+            }
+            else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST && CefOsrWin::IsActive())
+            {
+                CefOsrWin::OnWindowFocusChanged(false);
+            }
+#endif
             if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
             {
 #if defined(_WIN32) && defined(SAMP_BUILD)
@@ -513,10 +563,11 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                 if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
                 {
                     int32_t vk = SdlScancodeToWinVk(event.key.keysym.scancode);
-                    uint32_t cefMods = 0;
-                    if (event.key.keysym.mod & KMOD_SHIFT) cefMods |= 2;  // EVENTFLAG_SHIFT_DOWN
-                    if (event.key.keysym.mod & KMOD_CTRL)  cefMods |= 4;  // EVENTFLAG_CONTROL_DOWN
-                    if (event.key.keysym.mod & KMOD_ALT)   cefMods |= 8;  // EVENTFLAG_ALT_DOWN
+                    uint32_t cefMods = BuildCefModifiers(event.key.keysym.mod, SDL_GetMouseState(NULL, NULL));
+                    if (event.key.repeat) cefMods |= (1u << 13); // EVENTFLAG_IS_REPEAT
+                    if (event.key.keysym.scancode >= SDL_SCANCODE_KP_DIVIDE &&
+                        event.key.keysym.scancode <= SDL_SCANCODE_KP_PERIOD)
+                        cefMods |= (1u << 9); // EVENTFLAG_IS_KEY_PAD
                     if (!event.key.repeat && vk != 0)
                     {
                         int32_t ompMods = ((event.key.keysym.mod & KMOD_SHIFT) ? 1 : 0) |
@@ -612,10 +663,7 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             {
                 MouseX = event.motion.x;
                 MouseY = event.motion.y;
-                uint32_t mods = 0;
-                if (event.motion.state & SDL_BUTTON_LMASK) mods |= 16; // EVENTFLAG_LEFT_MOUSE_BUTTON
-                if (event.motion.state & SDL_BUTTON_MMASK) mods |= 32; // EVENTFLAG_MIDDLE_MOUSE_BUTTON
-                if (event.motion.state & SDL_BUTTON_RMASK) mods |= 64; // EVENTFLAG_RIGHT_MOUSE_BUTTON
+                uint32_t mods = BuildCefModifiers(SDL_GetModState(), event.motion.state);
                 CefOsrWin::OnMouseMove(event.motion.x, event.motion.y, mods);
                 break;
             }
@@ -639,8 +687,10 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                 if (event.button.button == SDL_BUTTON_RIGHT) btn = 1;
                 else if (event.button.button == SDL_BUTTON_MIDDLE) btn = 2;
                 else if (event.button.button != SDL_BUTTON_LEFT) break;
+                uint32_t mods = BuildCefModifiers(SDL_GetModState(), SDL_GetMouseState(NULL, NULL));
                 CefOsrWin::OnMouseButton(event.button.x, event.button.y, btn,
-                                         event.type == SDL_MOUSEBUTTONDOWN, 0);
+                                         event.type == SDL_MOUSEBUTTONDOWN, mods,
+                                         event.button.clicks > 0 ? event.button.clicks : 1);
                 break;
             }
 #endif
@@ -650,7 +700,8 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
 #if defined(_WIN32) && defined(SAMP_BUILD)
             if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
             {
-                CefOsrWin::OnMouseWheel(MouseX, MouseY, event.wheel.x * 120, event.wheel.y * 120, 0);
+                uint32_t mods = BuildCefModifiers(SDL_GetModState(), SDL_GetMouseState(NULL, NULL));
+                CefOsrWin::OnMouseWheel(MouseX, MouseY, event.wheel.x * 120, event.wheel.y * 120, mods);
                 break;
             }
 #endif

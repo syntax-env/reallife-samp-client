@@ -26,10 +26,11 @@ void RenderRW(int screenW, int screenH);
 
 // Forward SDL mouse / wheel / keyboard / UTF-8 text input when interactive.
 void OnMouseMove(int x, int y, uint32_t cefMods);
-void OnMouseButton(int x, int y, int button /*0=L,1=R,2=M*/, bool down, uint32_t cefMods);
+void OnMouseButton(int x, int y, int button /*0=L,1=R,2=M*/, bool down, uint32_t cefMods, int clickCount = 1);
 void OnMouseWheel(int x, int y, int deltaX, int deltaY, uint32_t cefMods);
 void OnKeyEvent(int vkCode, int scanCode, bool down, uint32_t cefMods);
 void OnTextInput(const char *utf8);
+void OnWindowFocusChanged(bool focused);
 
 void Shutdown();
 

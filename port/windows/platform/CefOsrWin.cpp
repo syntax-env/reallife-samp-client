@@ -15,8 +15,10 @@
 #include "include/capi/cef_browser_capi.h"
 #include "include/capi/cef_client_capi.h"
 #include "include/capi/cef_command_line_capi.h"
+#include "include/capi/cef_display_handler_capi.h"
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
+#include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
 
 #include "Code/Renderer/Sprite2d.h"
@@ -258,17 +260,48 @@ static void CEF_CALLBACK RenderOnPaint(cef_render_handler_t *, cef_browser_t *,
     g_hasFrame = true;
 }
 
+// ---------------- cef_load_handler_t & cef_display_handler_t ----------------
+static void CEF_CALLBACK LoadOnLoadEnd(cef_load_handler_t *, cef_browser_t *browser,
+                                       cef_frame_t *, int) {
+    if (browser && g_focused) {
+        if (cef_browser_host_t *host = browser->get_host(browser)) {
+            host->set_focus(host, 1);
+            host->base.release(&host->base);
+        }
+    }
+}
+
+static int CEF_CALLBACK DisplayOnConsoleMessage(cef_display_handler_t *, cef_browser_t *,
+                                              cef_log_severity_t level,
+                                              const cef_string_t *message,
+                                              const cef_string_t *source, int line) {
+    if (level >= LOGSEVERITY_WARNING && message && message->str && message->length > 0) {
+        std::string msg = WideToUtf8(reinterpret_cast<const wchar_t *>(message->str));
+        std::string src = (source && source->str) ? WideToUtf8(reinterpret_cast<const wchar_t *>(source->str)) : "";
+        printf("[GTASA-Win] CEF console(%d) %s:%d: %s\n", (int)level, src.c_str(), line, msg.c_str());
+    }
+    return 0;
+}
+
 // ---------------- cef_client_t ----------------
 cef_app_t g_app;
 cef_client_t g_client;
 cef_life_span_handler_t g_lifeSpan;
 cef_render_handler_t g_renderHandler;
+cef_load_handler_t g_loadHandler;
+cef_display_handler_t g_displayHandler;
 
 static cef_life_span_handler_t *CEF_CALLBACK ClientGetLifeSpanHandler(cef_client_t *) {
     return &g_lifeSpan;
 }
 static cef_render_handler_t *CEF_CALLBACK ClientGetRenderHandler(cef_client_t *) {
     return &g_renderHandler;
+}
+static cef_load_handler_t *CEF_CALLBACK ClientGetLoadHandler(cef_client_t *) {
+    return &g_loadHandler;
+}
+static cef_display_handler_t *CEF_CALLBACK ClientGetDisplayHandler(cef_client_t *) {
+    return &g_displayHandler;
 }
 
 static void UploadBufferToRaster(RwRaster *&raster, int &rwW, int &rwH,
@@ -407,9 +440,17 @@ bool Init(HWND parentHwnd, int width, int height) {
     g_renderHandler.on_popup_size = RenderOnPopupSize;
     g_renderHandler.on_paint = RenderOnPaint;
 
+    InitStaticBase(g_loadHandler);
+    g_loadHandler.on_load_end = LoadOnLoadEnd;
+
+    InitStaticBase(g_displayHandler);
+    g_displayHandler.on_console_message = DisplayOnConsoleMessage;
+
     InitStaticBase(g_client);
     g_client.get_life_span_handler = ClientGetLifeSpanHandler;
     g_client.get_render_handler = ClientGetRenderHandler;
+    g_client.get_load_handler = ClientGetLoadHandler;
+    g_client.get_display_handler = ClientGetDisplayHandler;
 
     wchar_t tempDirW[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDirW);
@@ -596,9 +637,12 @@ void OnMouseMove(int x, int y, uint32_t cefMods) {
     }
 }
 
-void OnMouseButton(int x, int y, int button, bool down, uint32_t cefMods) {
+void OnMouseButton(int x, int y, int button, bool down, uint32_t cefMods, int clickCount) {
     if (!IsInteractive() || !g_browser) return;
     if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
+        if (down) {
+            host->set_focus(host, 1);
+        }
         cef_mouse_event_t ev{};
         ev.x = x;
         ev.y = y;
@@ -606,7 +650,7 @@ void OnMouseButton(int x, int y, int button, bool down, uint32_t cefMods) {
         cef_mouse_button_type_t btn = MBT_LEFT;
         if (button == 1) btn = MBT_RIGHT;
         else if (button == 2) btn = MBT_MIDDLE;
-        host->send_mouse_click_event(host, &ev, btn, down ? 0 : 1, 1);
+        host->send_mouse_click_event(host, &ev, btn, down ? 0 : 1, (clickCount > 0) ? clickCount : 1);
         host->base.release(&host->base);
     }
 }
@@ -626,20 +670,27 @@ void OnMouseWheel(int x, int y, int deltaX, int deltaY, uint32_t cefMods) {
 void OnKeyEvent(int vkCode, int scanCode, bool down, uint32_t cefMods) {
     if (!IsInteractive() || !g_browser) return;
     if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
+        UINT winScan = MapVirtualKeyW((UINT)vkCode, MAPVK_VK_TO_VSC);
+        if (winScan == 0 && scanCode > 0) winScan = (UINT)scanCode;
         cef_key_event_t ev{};
+        ev.size = sizeof(cef_key_event_t);
         ev.type = down ? KEYEVENT_RAWKEYDOWN : KEYEVENT_KEYUP;
         ev.modifiers = cefMods;
         ev.windows_key_code = vkCode;
-        ev.native_key_code = (scanCode << 16) | 1;
+        ev.native_key_code = (int)((winScan << 16) | 1);
         if (!down) ev.native_key_code |= (1 << 30) | (1 << 31);
+        ev.is_system_key = 0;
         host->send_key_event(host, &ev);
 
         // Send KEYEVENT_CHAR for Enter so HTML forms/chat inputs submit properly
         if (down && vkCode == VK_RETURN) {
             cef_key_event_t ch{};
+            ch.size = sizeof(cef_key_event_t);
             ch.type = KEYEVENT_CHAR;
             ch.modifiers = cefMods;
             ch.windows_key_code = '\r';
+            ch.native_key_code = (int)((winScan << 16) | 1);
+            ch.is_system_key = 0;
             ch.character = L'\r';
             ch.unmodified_character = L'\r';
             host->send_key_event(host, &ch);
@@ -656,12 +707,22 @@ void OnTextInput(const char *utf8) {
     if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
         for (int i = 0; i < wlen - 1; ++i) {
             cef_key_event_t ev{};
+            ev.size = sizeof(cef_key_event_t);
             ev.type = KEYEVENT_CHAR;
             ev.windows_key_code = (int)wbuf[i];
             ev.character = (char16_t)wbuf[i];
             ev.unmodified_character = (char16_t)wbuf[i];
+            ev.is_system_key = 0;
             host->send_key_event(host, &ev);
         }
+        host->base.release(&host->base);
+    }
+}
+
+void OnWindowFocusChanged(bool focused) {
+    if (!g_active || !g_browser) return;
+    if (cef_browser_host_t *host = g_browser->get_host(g_browser)) {
+        host->set_focus(host, (focused && IsInteractive()) ? 1 : 0);
         host->base.release(&host->base);
     }
 }

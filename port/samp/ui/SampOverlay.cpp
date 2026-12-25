@@ -1931,7 +1931,7 @@ static void DrawObjectEditorPanel(float sw, float sh) {
 }
 
 static void DrawClassSelectionBar(float sw, float sh) {
-    if (!g_classSelectActive || g_dialog.active) return;
+    if (!g_classSelectActive || g_dialog.active || OmpCefHandshake::HasFocusedBrowser()) return;
     ImGui::SetNextWindowPos(ImVec2(sw * 0.5f, sh - 68.0f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.07f, 0.11f, 0.86f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.30f, 0.72f, 1.0f, 0.65f));
@@ -2542,7 +2542,8 @@ bool IsChatInputOpen() {
 }
 
 bool IsInputCaptured() {
-    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode || g_objEdit.active || g_classSelectActive;
+    bool classSel = g_classSelectActive && !OmpCefHandshake::HasFocusedBrowser();
+    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode || g_objEdit.active || classSel;
 }
 
 void UpdateStats(const SampOverlayStats &stats) {
