@@ -18,6 +18,8 @@ public:
     Kcp(uint32_t conv, OutputFn output);
 
     uint32_t conv() const { return conv_; }
+    bool isDead() const { return state_ < 0; }
+    size_t waitSnd() const { return sndBuf_.size() + sndQueue_.size(); }
     void setNodelay(bool nodelay, int intervalMs, int resend, bool nocwnd);
     void setWindowSize(uint32_t sndWnd, uint32_t rcvWnd);
     void setMtu(uint32_t mtu);
