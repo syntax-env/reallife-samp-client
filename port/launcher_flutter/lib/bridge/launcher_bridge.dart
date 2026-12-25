@@ -66,7 +66,7 @@ class LauncherState {
     this.apiBaseUrl = 'http://199.119.136.178:15070',
     this.dataDir = '',
     this.gamedataVersion = '',
-    this.fpsLimit = 60,
+    this.fpsLimit = 0,
     this.graphicsQuality = 'High',
     this.voiceEnabled = true,
     this.micPermissionGranted = true,

@@ -79,6 +79,7 @@ bool NVEventEGLInit()
 void NVEventEGLMakeCurrent()
 {
     SDL_GL_MakeCurrent(Window, Context);
+    SDL_GL_SetSwapInterval(0);
 }
 
 void NVEventEGLUnmakeCurrent()
@@ -451,6 +452,7 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                     SDL_SetWindowSize(Window, 1280, 720);
                     SDL_SetWindowPosition(Window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
                 }
+                SDL_GL_SetSwapInterval(0);
 #if defined(_WIN32) && defined(SAMP_BUILD)
                 int curW = 0, curH = 0;
                 SDL_GetWindowSize(Window, &curW, &curH);
