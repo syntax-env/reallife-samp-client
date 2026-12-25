@@ -804,6 +804,14 @@ void CStreaming::RequestModel(int32 index, int32 flags)
 #ifdef SAMP_BUILD
     if (index < 0 || index >= RESOURCE_ID_LISTS)
         return;
+    // Never enqueue a model slot with no CBaseModelInfo or missing IMG entry;
+    // GetNextFileOnCd / RequestModelStream dereference pModelInfo unconditionally.
+    if (index < RESOURCE_ID_TXD && !CModelInfo::GetModelInfo(index))
+        return;
+    if (ms_aInfoForModel[index].GetStatus() == STRINFO_NOTLOADED &&
+        !(index >= RESOURCE_ID_TXD && index < RESOURCE_ID_COL) &&
+        ms_aInfoForModel[index].GetCdSize() == 0)
+        return;
 #endif
     if (ms_aInfoForModel[index].GetStatus() == STRINFO_LOADREQUESTED)
     {
@@ -885,6 +893,25 @@ void CStreaming::RemoveModel(int32 index)
         if (index < RESOURCE_ID_TXD)
         {
             CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(index);
+#ifdef SAMP_BUILD
+            if (pModelInfo)
+            {
+                pModelInfo->DeleteRwObject();
+                if (pModelInfo->GetModelType() == MI_TYPE_PED)
+                {
+                    for (int32 i = 0; i < 8; i++)
+                    {
+                        if (ms_pedsLoaded[i] == index)
+                        {
+                            ms_pedsLoaded[i] = -1;
+                            ms_numPedsLoaded--;
+                        }
+                    }
+                }
+                if (pModelInfo->GetModelType() == MI_TYPE_VEHICLE)
+                    RemoveCarModel(index);
+            }
+#else
             pModelInfo->DeleteRwObject();
             if (pModelInfo->GetModelType() == MI_TYPE_PED)
             {
@@ -899,6 +926,7 @@ void CStreaming::RemoveModel(int32 index)
             }
             if (pModelInfo->GetModelType() == MI_TYPE_VEHICLE)
                 RemoveCarModel(index);
+#endif
         }
         else if (index < RESOURCE_ID_COL)
             CTxdStore::RemoveTxd(index - RESOURCE_ID_TXD);
@@ -1292,7 +1320,11 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
     uint32 posn;
 
     pRequest = ms_pStartRequestedList->GetNext();
+#ifdef SAMP_BUILD
+    while (pRequest && pRequest != ms_pEndRequestedList)
+#else
     while (pRequest != ms_pEndRequestedList)
+#endif
     {
         index = (int32)(pRequest - ms_aInfoForModel);
         pNextRequest = pRequest->GetNext();
@@ -1306,6 +1338,26 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
         if (index < RESOURCE_ID_TXD)
         {
             CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(index);
+#ifdef SAMP_BUILD
+            if (!pModelInfo)
+            {
+                RemoveModel(index);
+                pRequest = pNextRequest;
+                continue;
+            }
+            int32 status;
+            int32 animIndex = pModelInfo->GetAnimFileIndex();
+            if (animIndex >= 0 && animIndex < (RESOURCE_ID_RRR - RESOURCE_ID_IFP))
+            {
+                status = ms_aInfoForModel[animIndex + RESOURCE_ID_IFP].GetStatus();
+                if (status != STRINFO_LOADED && status != STRINFO_LOADING)
+                {
+                    RequestModel(animIndex + RESOURCE_ID_IFP, STRFLAG_FORCE_LOAD);
+                    pRequest = pNextRequest;
+                    continue;
+                }
+            }
+#else
             int32 status;
             int32 animIndex = pModelInfo->GetAnimFileIndex();
             if (animIndex != -1)
@@ -1318,11 +1370,18 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
                     continue;
                 }
             }
+#endif
         }
         else if (index < RESOURCE_ID_COL)
         {
+#ifdef SAMP_BUILD
+            int32 txdSlot = index - RESOURCE_ID_TXD;
+            int32 parentTxd = CTxdStore::IsValidSlot(txdSlot) ? CTxdStore::GetParentTxdSlot(txdSlot) : -1;
+            if (parentTxd >= 0 && parentTxd < (RESOURCE_ID_COL - RESOURCE_ID_TXD))
+#else
             int32 parentTxd = CTxdStore::GetParentTxdSlot(index - RESOURCE_ID_TXD);
             if (parentTxd != -1)
+#endif
             {
                 int32 status = ms_aInfoForModel[parentTxd + RESOURCE_ID_TXD].GetStatus();
                 if (status != STRINFO_LOADED && status != STRINFO_LOADING)
@@ -1485,13 +1544,21 @@ void CStreaming::RequestModelStream(int32 ch)
             if (index < RESOURCE_ID_TXD)
             {
                 CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(index);
+#ifdef SAMP_BUILD
+                if (!pModelInfo)
+                    break;
+#endif
                 if (bIsLoadingPed && pModelInfo->GetModelType() == MI_TYPE_PED)
                     break;
                 if (bIsLoadingLargeFile && pModelInfo->GetModelType() == MI_TYPE_VEHICLE)
                     break;
 
                 int32 animIndex = pModelInfo->GetAnimFileIndex();
+#ifdef SAMP_BUILD
+                if (animIndex >= 0 && animIndex < (RESOURCE_ID_RRR - RESOURCE_ID_IFP))
+#else
                 if (animIndex != -1)
+#endif
                 {
                     if (ms_aInfoForModel[animIndex + RESOURCE_ID_IFP].GetStatus() != STRINFO_LOADED &&
                         ms_aInfoForModel[animIndex + RESOURCE_ID_IFP].GetStatus() != STRINFO_LOADING)
