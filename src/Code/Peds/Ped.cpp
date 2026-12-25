@@ -5020,6 +5020,12 @@ void CPed::SetWeaponLockOnTarget(CEntity *pEntLockOnTarget)
     if (pEntLockOnTarget == NULL || GetPedIntelligence()->IsInACarOrEnteringOne())
         return;
 
+#ifdef SAMP_BUILD
+    // Never engage singleplayer aimlock / lock-on targeting on the local player in SA-MP
+    if (IsPlayer())
+        return;
+#endif
+
     m_pEntLockOnTarget = pEntLockOnTarget;
     REGREF(m_pEntLockOnTarget, &m_pEntLockOnTarget);
 }

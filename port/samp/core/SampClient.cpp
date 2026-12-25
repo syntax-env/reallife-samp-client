@@ -544,7 +544,14 @@ static void PackOnFootKeys(CPed *ped, uint16_t &lr, uint16_t &ud, uint16_t &keys
 
     lr = (uint16_t)pad->GetPedWalkLeftRight();
     ud = (uint16_t)pad->GetPedWalkUpDown();
-    if (pad->GetWeapon(ped, true) > 0) keys |= 4;       // KEY_FIRE
+    CWeapon *wpn = ped ? ped->GetWeapon() : nullptr;
+    uint8_t wpnType = wpn ? (uint8_t)wpn->m_eWeaponType : 0;
+    bool isMeleeWpn = (wpnType <= 15);
+    // Include GetMeleeAttack() for unarmed/melee weapons (Katana, Knife, Bat, etc.) since
+    // CPad::GetWeapon() returns 0 for melee weapons outside targeting mode.
+    if (pad->GetWeapon(ped, true) > 0 || (isMeleeWpn && pad->GetMeleeAttack() != 0)) {
+        keys |= 4;                                      // KEY_FIRE
+    }
     if (pad->GetSprint(0)) keys |= 8;                   // KEY_SPRINT
     if (pad->GetExitVehicle()) keys |= 16;              // KEY_SECONDARY_ATTACK
     if (pad->GetJump()) keys |= 32;                     // KEY_JUMP
@@ -960,27 +967,77 @@ static void SendLocalSync() {
         }
     }
 
-    // Current SA-MP 1..1844 animation ID + flags
+    // Current SA-MP 1..1844 animation ID + flags:
+    // Iterate ALL active anim associations (not just the first, which is usually PED:IDLE_STANCE
+    // or PED:run_player) so Katana / melee attacks (SWORD:sword_1..4, KNIFE:*, BASEBALL:*,
+    // FIGHT_B:*) and partial/scripted anims are sent to remote players instead of idle/locomotion.
     if (ped->m_pRwObject) {
-        if (CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject)) {
-            uint16_t sampAnimId = 0;
-            if (CAnimBlendHierarchy *hier = assoc->GetAnimHierarchy()) {
-                int32 blkIdx = hier->GetAnimBlock();
-                if (blkIdx >= 0) {
-                    if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blkIdx)) {
-                        sampAnimId = samp::FindSampAnimIdByBlockAndHash(blk->m_name, hier->GetHashKey());
-                    }
+        CAnimBlendAssociation *bestAction = nullptr;
+        uint16_t bestActionId = 0;
+        float bestActionBlend = -1.0f;
+
+        CAnimBlendAssociation *bestBase = nullptr;
+        uint16_t bestBaseId = 0;
+        float bestBaseBlend = -1.0f;
+
+        for (CAnimBlendAssociation *assoc = RpAnimBlendClumpGetFirstAssociation((RpClump *)ped->m_pRwObject);
+             assoc != nullptr;
+             assoc = RpAnimBlendGetNextAssociation(assoc)) {
+            float blend = assoc->GetBlendAmount();
+            if (blend <= 0.01f) continue;
+            CAnimBlendHierarchy *hier = assoc->GetAnimHierarchy();
+            if (!hier) continue;
+            int32 blkIdx = hier->GetAnimBlock();
+            if (blkIdx < 0) continue;
+            CAnimBlock *blk = CAnimManager::GetAnimationBlock(blkIdx);
+            if (!blk) continue;
+
+            uint16_t sampAnimId = samp::FindSampAnimIdByBlockAndHash(blk->m_name, hier->GetHashKey());
+            if (sampAnimId == 0) continue;
+
+            bool isBaseLoco = false;
+            char lib[64] = {}, name[64] = {};
+            if (samp::LookupSampAnimById(sampAnimId, lib, sizeof(lib), name, sizeof(name))) {
+                if (strcasecmp(lib, "PED") == 0 &&
+                    (strncasecmp(name, "IDLE_", 5) == 0 ||
+                     strncasecmp(name, "walk_", 5) == 0 ||
+                     strncasecmp(name, "run_", 4) == 0 ||
+                     strncasecmp(name, "sprint_", 7) == 0 ||
+                     strcasecmp(name, "WEAPON_crouch") == 0)) {
+                    isBaseLoco = true;
+                } else if (strcasecmp(name, "sword_idle") == 0 ||
+                           strcasecmp(name, "bat_idle") == 0 ||
+                           strcasecmp(name, "fightb_idle") == 0 ||
+                           strcasecmp(name, "idle_csaw") == 0) {
+                    isBaseLoco = true;
                 }
             }
-            if (sampAnimId != 0) {
-                uint8_t flagsByte = 0;
-                if (assoc->IsFlagSet(ABA_FLAG_ISLOOPED)) flagsByte |= 0x01;
-                if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) flagsByte |= 0x02;
-                if (assoc->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) flagsByte |= 0x04;
-                if (!assoc->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) flagsByte |= 0x08;
-                uint16_t animFlags = (uint16_t)(4 | ((uint16_t)flagsByte << 8));
-                sync.dwAnimation = (uint32_t)sampAnimId | ((uint32_t)animFlags << 16);
+
+            if (!isBaseLoco) {
+                if (blend > bestActionBlend) {
+                    bestAction = assoc;
+                    bestActionId = sampAnimId;
+                    bestActionBlend = blend;
+                }
+            } else {
+                if (blend > bestBaseBlend) {
+                    bestBase = assoc;
+                    bestBaseId = sampAnimId;
+                    bestBaseBlend = blend;
+                }
             }
+        }
+
+        CAnimBlendAssociation *chosen = bestAction ? bestAction : bestBase;
+        uint16_t chosenId = bestAction ? bestActionId : bestBaseId;
+        if (chosen && chosenId != 0) {
+            uint8_t flagsByte = 0;
+            if (chosen->IsFlagSet(ABA_FLAG_ISLOOPED)) flagsByte |= 0x01;
+            if (chosen->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY)) flagsByte |= 0x02;
+            if (chosen->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY)) flagsByte |= 0x04;
+            if (!chosen->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE)) flagsByte |= 0x08;
+            uint16_t animFlags = (uint16_t)(4 | ((uint16_t)flagsByte << 8));
+            sync.dwAnimation = (uint32_t)chosenId | ((uint32_t)animFlags << 16);
         }
     }
 
@@ -3655,6 +3712,24 @@ static void OnGameProcess() {
     } else if (g_spawned) {
         CPlayerPed *syncPed = GetLocalPed();
         bool inVeh = (syncPed && syncPed->m_nPedFlags.bInVehicle && syncPed->m_pMyVehicle);
+        // Latch rising-edge melee attack presses (e.g. quick mobile Katana taps) so they are
+        // never missed between OnFootSync intervals.
+        static bool s_prevMeleeDown = false;
+        bool meleeDownNow = false;
+        if (syncPed && !inVeh && syncPed->IsAlive()) {
+            CWeapon *w = syncPed->GetWeapon();
+            uint8_t wt = w ? (uint8_t)w->m_eWeaponType : 0;
+            if (wt <= 15) {
+                if (CPad *pad = CPad::GetPad(0)) {
+                    meleeDownNow = (!pad->DisablePlayerControls && pad->GetMeleeAttack() != 0);
+                }
+            }
+        }
+        if (meleeDownNow && !s_prevMeleeDown) {
+            g_rawLatchedKeys |= 4;
+        }
+        s_prevMeleeDown = meleeDownNow;
+
         uint32_t rateMs = inVeh ? g_inCarSendRateMs : g_onFootSendRateMs;
         if ((nowMs - g_lastSyncSentMs) >= rateMs || g_rawLatchedKeys != 0 || g_pendingExKey != 0) {
             g_lastSyncSentMs = nowMs;

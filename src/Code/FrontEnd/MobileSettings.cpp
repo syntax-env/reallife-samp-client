@@ -232,6 +232,9 @@ void MobileSettings::Initialize()
     settings[MS_Shadows].value = 2;
     settings[MS_CarReflections].value = 3;
     settings[MS_Targeting].value = TM_FREE_AIM;
+#elif defined(SAMP_BUILD)
+    // Disable singleplayer auto-aim lock-on on mobile SA-MP (always free-aim)
+    settings[MS_Targeting].value = TM_FREE_AIM;
 #endif
 
     for (int32 i = 0; i < MS_MAX; i++)
@@ -289,6 +292,8 @@ void MobileSettings::LoadFromFile(u_native fid)
     settings[MS_Resolution].value = 100;
     settings[MS_DrawDistance].value = 100;
     settings[MS_Targeting].value = TM_FREE_AIM;
+#elif defined(SAMP_BUILD)
+    settings[MS_Targeting].value = TM_FREE_AIM;
 #endif
 }
 
@@ -299,10 +304,18 @@ int MobileSettings::GetMaxResWidth()
 
 bool MobileSettings::IsFreeAimMode()
 {
+#ifdef SAMP_BUILD
+    return true;
+#else
     return Get(MS_Targeting) == TM_FREE_AIM && !CGameLogic::IsCoopGameGoingOn();
+#endif
 }
 
 bool MobileSettings::IsLockOnMode()
 {
+#ifdef SAMP_BUILD
+    return false;
+#else
     return Get(MS_Targeting) == TM_LOCK_ON || CGameLogic::IsCoopGameGoingOn();
+#endif
 }

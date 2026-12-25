@@ -1618,6 +1618,9 @@ CEntity *CPlayerPed::FindSprayableBuilding()
 
 bool CPlayerPed::FindWeaponLockOnTarget()
 {
+#ifdef SAMP_BUILD
+    return false;
+#endif
     if (MobileSettings::IsFreeAimMode() == true && !UseFreeAimMagnetize() &&
         CHID::GetInputType() != HID_INPUT_TYPE_JOYPAD)
         return false;
@@ -1851,6 +1854,11 @@ bool CPlayerPed::MovementDisabledBecauseOfTargeting()
 
 bool CPlayerPed::FindNextWeaponLockOnTarget(CEntity *pOldTarget, bool bDirection)
 {
+#ifdef SAMP_BUILD
+    (void)pOldTarget;
+    (void)bDirection;
+    return false;
+#endif
     float fWeaponRange;
     float TargetValue;
     CEntity *pTargetEntity;
@@ -2024,6 +2032,12 @@ bool GetTouchDistance(bool bDebug, float fTapX, float fTapY, float fMinTouchDist
 
 void CPlayerPed::HandleTapToTarget(float fTapX, float fTapY, bool bDebug)
 {
+#ifdef SAMP_BUILD
+    (void)fTapX;
+    (void)fTapY;
+    (void)bDebug;
+    return;
+#endif
     float fMinTouchDistancePed = RsGlobal.screenWidth * 0.05f;
     float fMinTouchDistanceCar = RsGlobal.screenHeight * 0.125f;
     float fBestScore = 0.0f;
@@ -2207,6 +2221,9 @@ void CPlayerPed::HandleTapToTarget(float fTapX, float fTapY, bool bDebug)
 
 void CPlayerPed::HandleMeleeTargeting()
 {
+#ifdef SAMP_BUILD
+    return;
+#endif
     if (CPad::GetPad(0)->DisablePlayerControls)
         return;
 
