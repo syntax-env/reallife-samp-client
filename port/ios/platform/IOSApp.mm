@@ -1093,13 +1093,15 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 }
                 NSURL *fileUrl = [NSURL fileURLWithPath:tmpPath];
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    UIViewController *presenter = strongSelf.window.rootViewController;
+                    if (!presenter) return;
                     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[fileUrl] applicationActivities:nil];
                     if (vc.popoverPresentationController) {
-                        vc.popoverPresentationController.sourceView = strongSelf.view;
-                        vc.popoverPresentationController.sourceRect = CGRectMake(strongSelf.view.bounds.size.width * 0.5,
-                                                                                 strongSelf.view.bounds.size.height * 0.25, 1, 1);
+                        vc.popoverPresentationController.sourceView = presenter.view;
+                        vc.popoverPresentationController.sourceRect = CGRectMake(presenter.view.bounds.size.width * 0.5,
+                                                                                 presenter.view.bounds.size.height * 0.25, 1, 1);
                     }
-                    [strongSelf presentViewController:vc animated:YES completion:nil];
+                    [presenter presentViewController:vc animated:YES completion:nil];
                 });
                 result(@YES);
             } else if ([call.method isEqualToString:@"startPlay"]) {
