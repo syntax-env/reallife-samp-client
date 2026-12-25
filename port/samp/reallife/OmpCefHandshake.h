@@ -49,4 +49,7 @@ bool LookupVfs(const std::string &resource, const std::string &internalPath, std
 // Send a client->server CEF event over encrypted KCP.
 void SendClientEventJson(int32_t browserId, const std::string &eventName, const std::string &argsJson);
 
+// Write a diagnostic line to the CEF debug log (cef_debug.log on Windows).
+void LogDiagnostic(const char *tag, const char *msg);
+
 } // namespace OmpCefHandshake

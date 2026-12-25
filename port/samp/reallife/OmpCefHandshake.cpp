@@ -57,6 +57,7 @@ static void MakeDirSingle(const char *p) { mkdir(p, 0755); }
 #define CEF_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "GTASAOmpCef", __VA_ARGS__)
 #elif defined(_WIN32)
 #include <cstdarg>
+#include <windows.h>
 static std::mutex g_cefLogMutex;
 static FILE *g_cefLogFile = nullptr;
 static void CefWinLog(const char *tag, const char *fmt, ...) {
@@ -65,7 +66,10 @@ static void CefWinLog(const char *tag, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    printf("[%s] %s\n", tag, buf);
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    printf("[%02u:%02u:%02u.%03u][%s] %s\n",
+           st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, tag, buf);
     std::lock_guard<std::mutex> lk(g_cefLogMutex);
     if (!g_cefLogFile) {
         const char *dataDir = getenv("GTASA_DATA");
@@ -73,7 +77,8 @@ static void CefWinLog(const char *tag, const char *fmt, ...) {
         g_cefLogFile = fopen(path.c_str(), "wb");
     }
     if (g_cefLogFile) {
-        fprintf(g_cefLogFile, "[%s] %s\n", tag, buf);
+        fprintf(g_cefLogFile, "[%02u:%02u:%02u.%03u][%s] %s\n",
+                st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, tag, buf);
         fflush(g_cefLogFile);
     }
 }
@@ -250,8 +255,12 @@ static std::string ArgsToJson(const std::vector<OmpArg> &args) {
                 out += num;
                 break;
             case kArgFloat:
-                snprintf(num, sizeof(num), "%.6g", a.floatVal);
-                out += num;
+                if (std::isfinite(a.floatVal)) {
+                    snprintf(num, sizeof(num), "%.6g", a.floatVal);
+                    out += num;
+                } else {
+                    out += "0";
+                }
                 break;
             case kArgBool:
                 out += a.boolVal ? "true" : "false";
@@ -526,10 +535,12 @@ struct Session {
     std::mutex vfsMutex;
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<uint8_t>>> vfs;
 
-    // Queued JSON server events for /__cef_poll (long-polled via evCv)
+    // Queued JSON server events for /__cef_poll (non-blocking WSAPoll/poll HTTP server)
     std::mutex evMutex;
     std::condition_variable evCv;
     std::deque<std::string> eventQueue;
+    std::atomic<uint64_t> lastHttpPollMs{0};
+    std::atomic<uint32_t> activeHttpConns{0};
     std::unordered_set<int32_t> focusedBrowsers;
     std::atomic<bool> hasFocusedBrowser{false};
     std::atomic<bool> gameMenuActive{false};
@@ -1248,7 +1259,15 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transpa
 <script>
 const browsers = new Map();
 let hudZ = 10;
-let focusZ = 10000;
+let focusZ = 1000000000;
+function nextHudZ() {
+  if (++hudZ >= 999999000) hudZ = 10;
+  return String(hudZ);
+}
+function nextFocusZ() {
+  if (++focusZ >= 2000000000) focusZ = 1000000000;
+  return String(focusZ);
+}
 function rewriteUrl(url) {
   if (!url) return '';
   const low = url.toLowerCase();
@@ -1263,107 +1282,111 @@ function disposeIframe(el) {
   try { el.remove(); } catch(e) {}
 }
 function handleCmd(msg) {
-  const ev = msg.event, args = msg.args || [];
-  if (ev === '__SetOverlayHidden') {
-    document.body.style.display = args[0] ? 'none' : '';
-    return;
-  }
-  if (ev === 'CreateBrowser') {
-    const id = args[0] ?? msg.browserId;
-    const url = rewriteUrl(args[1] || '');
-    // aurora-mp/omp-cef CreateBrowser args: [browserId, url, focused, controls_chat]
-    // args[3] is controls_chat, NOT hidden — CreateBrowser is always created visible!
-    const focused = !!args[2];
-    if (browsers.has(id)) disposeIframe(browsers.get(id).el);
-    const f = document.createElement('iframe');
-    const rec = { el: f, loaded: false, focused: focused, queue: [] };
-    f.style.display = '';
-    f.style.pointerEvents = focused ? 'auto' : 'none';
-    f.style.zIndex = focused ? String(++focusZ) : String(++hudZ <= 9000 ? hudZ : (hudZ = 10));
-    f.src = url + (url.includes('?') ? '&' : '?') + '__bid=' + encodeURIComponent(id);
-    f.allow = 'autoplay';
-    f.onload = () => {
-      rec.loaded = true;
-      try { f.contentWindow.__cefBrowserId = id; } catch(e){}
-      if (f.style.pointerEvents === 'auto') {
-        try { f.focus(); if (f.contentWindow) f.contentWindow.focus(); } catch(e){}
-      }
-      while (rec.queue.length > 0) {
-        const m = rec.queue.shift();
-        try { f.contentWindow.postMessage(m, '*'); } catch(e){}
-      }
-    };
-    document.body.appendChild(f);
-    browsers.set(id, rec);
-  } else if (ev === 'DestroyBrowser') {
-    const id = args[0] ?? msg.browserId;
-    if (browsers.has(id)) { disposeIframe(browsers.get(id).el); browsers.delete(id); }
-  } else if (ev === 'ReloadBrowser') {
-    const id = args[0] ?? msg.browserId;
-    if (browsers.has(id)) {
-      const rec = browsers.get(id);
-      rec.loaded = false;
-      try { rec.el.contentWindow.location.reload(); } catch(e) { rec.el.src = rec.el.src; }
+  try {
+    const ev = msg.event, args = msg.args || [];
+    if (ev === '__SetOverlayHidden') {
+      document.body.style.display = args[0] ? 'none' : '';
+      return;
     }
-  } else if (ev === 'SetBrowserVisible') {
-    const id = args[0] ?? msg.browserId;
-    const vis = !!args[1];
-    if (browsers.has(id)) {
-      const rec = browsers.get(id);
-      rec.el.style.display = vis ? '' : 'none';
-      if (vis) {
-        rec.el.style.zIndex = rec.focused ? String(++focusZ) : String(++hudZ <= 9000 ? hudZ : (hudZ = 10));
-      } else {
-        rec.focused = false;
-        rec.el.style.pointerEvents = 'none';
+    if (ev === 'CreateBrowser') {
+      const id = args[0] ?? msg.browserId;
+      const url = rewriteUrl(args[1] || '');
+      // aurora-mp/omp-cef CreateBrowser args: [browserId, url, focused, controls_chat]
+      // args[3] is controls_chat, NOT hidden — CreateBrowser is always created visible!
+      const focused = !!args[2];
+      if (browsers.has(id)) disposeIframe(browsers.get(id).el);
+      const f = document.createElement('iframe');
+      const rec = { el: f, loaded: false, focused: focused, queue: [] };
+      f.style.display = '';
+      f.style.pointerEvents = focused ? 'auto' : 'none';
+      f.style.zIndex = focused ? nextFocusZ() : nextHudZ();
+      f.src = url + (url.includes('?') ? '&' : '?') + '__bid=' + encodeURIComponent(id);
+      f.allow = 'autoplay';
+      f.onload = () => {
+        rec.loaded = true;
+        try { f.contentWindow.__cefBrowserId = id; } catch(e){}
+        if (f.style.pointerEvents === 'auto') {
+          try { f.focus(); if (f.contentWindow) f.contentWindow.focus(); } catch(e){}
+        }
+        while (rec.queue.length > 0) {
+          const m = rec.queue.shift();
+          try { f.contentWindow.postMessage(m, '*'); } catch(e){}
+        }
+      };
+      document.body.appendChild(f);
+      browsers.set(id, rec);
+    } else if (ev === 'DestroyBrowser') {
+      const id = args[0] ?? msg.browserId;
+      if (browsers.has(id)) { disposeIframe(browsers.get(id).el); browsers.delete(id); }
+    } else if (ev === 'ReloadBrowser') {
+      const id = args[0] ?? msg.browserId;
+      if (browsers.has(id)) {
+        const rec = browsers.get(id);
+        rec.loaded = false;
+        try { rec.el.contentWindow.location.reload(); } catch(e) { rec.el.src = rec.el.src; }
       }
-    }
-  } else if (ev === 'FocusBrowser') {
-    const id = args[0] ?? msg.browserId;
-    const foc = !!args[1];
-    if (browsers.has(id)) {
-      const rec = browsers.get(id);
-      rec.focused = foc;
-      rec.el.style.pointerEvents = foc ? 'auto' : 'none';
-      if (foc) {
-        rec.el.style.display = '';
-        rec.el.style.zIndex = String(++focusZ);
-        try { rec.el.focus(); if (rec.el.contentWindow) rec.el.contentWindow.focus(); } catch(e){}
-      } else {
-        rec.el.style.zIndex = String(++hudZ <= 9000 ? hudZ : (hudZ = 10));
+    } else if (ev === 'SetBrowserVisible') {
+      const id = args[0] ?? msg.browserId;
+      const vis = !!args[1];
+      if (browsers.has(id)) {
+        const rec = browsers.get(id);
+        rec.el.style.display = vis ? '' : 'none';
+        if (vis) {
+          rec.el.style.zIndex = rec.focused ? nextFocusZ() : nextHudZ();
+        } else {
+          rec.focused = false;
+          rec.el.style.pointerEvents = 'none';
+        }
       }
-    }
-  } else if (ev === 'SetBrowserLayer') {
-    const id = args[0] ?? msg.browserId;
-    const z = Number(args[1] || 0);
-    if (browsers.has(id)) {
-      const rec = browsers.get(id);
-      if (!rec.focused) {
-        const clamped = Math.max(1, Math.min(9000, isNaN(z) ? 1 : z));
-        rec.el.style.zIndex = String(clamped);
+    } else if (ev === 'FocusBrowser') {
+      const id = args[0] ?? msg.browserId;
+      const foc = !!args[1];
+      if (browsers.has(id)) {
+        const rec = browsers.get(id);
+        rec.focused = foc;
+        rec.el.style.pointerEvents = foc ? 'auto' : 'none';
+        if (foc) {
+          rec.el.style.display = '';
+          rec.el.style.zIndex = nextFocusZ();
+          try { rec.el.focus(); if (rec.el.contentWindow) rec.el.contentWindow.focus(); } catch(e){}
+        } else {
+          rec.el.style.zIndex = nextHudZ();
+        }
       }
-    }
-  } else if (ev === 'LoadUrl') {
-    const id = args[0] ?? msg.browserId;
-    if (browsers.has(id)) {
-      const rec = browsers.get(id);
-      rec.loaded = false;
-      const u = rewriteUrl(args[1] || '');
-      rec.el.src = u + (u.includes('?') ? '&' : '?') + '__bid=' + encodeURIComponent(id);
-    }
-  } else {
-    const target = browsers.get(msg.browserId);
-    const payload = { __ompCef: true, browserId: msg.browserId, event: ev, args: args };
-    if (target) {
-      if (target.loaded && target.el.contentWindow) target.el.contentWindow.postMessage(payload, '*');
-      else target.queue.push(payload);
+    } else if (ev === 'SetBrowserLayer') {
+      const id = args[0] ?? msg.browserId;
+      const z = Number(args[1] || 0);
+      if (browsers.has(id)) {
+        const rec = browsers.get(id);
+        if (!rec.focused) {
+          const clamped = Math.max(1, Math.min(999999000, isNaN(z) ? 1 : z));
+          rec.el.style.zIndex = String(clamped);
+        }
+      }
+    } else if (ev === 'LoadUrl') {
+      const id = args[0] ?? msg.browserId;
+      if (browsers.has(id)) {
+        const rec = browsers.get(id);
+        rec.loaded = false;
+        const u = rewriteUrl(args[1] || '');
+        rec.el.src = u + (u.includes('?') ? '&' : '?') + '__bid=' + encodeURIComponent(id);
+      }
     } else {
-      browsers.forEach((rec, id) => {
-        const p = { __ompCef: true, browserId: id, event: ev, args: args };
-        if (rec.loaded && rec.el.contentWindow) rec.el.contentWindow.postMessage(p, '*');
-        else rec.queue.push(p);
-      });
+      const target = browsers.get(msg.browserId);
+      const payload = { __ompCef: true, browserId: msg.browserId, event: ev, args: args };
+      if (target) {
+        if (target.loaded && target.el.contentWindow) target.el.contentWindow.postMessage(payload, '*');
+        else target.queue.push(payload);
+      } else {
+        browsers.forEach((rec, id) => {
+          const p = { __ompCef: true, browserId: id, event: ev, args: args };
+          if (rec.loaded && rec.el.contentWindow) rec.el.contentWindow.postMessage(p, '*');
+          else rec.queue.push(p);
+        });
+      }
     }
+  } catch(e) {
+    console.error('[CEF-Host] handleCmd error:', e && e.message ? e.message : String(e));
   }
 }
 async function poll() {
@@ -1373,7 +1396,7 @@ async function poll() {
   try {
     if (typeof AbortController !== 'undefined') {
       ctrl = new AbortController();
-      timer = setTimeout(() => { try { ctrl.abort(); } catch(e) {} }, 3000);
+      timer = setTimeout(() => { try { ctrl.abort(); } catch(e) {} }, 4000);
     }
     const r = await fetch('/__cef_poll', {
       cache: 'no-store',
@@ -1385,8 +1408,12 @@ async function poll() {
         busy = true;
         for (const m of list) handleCmd(m);
       }
+    } else {
+      console.error('[CEF-Host] poll HTTP status:', r.status);
     }
-  } catch(e) {} finally {
+  } catch(e) {
+    console.error('[CEF-Host] poll error:', e && e.message ? e.message : String(e));
+  } finally {
     if (timer) clearTimeout(timer);
   }
   setTimeout(poll, busy ? 0 : 16);
@@ -1394,19 +1421,9 @@ async function poll() {
 poll();
 </script></body></html>)HTML";
 
-static bool SendAll(SocketHandle c, const char *data, size_t len) {
-    size_t sent = 0;
-    while (sent < len) {
-        int n = (int)send(c, data + sent, (int)(len - sent), 0);
-        if (n <= 0) return false;
-        sent += (size_t)n;
-    }
-    return true;
-}
-
-static bool SendHttpResponse(SocketHandle c, const char *status, const char *mime,
-                             const void *body, size_t bodyLen, bool cacheable = false,
-                             bool keepAlive = true) {
+static void AppendHttpResponse(std::string &out, const char *status, const char *mime,
+                               const void *body, size_t bodyLen, bool cacheable = false,
+                               bool keepAlive = true) {
     char hdr[512];
     int hlen = snprintf(hdr, sizeof(hdr),
                         "HTTP/1.1 %s\r\n"
@@ -1419,143 +1436,81 @@ static bool SendHttpResponse(SocketHandle c, const char *status, const char *mim
                         status, mime, bodyLen,
                         cacheable ? "public, max-age=3600" : "no-store",
                         keepAlive ? "keep-alive" : "close",
-                        keepAlive ? "Keep-Alive: timeout=15, max=1000\r\n" : "");
-    if (body && bodyLen > 0 && (size_t)hlen + bodyLen <= 8192) {
-        char combined[8192];
-        memcpy(combined, hdr, hlen);
-        memcpy(combined + hlen, body, bodyLen);
-        return SendAll(c, combined, (size_t)hlen + bodyLen);
-    }
-    if (!SendAll(c, hdr, (size_t)hlen)) return false;
+                        keepAlive ? "Keep-Alive: timeout=30\r\n" : "");
+    out.reserve(out.size() + (size_t)hlen + bodyLen);
+    out.append(hdr, (size_t)hlen);
     if (body && bodyLen > 0) {
-        return SendAll(c, (const char *)body, bodyLen);
+        out.append((const char *)body, bodyLen);
     }
-    return true;
 }
 
-static bool WaitReadable(SocketHandle c, int maxWaitMs) {
-    int waited = 0;
-    while (waited < maxWaitMs && g_sess.running) {
-        int sliceMs = std::min(150, maxWaitMs - waited);
+struct HttpConn {
+    SocketHandle fd = kInvalidSocket;
+    std::string readBuf;
+    std::string writeBuf;
+    size_t writeOff = 0;
+    bool closeAfterWrite = false;
+    bool waitingPoll = false;
+    bool pollKeepAlive = true;
+    uint64_t pollStartMs = 0;
+    uint64_t lastActivityMs = 0;
+};
+
+static bool IsWouldBlock() {
 #if defined(_WIN32)
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(c, &rfds);
-        struct timeval tv;
-        tv.tv_sec = sliceMs / 1000;
-        tv.tv_usec = (sliceMs % 1000) * 1000;
-        int rc = select(0, &rfds, nullptr, nullptr, &tv);
+    int e = WSAGetLastError();
+    return e == WSAEWOULDBLOCK || e == WSAEINTR;
 #else
-        struct pollfd pfd{};
-        pfd.fd = c;
-        pfd.events = POLLIN;
-        int rc = poll(&pfd, 1, sliceMs);
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
 #endif
-        if (rc > 0) return true;
-        if (rc < 0) return false;
-        waited += sliceMs;
-    }
-    return false;
 }
 
-static void HandleHttpClient(SocketHandle c) {
-    int nodelay = 1;
-    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
-#if defined(_WIN32)
-    // On Winsock2, accepted sockets inherit FIONBIO=1 from the listening socket!
-    u_long blocking = 0;
-    ioctlsocket(c, FIONBIO, &blocking);
-    DWORD timeoutMs = 2000;
-    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeoutMs, sizeof(timeoutMs));
-#else
-    int flags = fcntl(c, F_GETFL, 0);
-    if (flags >= 0) fcntl(c, F_SETFL, flags & ~O_NONBLOCK);
-    struct timeval rcvTv = {2, 0};
-    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rcvTv, sizeof(rcvTv));
-#ifdef SO_NOSIGPIPE
-    int noSigPipe = 1;
-    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
-#endif
-#endif
-
-    // Persistent HTTP/1.1 Keep-Alive loop: reuses the same TCP connection across hundreds of
-    // /__cef_poll, /__cef_emit, and /vfs/* requests so Windows/Mobile never exhaust ephemeral
-    // ports in TIME_WAIT during long multi-hour play sessions.
-    std::string pending;
-    pending.reserve(4096);
-    char chunk[8192];
-
-    for (int reqIdx = 0; reqIdx < 1000 && g_sess.running; ++reqIdx) {
-        size_t headerEnd = std::string::npos;
-        size_t contentLength = 0;
-        int waitBudgetMs = (reqIdx == 0) ? 2000 : 12000;
-
-        while (true) {
-            if (headerEnd == std::string::npos) {
-                size_t he = pending.find("\r\n\r\n");
-                if (he != std::string::npos) {
-                    headerEnd = he + 4;
-                    size_t clPos = pending.find("Content-Length:");
-                    if (clPos == std::string::npos || clPos >= headerEnd) {
-                        clPos = pending.find("content-length:");
-                    }
-                    if (clPos != std::string::npos && clPos < headerEnd) {
-                        int clv = atoi(pending.c_str() + clPos + 15);
-                        if (clv > 0) contentLength = (size_t)clv;
-                        if (contentLength > 512 * 1024) { CloseSock(c); return; }
-                    }
-                }
-            }
-            if (headerEnd != std::string::npos && pending.size() >= headerEnd + contentLength) {
-                break;
-            }
-            if (pending.size() > 540 * 1024) { CloseSock(c); return; }
-            if (!WaitReadable(c, waitBudgetMs)) { CloseSock(c); return; }
-            waitBudgetMs = 2000;
-            int n = (int)recv(c, chunk, sizeof(chunk), 0);
-            if (n <= 0) { CloseSock(c); return; }
-            pending.append(chunk, (size_t)n);
+static bool FlushHttpConn(HttpConn &conn) {
+    while (conn.writeOff < conn.writeBuf.size()) {
+        size_t rem = conn.writeBuf.size() - conn.writeOff;
+        int n = (int)send(conn.fd, conn.writeBuf.data() + conn.writeOff, (int)std::min<size_t>(rem, 65536), 0);
+        if (n > 0) {
+            conn.writeOff += (size_t)n;
+        } else {
+            if (n < 0 && IsWouldBlock()) return true;
+            return false;
         }
+    }
+    conn.writeBuf.clear();
+    conn.writeOff = 0;
+    return !conn.closeAfterWrite;
+}
 
-        size_t reqTotalLen = headerEnd + contentLength;
-        std::string hdrs = pending.substr(0, headerEnd);
-        std::string bodyStr = (contentLength > 0) ? pending.substr(headerEnd, contentLength) : std::string();
-        pending.erase(0, reqTotalLen);
+static void ProcessHttpRequest(HttpConn &conn, const std::string &hdrs, const std::string &bodyStr, uint64_t now) {
+    char method[16] = {}, rawPath[1024] = {}, httpVer[16] = {};
+    if (sscanf(hdrs.c_str(), "%15s %1023s %15s", method, rawPath, httpVer) < 2) {
+        conn.closeAfterWrite = true;
+        return;
+    }
 
-        char method[16] = {}, rawPath[1024] = {}, httpVer[16] = {};
-        if (sscanf(hdrs.c_str(), "%15s %1023s %15s", method, rawPath, httpVer) < 2) {
-            CloseSock(c);
-            return;
-        }
+    bool clientWantsClose = (hdrs.find("Connection: close") != std::string::npos ||
+                             hdrs.find("connection: close") != std::string::npos ||
+                             strcmp(httpVer, "HTTP/1.0") == 0);
+    bool keepAlive = !clientWantsClose && g_sess.running;
+    if (!keepAlive) conn.closeAfterWrite = true;
 
-        bool clientWantsClose = (hdrs.find("Connection: close") != std::string::npos ||
-                                 hdrs.find("connection: close") != std::string::npos ||
-                                 strcmp(httpVer, "HTTP/1.0") == 0);
-        bool keepAlive = !clientWantsClose && g_sess.running && (reqIdx + 1 < 1000);
+    std::string path(rawPath);
+    size_t qpos = path.find('?');
+    if (qpos != std::string::npos) path.resize(qpos);
 
-        // Strip query string
-        std::string path(rawPath);
-        size_t qpos = path.find('?');
-        if (qpos != std::string::npos) path.resize(qpos);
-
-        bool sentOk = false;
-        if (path == "/__cef_host.html") {
-            sentOk = SendHttpResponse(c, "200 OK", "text/html; charset=utf-8",
-                                      kCefHostHtml, strlen(kCefHostHtml), false, keepAlive);
-        } else if (path == "/__cef_bridge.js") {
-            sentOk = SendHttpResponse(c, "200 OK", "application/javascript; charset=utf-8",
-                                      kCefBridgeJs, strlen(kCefBridgeJs), true, keepAlive);
-        } else if (path == "/__cef_poll") {
-            std::string json = "[";
-            {
-                std::unique_lock<std::mutex> lk(g_sess.evMutex);
-                if (g_sess.eventQueue.empty() && g_sess.running) {
-                    // Long-poll up to 250ms: wakes instantly (<0.1ms) on any server CEF event,
-                    // while cutting idle request rate by 15x over a single persistent socket.
-                    g_sess.evCv.wait_for(lk, std::chrono::milliseconds(250), [] {
-                        return !g_sess.eventQueue.empty() || !g_sess.running;
-                    });
-                }
+    if (path == "/__cef_host.html") {
+        AppendHttpResponse(conn.writeBuf, "200 OK", "text/html; charset=utf-8",
+                           kCefHostHtml, strlen(kCefHostHtml), false, keepAlive);
+    } else if (path == "/__cef_bridge.js") {
+        AppendHttpResponse(conn.writeBuf, "200 OK", "application/javascript; charset=utf-8",
+                           kCefBridgeJs, strlen(kCefBridgeJs), true, keepAlive);
+    } else if (path == "/__cef_poll") {
+        g_sess.lastHttpPollMs.store(now, std::memory_order_relaxed);
+        std::string json;
+        {
+            std::lock_guard<std::mutex> lk(g_sess.evMutex);
+            if (!g_sess.eventQueue.empty()) {
+                json = "[";
                 bool first = true;
                 while (!g_sess.eventQueue.empty()) {
                     if (!first) json += ",";
@@ -1563,146 +1518,369 @@ static void HandleHttpClient(SocketHandle c) {
                     json += g_sess.eventQueue.front();
                     g_sess.eventQueue.pop_front();
                 }
+                json += "]";
             }
-            json += "]";
-            sentOk = SendHttpResponse(c, "200 OK", "application/json; charset=utf-8",
-                                      json.data(), json.size(), false, keepAlive);
-        } else if (path == "/__cef_emit" && strcmp(method, "POST") == 0) {
-            if (!bodyStr.empty()) {
-                const char *body = bodyStr.c_str();
-                int32_t bid = 0;
-                const char *bp = strstr(body, "\"browserId\":");
-                if (bp) bid = atoi(bp + 12);
-                std::string evName;
-                const char *ep = strstr(body, "\"event\":\"");
-                if (ep) {
-                    ep += 9;
-                    const char *ee = strchr(ep, '\"');
-                    if (ee) evName.assign(ep, ee - ep);
-                }
-                std::string argsJson = "[]";
-                const char *ap = strstr(body, "\"args\":");
-                if (ap) argsJson = ap + 7;
-                if (!evName.empty()) {
-                    CEF_LOGI("Client CEF emit: browser=%d event='%s' args=%s", bid, evName.c_str(), argsJson.c_str());
-                    SendClientEventJson(bid, evName, argsJson);
-                }
+        }
+        if (!json.empty()) {
+            AppendHttpResponse(conn.writeBuf, "200 OK", "application/json; charset=utf-8",
+                               json.data(), json.size(), false, keepAlive);
+        } else {
+            // Park non-blocking until either an event arrives or 250ms elapses — zero threads blocked!
+            conn.waitingPoll = true;
+            conn.pollKeepAlive = keepAlive;
+            conn.pollStartMs = now;
+        }
+    } else if (path == "/__cef_emit" && strcmp(method, "POST") == 0) {
+        if (!bodyStr.empty()) {
+            const char *body = bodyStr.c_str();
+            int32_t bid = 0;
+            const char *bp = strstr(body, "\"browserId\":");
+            if (bp) bid = atoi(bp + 12);
+            std::string evName;
+            const char *ep = strstr(body, "\"event\":\"");
+            if (ep) {
+                ep += 9;
+                const char *ee = strchr(ep, '\"');
+                if (ee) evName.assign(ep, ee - ep);
             }
-            sentOk = SendHttpResponse(c, "200 OK", "application/json", "{\"ok\":true}", 11, false, keepAlive);
-        } else if (path.compare(0, 5, "/vfs/") == 0) {
-            std::string rest = path.substr(5);
-            size_t slash = rest.find('/');
-            std::string res = (slash == std::string::npos) ? rest : rest.substr(0, slash);
-            std::string inner = (slash == std::string::npos) ? "index.html" : rest.substr(slash + 1);
-            std::vector<uint8_t> data;
-            if (LookupVfs(res, inner, data)) {
-                const char *mime = GuessMime(inner);
-                if (strstr(mime, "text/html") != nullptr) {
-                    CEF_LOGI("HTTP 200 HTML: /vfs/%s/%s (%zu bytes)", res.c_str(), inner.c_str(), data.size());
-                }
-                bool isText = (strstr(mime, "text/") != nullptr || strstr(mime, "javascript") != nullptr);
-                if (isText) {
-                    std::string text((const char *)data.data(), data.size());
-                    auto replaceAll = [](std::string &s, const char *from, const char *to) {
-                        size_t flen = strlen(from), tlen = strlen(to), p = 0;
-                        while ((p = s.find(from, p)) != std::string::npos) {
-                            s.replace(p, flen, to);
-                            p += tlen;
-                        }
-                    };
-                    replaceAll(text, "http://cef/", "/vfs/");
-                    replaceAll(text, "https://cef/", "/vfs/");
-                    replaceAll(text, "cef://", "/vfs/");
-                    if (strstr(mime, "text/html") != nullptr) {
-                        const char *inject = "<script src=\"/__cef_bridge.js\"></script>";
-                        size_t hpos = text.find("<head>");
-                        if (hpos != std::string::npos) text.insert(hpos + 6, inject);
-                        else text.insert(0, inject);
+            std::string argsJson = "[]";
+            const char *ap = strstr(body, "\"args\":");
+            if (ap) argsJson = ap + 7;
+            if (!evName.empty()) {
+                CEF_LOGI("Client CEF emit: browser=%d event='%s' args=%s", bid, evName.c_str(), argsJson.c_str());
+                SendClientEventJson(bid, evName, argsJson);
+            }
+        }
+        AppendHttpResponse(conn.writeBuf, "200 OK", "application/json", "{\"ok\":true}", 11, false, keepAlive);
+    } else if (path.compare(0, 5, "/vfs/") == 0) {
+        std::string rest = path.substr(5);
+        size_t slash = rest.find('/');
+        std::string res = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+        std::string inner = (slash == std::string::npos) ? "index.html" : rest.substr(slash + 1);
+        std::vector<uint8_t> data;
+        if (LookupVfs(res, inner, data)) {
+            const char *mime = GuessMime(inner);
+            if (strstr(mime, "text/html") != nullptr) {
+                CEF_LOGI("HTTP 200 HTML: /vfs/%s/%s (%zu bytes)", res.c_str(), inner.c_str(), data.size());
+            }
+            bool isText = (strstr(mime, "text/") != nullptr || strstr(mime, "javascript") != nullptr);
+            if (isText) {
+                std::string text((const char *)data.data(), data.size());
+                auto replaceAll = [](std::string &s, const char *from, const char *to) {
+                    size_t flen = strlen(from), tlen = strlen(to), p = 0;
+                    while ((p = s.find(from, p)) != std::string::npos) {
+                        s.replace(p, flen, to);
+                        p += tlen;
                     }
-                    sentOk = SendHttpResponse(c, "200 OK", mime, text.data(), text.size(), true, keepAlive);
-                } else {
-                    sentOk = SendHttpResponse(c, "200 OK", mime, data.data(), data.size(), true, keepAlive);
+                };
+                replaceAll(text, "http://cef/", "/vfs/");
+                replaceAll(text, "https://cef/", "/vfs/");
+                replaceAll(text, "cef://", "/vfs/");
+                if (strstr(mime, "text/html") != nullptr) {
+                    const char *inject = "<script src=\"/__cef_bridge.js\"></script>";
+                    size_t hpos = text.find("<head>");
+                    if (hpos != std::string::npos) text.insert(hpos + 6, inject);
+                    else text.insert(0, inject);
                 }
+                AppendHttpResponse(conn.writeBuf, "200 OK", mime, text.data(), text.size(), true, keepAlive);
             } else {
-                CEF_LOGW("VFS miss: /vfs/%s/%s", res.c_str(), inner.c_str());
-                const char *emptyHtml = "<!DOCTYPE html><html><body style=\"margin:0;background:transparent;\"></body></html>";
-                sentOk = SendHttpResponse(c, "200 OK", "text/html; charset=utf-8",
-                                          emptyHtml, strlen(emptyHtml), false, keepAlive);
+                AppendHttpResponse(conn.writeBuf, "200 OK", mime, data.data(), data.size(), true, keepAlive);
             }
         } else {
-            // Fallback: root-relative asset request from a /vfs/<resource>/ page (via Referer header)
-            std::vector<uint8_t> data;
-            bool served = false;
-            const char *ref = strstr(hdrs.c_str(), "Referer:");
-            if (!ref) ref = strstr(hdrs.c_str(), "referer:");
-            if (ref) {
-                const char *vp = strstr(ref, "/vfs/");
-                const char *eol = strstr(ref, "\r\n");
-                if (vp && (!eol || vp < eol)) {
-                    vp += 5;
-                    const char *sl = strchr(vp, '/');
-                    if (sl && (!eol || sl < eol)) {
-                        std::string res(vp, sl - vp);
-                        std::string inner = path;
-                        while (!inner.empty() && inner.front() == '/') inner.erase(inner.begin());
-                        if (LookupVfs(res, inner, data)) {
-                            const char *mime = GuessMime(inner);
-                            sentOk = SendHttpResponse(c, "200 OK", mime, data.data(), data.size(), true, keepAlive);
-                            served = true;
-                        }
+            CEF_LOGW("VFS miss: /vfs/%s/%s", res.c_str(), inner.c_str());
+            const char *emptyHtml = "<!DOCTYPE html><html><body style=\"margin:0;background:transparent;\"></body></html>";
+            AppendHttpResponse(conn.writeBuf, "200 OK", "text/html; charset=utf-8",
+                               emptyHtml, strlen(emptyHtml), false, keepAlive);
+        }
+    } else {
+        std::vector<uint8_t> data;
+        bool served = false;
+        const char *ref = strstr(hdrs.c_str(), "Referer:");
+        if (!ref) ref = strstr(hdrs.c_str(), "referer:");
+        if (ref) {
+            const char *vp = strstr(ref, "/vfs/");
+            const char *eol = strstr(ref, "\r\n");
+            if (vp && (!eol || vp < eol)) {
+                vp += 5;
+                const char *sl = strchr(vp, '/');
+                if (sl && (!eol || sl < eol)) {
+                    std::string res(vp, sl - vp);
+                    std::string inner = path;
+                    while (!inner.empty() && inner.front() == '/') inner.erase(inner.begin());
+                    if (LookupVfs(res, inner, data)) {
+                        const char *mime = GuessMime(inner);
+                        AppendHttpResponse(conn.writeBuf, "200 OK", mime, data.data(), data.size(), true, keepAlive);
+                        served = true;
                     }
                 }
             }
-            if (!served) {
-                CEF_LOGW("HTTP 404: %s %s", method, path.c_str());
-                sentOk = SendHttpResponse(c, "404 Not Found", "text/plain", "Not Found", 9, false, keepAlive);
-            }
         }
-
-        if (!keepAlive || !sentOk) break;
-    }
-    CloseSock(c);
-}
-
-static std::mutex g_httpQueueMutex;
-static std::condition_variable g_httpQueueCv;
-static std::deque<SocketHandle> g_httpQueue;
-static std::vector<std::thread> g_httpWorkers;
-
-static void HttpWorkerLoop() {
-    while (true) {
-        SocketHandle c = kInvalidSocket;
-        {
-            std::unique_lock<std::mutex> lk(g_httpQueueMutex);
-            g_httpQueueCv.wait(lk, [] { return !g_httpQueue.empty() || !g_sess.running; });
-            if (g_httpQueue.empty()) {
-                if (!g_sess.running) break;
-                continue;
-            }
-            c = g_httpQueue.front();
-            g_httpQueue.pop_front();
-        }
-        if (c != kInvalidSocket) {
-            HandleHttpClient(c);
+        if (!served) {
+            CEF_LOGW("HTTP 404: %s %s", method, path.c_str());
+            AppendHttpResponse(conn.writeBuf, "404 Not Found", "text/plain", "Not Found", 9, false, keepAlive);
         }
     }
 }
 
+static bool TryConsumeRequests(HttpConn &conn, uint64_t now) {
+    while (!conn.waitingPoll && !conn.closeAfterWrite) {
+        size_t he = conn.readBuf.find("\r\n\r\n");
+        if (he == std::string::npos) break;
+        size_t headerEnd = he + 4;
+        size_t contentLength = 0;
+        size_t clPos = conn.readBuf.find("Content-Length:");
+        if (clPos == std::string::npos || clPos >= headerEnd) {
+            clPos = conn.readBuf.find("content-length:");
+        }
+        if (clPos != std::string::npos && clPos < headerEnd) {
+            int clv = atoi(conn.readBuf.c_str() + clPos + 15);
+            if (clv > 0) contentLength = (size_t)clv;
+            if (contentLength > 512 * 1024) return false;
+        }
+        if (conn.readBuf.size() < headerEnd + contentLength) break;
+
+        std::string hdrs = conn.readBuf.substr(0, headerEnd);
+        std::string bodyStr = (contentLength > 0) ? conn.readBuf.substr(headerEnd, contentLength) : std::string();
+        conn.readBuf.erase(0, headerEnd + contentLength);
+        ProcessHttpRequest(conn, hdrs, bodyStr, now);
+    }
+    return true;
+}
+
+// Single-threaded non-blocking WSAPoll/poll HTTP/1.1 Keep-Alive server.
+// Handles up to 256 concurrent persistent connections with ZERO worker-thread starvation,
+// ZERO 12-second blocking waits, and ZERO TIME_WAIT port exhaustion over multi-hour sessions.
 static void HttpServerLoop() {
+    std::vector<HttpConn> conns;
+    conns.reserve(32);
+    char chunk[16384];
+    uint64_t lastWatchdogLogMs = 0;
+
     while (g_sess.running && g_sess.httpListen != kInvalidSocket) {
-        sockaddr_in cli{};
-        socklen_t clen = sizeof(cli);
-        SocketHandle c = accept(g_sess.httpListen, (sockaddr *)&cli, &clen);
-        if (c == kInvalidSocket) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(8));
-            continue;
-        }
+        uint64_t now = NowMs();
+
+        // Wake any parked /__cef_poll connections immediately when events are queued or 250ms passed
+        bool anyWaitingPoll = false;
+        bool hasQueuedEvents = false;
         {
-            std::lock_guard<std::mutex> lk(g_httpQueueMutex);
-            g_httpQueue.push_back(c);
+            std::lock_guard<std::mutex> lk(g_sess.evMutex);
+            hasQueuedEvents = !g_sess.eventQueue.empty();
         }
-        g_httpQueueCv.notify_one();
+
+        for (size_t i = 0; i < conns.size(); ) {
+            HttpConn &c = conns[i];
+            if (c.waitingPoll) {
+                if (hasQueuedEvents) {
+                    std::string json = "[";
+                    {
+                        std::lock_guard<std::mutex> lk(g_sess.evMutex);
+                        bool first = true;
+                        while (!g_sess.eventQueue.empty()) {
+                            if (!first) json += ",";
+                            first = false;
+                            json += g_sess.eventQueue.front();
+                            g_sess.eventQueue.pop_front();
+                        }
+                        hasQueuedEvents = !g_sess.eventQueue.empty();
+                    }
+                    json += "]";
+                    c.waitingPoll = false;
+                    c.lastActivityMs = now;
+                    AppendHttpResponse(c.writeBuf, "200 OK", "application/json; charset=utf-8",
+                                       json.data(), json.size(), false, c.pollKeepAlive);
+                    if (!FlushHttpConn(c)) {
+                        CloseSock(c.fd);
+                        conns.erase(conns.begin() + (ptrdiff_t)i);
+                        continue;
+                    }
+                } else if (now - c.pollStartMs >= 250) {
+                    c.waitingPoll = false;
+                    c.lastActivityMs = now;
+                    AppendHttpResponse(c.writeBuf, "200 OK", "application/json; charset=utf-8",
+                                       "[]", 2, false, c.pollKeepAlive);
+                    if (!FlushHttpConn(c)) {
+                        CloseSock(c.fd);
+                        conns.erase(conns.begin() + (ptrdiff_t)i);
+                        continue;
+                    }
+                } else {
+                    anyWaitingPoll = true;
+                }
+            }
+            ++i;
+        }
+
+        // Diagnostic watchdog: log if Chromium stops polling for >5s while resources are ready
+        uint64_t lastPoll = g_sess.lastHttpPollMs.load(std::memory_order_relaxed);
+        if (g_sess.resourcesReady.load(std::memory_order_relaxed) && lastPoll != 0 &&
+            (now - lastPoll) > 5000 && (now - lastWatchdogLogMs) > 5000) {
+            size_t qsz = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_sess.evMutex);
+                qsz = g_sess.eventQueue.size();
+            }
+            lastWatchdogLogMs = now;
+            CEF_LOGW("CEF HTTP poll stalled! lastPollAgo=%llums eventQueue=%zu activeConns=%zu",
+                     (unsigned long long)(now - lastPoll), qsz, conns.size());
+        }
+
+        g_sess.activeHttpConns.store((uint32_t)conns.size(), std::memory_order_relaxed);
+
+#if defined(_WIN32)
+        std::vector<WSAPOLLFD> pfds;
+        pfds.reserve(1 + conns.size());
+        WSAPOLLFD lfd{};
+        lfd.fd = g_sess.httpListen;
+        lfd.events = POLLRDNORM;
+        pfds.push_back(lfd);
+        for (const auto &c : conns) {
+            WSAPOLLFD p{};
+            p.fd = c.fd;
+            p.events = POLLRDNORM;
+            if (c.writeOff < c.writeBuf.size()) p.events |= POLLWRNORM;
+            pfds.push_back(p);
+        }
+        int timeoutMs = anyWaitingPoll ? 5 : 15;
+        int rc = WSAPoll(pfds.data(), (ULONG)pfds.size(), timeoutMs);
+#else
+        std::vector<struct pollfd> pfds;
+        pfds.reserve(1 + conns.size());
+        struct pollfd lfd{};
+        lfd.fd = g_sess.httpListen;
+        lfd.events = POLLIN;
+        pfds.push_back(lfd);
+        for (const auto &c : conns) {
+            struct pollfd p{};
+            p.fd = c.fd;
+            p.events = POLLIN;
+            if (c.writeOff < c.writeBuf.size()) p.events |= POLLOUT;
+            pfds.push_back(p);
+        }
+        int timeoutMs = anyWaitingPoll ? 5 : 15;
+        int rc = poll(pfds.data(), (nfds_t)pfds.size(), timeoutMs);
+#endif
+        now = NowMs();
+
+        if (rc > 0) {
+            // Accept all pending incoming connections
+            if (pfds[0].revents & (
+#if defined(_WIN32)
+                    POLLRDNORM
+#else
+                    POLLIN
+#endif
+                )) {
+                for (;;) {
+                    sockaddr_in cli{};
+                    socklen_t clen = sizeof(cli);
+                    SocketHandle ns = accept(g_sess.httpListen, (sockaddr *)&cli, &clen);
+                    if (ns == kInvalidSocket) break;
+
+                    int nodelay = 1;
+                    setsockopt(ns, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+#if defined(_WIN32)
+                    u_long nb = 1;
+                    ioctlsocket(ns, FIONBIO, &nb);
+#else
+                    int fl = fcntl(ns, F_GETFL, 0);
+                    if (fl >= 0) fcntl(ns, F_SETFL, fl | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+                    int noSigPipe = 1;
+                    setsockopt(ns, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+#endif
+#endif
+                    if (conns.size() >= 256) {
+                        // Evict oldest non-polling idle connection
+                        for (size_t k = 0; k < conns.size(); ++k) {
+                            if (!conns[k].waitingPoll && conns[k].writeOff >= conns[k].writeBuf.size()) {
+                                CloseSock(conns[k].fd);
+                                conns.erase(conns.begin() + (ptrdiff_t)k);
+                                break;
+                            }
+                        }
+                    }
+                    HttpConn hc;
+                    hc.fd = ns;
+                    hc.lastActivityMs = now;
+                    conns.push_back(std::move(hc));
+                }
+            }
+
+            // Service existing connections (note: pfds.size() - 1 == old conns.size())
+            size_t polledCount = pfds.size() - 1;
+            for (size_t i = polledCount; i-- > 0; ) {
+                short rev = pfds[i + 1].revents;
+                if (rev == 0) continue;
+                HttpConn &c = conns[i];
+                bool dead = false;
+
+                if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                    dead = true;
+                }
+
+                if (!dead && (rev & (
+#if defined(_WIN32)
+                        POLLRDNORM
+#else
+                        POLLIN
+#endif
+                    ))) {
+                    for (;;) {
+                        int n = (int)recv(c.fd, chunk, sizeof(chunk), 0);
+                        if (n > 0) {
+                            c.readBuf.append(chunk, (size_t)n);
+                            c.lastActivityMs = now;
+                            if (c.readBuf.size() > 540 * 1024) { dead = true; break; }
+                        } else if (n == 0) {
+                            dead = true;
+                            break;
+                        } else {
+                            if (!IsWouldBlock()) dead = true;
+                            break;
+                        }
+                    }
+                    if (!dead && !c.readBuf.empty()) {
+                        if (!TryConsumeRequests(c, now)) {
+                            dead = true;
+                        } else if (c.writeOff < c.writeBuf.size()) {
+                            if (!FlushHttpConn(c)) dead = true;
+                        }
+                    }
+                }
+
+                if (!dead && (rev & (
+#if defined(_WIN32)
+                        POLLWRNORM
+#else
+                        POLLOUT
+#endif
+                    ))) {
+                    c.lastActivityMs = now;
+                    if (!FlushHttpConn(c)) dead = true;
+                }
+
+                if (dead) {
+                    CloseSock(c.fd);
+                    conns.erase(conns.begin() + (ptrdiff_t)i);
+                }
+            }
+        }
+
+        // Sweep idle Keep-Alive sockets (>30s with no traffic)
+        for (size_t i = conns.size(); i-- > 0; ) {
+            HttpConn &c = conns[i];
+            if (!c.waitingPoll && c.writeOff >= c.writeBuf.size() && (now - c.lastActivityMs) > 30000) {
+                CloseSock(c.fd);
+                conns.erase(conns.begin() + (ptrdiff_t)i);
+            }
+        }
     }
+
+    for (auto &c : conns) {
+        CloseSock(c.fd);
+    }
+    conns.clear();
+    g_sess.activeHttpConns.store(0, std::memory_order_relaxed);
 }
 
 static void StartHttpBridge() {
@@ -1714,7 +1892,7 @@ static void StartHttpBridge() {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(0);
-    if (bind(ls, (const sockaddr *)&addr, sizeof(addr)) != 0 || listen(ls, 64) != 0) {
+    if (bind(ls, (const sockaddr *)&addr, sizeof(addr)) != 0 || listen(ls, 128) != 0) {
         CloseSock(ls);
         return;
     }
@@ -1730,12 +1908,9 @@ static void StartHttpBridge() {
     if (flags >= 0) fcntl(ls, F_SETFL, flags | O_NONBLOCK);
 #endif
     g_sess.httpListen = ls;
-    g_httpWorkers.clear();
-    for (int i = 0; i < 12; ++i) {
-        g_httpWorkers.emplace_back(HttpWorkerLoop);
-    }
+    g_sess.lastHttpPollMs.store(0, std::memory_order_relaxed);
     g_sess.httpThread = std::thread(HttpServerLoop);
-    CEF_LOGI("Local CEF HTTP/VFS bridge listening on http://127.0.0.1:%u/__cef_host.html",
+    CEF_LOGI("Local CEF HTTP/VFS bridge listening on http://127.0.0.1:%u/__cef_host.html (non-blocking poll)",
              g_sess.httpPort.load());
 }
 
@@ -1824,20 +1999,9 @@ void Stop() {
     if (toClose != kInvalidSocket) CloseSock(toClose);
     if (httpClose != kInvalidSocket) CloseSock(httpClose);
     g_sess.evCv.notify_all();
-    g_httpQueueCv.notify_all();
     if (g_sess.worker.joinable()) g_sess.worker.join();
     if (g_sess.httpThread.joinable()) g_sess.httpThread.join();
-    for (auto &w : g_httpWorkers) {
-        if (w.joinable()) w.join();
-    }
-    g_httpWorkers.clear();
-    {
-        std::lock_guard<std::mutex> lk(g_httpQueueMutex);
-        while (!g_httpQueue.empty()) {
-            CloseSock(g_httpQueue.front());
-            g_httpQueue.pop_front();
-        }
-    }
+    CEF_LOGI("Aurora CEF stopped cleanly");
 }
 
 bool IsConnected() { return g_sess.connected.load(); }
@@ -1962,6 +2126,11 @@ void SendClientEventJson(int32_t browserId, const std::string &eventName, const 
     if (g_sess.state == 3 && g_sess.kcp) {
         SendKcpLocked(EncodeClientEmit(browserId, eventName, args));
     }
+}
+
+void LogDiagnostic(const char *tag, const char *msg) {
+    if (!msg) return;
+    CEF_LOGI("[%s] %s", (tag && tag[0]) ? tag : "Diag", msg);
 }
 
 } // namespace OmpCefHandshake

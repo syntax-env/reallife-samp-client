@@ -595,7 +595,10 @@ static int CEF_CALLBACK DisplayOnConsoleMessage(cef_display_handler_t *, cef_bro
     if (level >= LOGSEVERITY_WARNING && message && message->str && message->length > 0) {
         std::string msg = WideToUtf8(reinterpret_cast<const wchar_t *>(message->str));
         std::string src = (source && source->str) ? WideToUtf8(reinterpret_cast<const wchar_t *>(source->str)) : "";
-        printf("[GTASA-Win] CEF console(%d) %s:%d: %s\n", (int)level, src.c_str(), line, msg.c_str());
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "console(%d) %s:%d: %s", (int)level, src.c_str(), line, msg.c_str());
+        printf("[GTASA-Win] CEF %s\n", buf);
+        OmpCefHandshake::LogDiagnostic("CefOsr", buf);
     }
     return 0;
 }
@@ -677,6 +680,7 @@ static void NavigateIfReady() {
         g_navigated.store(true, std::memory_order_release);
         g_visible.store(true, std::memory_order_release);
         printf("[GTASA-Win] CEF OSR navigating to %s\n", url.c_str());
+        OmpCefHandshake::LogDiagnostic("CefOsr", ("Navigating to " + url).c_str());
     }
     browser->base.release(&browser->base);
 }
