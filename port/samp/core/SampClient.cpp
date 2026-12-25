@@ -1028,7 +1028,9 @@ static void SendLocalSync() {
              assoc = RpAnimBlendGetNextAssociation(assoc)) {
             if (assoc->IsFlagSet(ABA_FLAG_FACIAL)) continue;
             float blend = assoc->GetBlendAmount();
-            if (blend <= 0.15f) continue;
+            float delta = assoc->GetBlendDelta();
+            // Capture fast melee swings on frame 1 while blend is still ramping up (delta > 0)
+            if (blend <= 0.01f && delta <= 0.0f) continue;
             CAnimBlendHierarchy *hier = assoc->GetAnimHierarchy();
             if (!hier) continue;
             int32 blkIdx = hier->GetAnimBlock();
@@ -1044,9 +1046,12 @@ static void SendLocalSync() {
 
             bool isIdleOrLoco = false;
             if (strcasecmp(lib, "PED") == 0) {
-                bool isClimbOrSwim = (strncasecmp(name, "climb_", 6) == 0 || strncasecmp(name, "swim_", 5) == 0);
-                // Only sync PED:* anims when climb/swim or an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
-                if (!isClimbOrSwim && (!hasScriptedNamedAnim ||
+                bool isExplicitSyncPed = (strncasecmp(name, "climb_", 6) == 0 ||
+                                          strncasecmp(name, "swim_", 5) == 0 ||
+                                          strncasecmp(name, "KO_", 3) == 0 ||
+                                          strncasecmp(name, "getup", 5) == 0);
+                // Only sync PED:* anims when climb/swim/KO/getup or an explicit scripted TASK_SIMPLE_NAMED_ANIM is running
+                if (!isExplicitSyncPed && (!hasScriptedNamedAnim ||
                     strncasecmp(name, "idle", 4) == 0 ||
                     strncasecmp(name, "woman_", 6) == 0 ||
                     strncasecmp(name, "walk_", 5) == 0 ||
@@ -1073,10 +1078,11 @@ static void SendLocalSync() {
                 isIdleOrLoco = true;
             }
 
-            if (!isIdleOrLoco && blend > bestActionBlend) {
+            float score = blend + (delta > 0.0f ? 0.5f : 0.0f);
+            if (!isIdleOrLoco && score > bestActionBlend) {
                 bestAction = assoc;
                 bestActionId = sampAnimId;
-                bestActionBlend = blend;
+                bestActionBlend = score;
             }
         }
 

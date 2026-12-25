@@ -320,6 +320,9 @@ bool CTaskSimpleFight::ProcessPed(CPed *pPed)
             {
                 if (m_nCurrentMove == MATTACK_1 || m_nCurrentMove == MATTACK_2)
                 {
+#ifdef SAMP_BUILD
+                    m_nNextCommand = MCOMMAND_IDLE;
+#endif
                     m_nComboSet = GetAvailableComboSet(pPed, m_nNextCommand);
                     if (pPed->IsPlayer())
                         StartAnim(pPed, ChooseAttackPlayer(pPed));
@@ -340,11 +343,28 @@ bool CTaskSimpleFight::ProcessPed(CPed *pPed)
                         m_pAnim->SetCurrentTime(currentCombo.aFireTime[m_nCurrentMove] - 0.01f);
                     else
                     {
+#ifdef SAMP_BUILD
+                        // Prevent Katana/melee moving-attack (sword_part) from restarting StartAnim every frame
+                        // when spamming LMB at high FPS: only chain into a different move or after 85% completion.
+                        int16 nNextMove = pPed->IsPlayer() ? ChooseAttackPlayer(pPed) : (m_nCurrentMove + 1);
+                        if (nNextMove == MATTACK_MOVING &&
+                            m_pAnim->GetCurrentTime() < m_pAnim->GetTotalTime() * 0.85f)
+                        {
+                            m_nNextCommand = MCOMMAND_IDLE;
+                        }
+                        else
+                        {
+                            m_nComboSet = GetAvailableComboSet(pPed, m_nNextCommand);
+                            m_nNextCommand = MCOMMAND_IDLE;
+                            StartAnim(pPed, nNextMove);
+                        }
+#else
                         m_nComboSet = GetAvailableComboSet(pPed, m_nNextCommand);
                         if (pPed->IsPlayer())
                             StartAnim(pPed, ChooseAttackPlayer(pPed));
                         else
                             StartAnim(pPed, m_nCurrentMove + 1);
+#endif
                     }
                 }
             }
@@ -469,6 +489,10 @@ void CTaskSimpleFight::StartAnim(CPed *pPed, int nNewMove)
         m_pAnim = CAnimManager::BlendAnimation((RpClump *)pPed->m_pRwObject,
                                                m_aComboData[m_nComboSet - MCOMBO_UNARMED_1].nAnimGroup,
                                                (AnimationId)(ANIM_MELEE_ATTACK_1 + m_nCurrentMove), 8.0f);
+#ifdef SAMP_BUILD
+        if (m_pAnim && m_nCurrentMove != MATTACK_GROUND && m_pAnim->GetCurrentTime() > 0.05f)
+            m_pAnim->Start(0.0f);
+#endif
         m_pAnim->SetFinishCallback(FinishMeleeAnimCB, this);
         if (m_nCurrentMove == MATTACK_GROUND && m_pAnim->GetCurrentTime() != 0.0f)
             m_pAnim->SetCurrentTime(m_aComboData[m_nComboSet - MCOMBO_UNARMED_1].aGroundLoopStart);

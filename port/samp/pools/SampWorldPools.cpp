@@ -486,6 +486,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     ped->m_nPhysicalFlags.bIgnoresExplosions = 1;
     ped->m_nPedFlags.bDrownsInWater = 0;
     ped->m_nPedFlags.bNoCriticalHits = 1;
+    ped->m_nPedFlags.bStayInSamePlace = 1;
     ped->Teleport(CVector(x, y, z), false);
     float rad = rotZ * kDegToRad;
     ped->SetHeading(rad);
@@ -834,10 +835,13 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                strcasecmp(n, "seat_idle") == 0 ||
                strcasecmp(n, "xpressscratch") == 0 ||
                strncasecmp(n, "climb_", 6) == 0 ||
-               strncasecmp(n, "swim_", 5) == 0;
+               strncasecmp(n, "swim_", 5) == 0 ||
+               strncasecmp(n, "KO_", 3) == 0 ||
+               strncasecmp(n, "getup", 5) == 0;
     };
     // Strictly match offensive melee attack swings — NEVER treat stagger (*_hit_*),
-    // guard/block (*_block), idle (*_idle), or stealth-ready (*_part) as attacks!
+    // guard/block (*_block), idle (*_idle), or knife stealth-ready (knife_part) as attacks!
+    // NOTE: sword_part & bat_part ARE legitimate moving melee slashes (MATTACK_MOVING)!
     auto isMeleeAttackAnim = [](const char *l, const char *n) -> bool {
         bool isMeleeLib =
             strcasecmp(l, "SWORD") == 0 || strcasecmp(l, "KNIFE") == 0 ||
@@ -845,6 +849,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
             strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
             strncasecmp(l, "FIGHT_", 6) == 0;
         if (!isMeleeLib) return false;
+        if (strcasecmp(n, "knife_part") == 0) return false;
         auto hasSub = [](const char *hay, const char *needle) -> bool {
             size_t nlen = strlen(needle);
             for (const char *p = hay; *p; ++p) {
@@ -853,7 +858,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
             return false;
         };
         if (hasSub(n, "hit") || hasSub(n, "block") || hasSub(n, "idle") ||
-            hasSub(n, "part") || hasSub(n, "getup") || hasSub(n, "start") ||
+            hasSub(n, "getup") || hasSub(n, "start") ||
             hasSub(n, "end") || hasSub(n, "_g")) {
             return false;
         }
@@ -872,7 +877,9 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync) {
                strcasecmp(n, "fightidle") == 0;
     };
 
-    if (sync.animId != slot.lastAnimId || (fireJustPressed && sync.animId != 0)) {
+    bool sameAnimFireRetrigger =
+        fireJustPressed && sync.animId != 0 && (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f;
+    if (sync.animId != slot.lastAnimId || sameAnimFireRetrigger) {
         if (sync.animId != 0) {
             char lib[64] = {}, name[64] = {};
             if (samp::LookupSampAnimById(sync.animId, lib, sizeof(lib), name, sizeof(name))) {
@@ -2660,8 +2667,12 @@ void UpdateAll(float dt) {
             slot.lastMoveState = desired;
             // Don't stomp over an active synced/melee attack animation (e.g. Katana slash) with SetMoveAnim.
             // Auto-clear playingSyncedAnim once the non-looped named anim task finishes naturally.
-            bool hasNamedAnimTask = (ped->GetPedIntelligence() &&
-                                     ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+            bool hasNamedAnimTask = false;
+            if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+                CTask *prim = intel->GetTaskManager()->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY);
+                hasNamedAnimTask = (prim && prim->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM) ||
+                                   (intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+            }
             if (slot.playingSyncedAnim && !hasNamedAnimTask && slot.specialAction < 5 &&
                 (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
                 slot.playingSyncedAnim = false;
@@ -3148,43 +3159,42 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
 
     if (!ped->GetPedIntelligence()) return;
 
+    CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
     // Abort any existing TASK_SIMPLE_NAMED_ANIM cleanly first so consecutive replays of the
     // same animation (e.g. knife_1 / sword_1 / knife_hit_1) are never rejected by TaskAnims.cpp
     // finding an existing callback on the clump.
-    {
-        CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
-        if (CTask *cur = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY)) {
-            if (cur->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM) {
-                cur->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
-                tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
-            }
+    if (CTask *cur = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY)) {
+        if (cur->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM) {
+            cur->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+            tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
         }
     }
 
-    bool queued = false;
-    {
-        CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
-            animName, animLib, flags, blend, duration, false, false, false, freeze);
-        if (task) {
-            CEventScriptCommand event(CTaskManager::TASK_PRIORITY_PRIMARY, task, false);
-            queued = (ped->GetPedIntelligence()->AddEvent(event, false) != nullptr);
+    // Install CTaskSimpleRunNamedAnim directly on TASK_PRIORITY_PRIMARY and run ProcessPed(ped)
+    // immediately on this frame instead of going through GTA:SA's low-priority CEventScriptCommand
+    // AI queue (which was getting dropped/deferred on remote CCivilianPed instances and stomped by
+    // UpdateAll() -> SetMoveAnim() on the very same frame).
+    bool isRemote = (ped != (CPed *)CWorld::Players[0].pPed);
+    CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
+        animName, animLib, flags, blend, duration, isRemote, false, false, freeze);
+    if (!task) return;
+
+    tm->SetTask(task, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+    task->ProcessPed(ped);
+
+    // If CAnimManager::BlendAnimation reused a fading-out association of the exact same hierarchy,
+    // rewind it cleanly to t=0 so the new swing/anim always starts from frame 0.
+    if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx)) {
+        if (CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(animName, blk)) {
+            if (CAnimBlendAssociation *assoc =
+                    RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, true, hier)) {
+                assoc->Start(0.0f);
+                assoc->SetBlendDelta(blend);
+            }
         }
-        // ~CEventScriptCommand() deletes `task` here (AddEvent clones it when queued).
     }
-    if (!queued) {
-        // Fallback: allocate a fresh task exclusively owned by CTaskManager.
-        // Never pass `task` from CEventScriptCommand into SetTask, because ~CEventScriptCommand()
-        // frees m_pTask immediately on scope exit, leaving a dangling CTask* whose vtable triggers
-        // __cxa_deleted_virtual / "Pure virtual function called!" in CTaskManager::FindTaskByType.
-        CTaskSimpleRunNamedAnim *fallbackTask = new CTaskSimpleRunNamedAnim(
-            animName, animLib, flags, blend, duration, false, false, false, freeze);
-        if (fallbackTask) {
-            ped->GetPedIntelligence()->GetTaskManager()->SetTask(
-                fallbackTask, CTaskManager::TASK_PRIORITY_PRIMARY, true);
-        }
-    }
-    POOL_LOGI("ApplyPlayerAnimation: started %s:%s (flags=0x%X dur=%d queued=%d)",
-              animLib, animName, flags, duration, queued ? 1 : 0);
+    POOL_LOGI("ApplyPlayerAnimation: started %s:%s (flags=0x%X dur=%d remote=%d)",
+              animLib, animName, flags, duration, isRemote ? 1 : 0);
 }
 
 void ClearPlayerAnimations(CPed *ped) {
