@@ -139,6 +139,7 @@ static void CEF_CALLBACK AppOnBeforeCommandLine(cef_app_t *, const cef_string_t 
     addSw("disable-renderer-backgrounding");
     addSw("disable-background-timer-throttling");
     addSwVal("autoplay-policy", "no-user-gesture-required");
+    addSwVal("force-color-profile", "srgb");
     addSwVal("disable-features", "CalculateNativeWinOcclusion");
 }
 

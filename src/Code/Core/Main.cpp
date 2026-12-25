@@ -875,11 +875,11 @@ void Render2dStuffAfterFade()
     CFont::RenderFontBuffer();
     CCredits::Render();
 
+    emu_GammaSet(false);
+
 #ifdef SAMP_BUILD
     SampHook_OnRender2D();
 #endif
-
-    emu_GammaSet(false);
 }
 
 extern "C" bool pumpHack;
@@ -1028,11 +1028,11 @@ void Idle(void *param, bool firstFrame)
         emu_GammaSet(true);
         CFont::RenderFontBuffer();
         CCredits::Render();
+        emu_GammaSet(false);
 #ifdef SAMP_BUILD
         if (CAdjustableHUD::GetInstance() != nullptr)
             SampHook_OnRender2D();
 #endif
-        emu_GammaSet(false);
     }
 
     CHID::FlushQueuedText();
