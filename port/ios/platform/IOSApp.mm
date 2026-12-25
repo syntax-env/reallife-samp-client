@@ -1068,6 +1068,40 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                     [fm removeItemAtPath:[docsDir stringByAppendingPathComponent:@"gtasa_ios_prev.log"] error:nil];
                 }
                 result(nil);
+            } else if ([call.method isEqualToString:@"shareCrashLog"]) {
+                NSString *text = [args[@"text"] isKindOfClass:[NSString class]] ? args[@"text"] : @"";
+                NSString *fname = [args[@"filename"] isKindOfClass:[NSString class]] ? args[@"filename"] : @"RealLifeSA-crash-log.txt";
+                if (text.length == 0) {
+                    NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                    NSString *prevPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios_prev.log"] : nil;
+                    NSString *curPath = docsDir ? [docsDir stringByAppendingPathComponent:@"gtasa_ios.log"] : nil;
+                    text = prevPath ? [NSString stringWithContentsOfFile:prevPath encoding:NSUTF8StringEncoding error:nil] : nil;
+                    if (text.length == 0 && curPath) {
+                        text = [NSString stringWithContentsOfFile:curPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                    }
+                }
+                if (text.length == 0) {
+                    result(@NO);
+                    return;
+                }
+                NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:fname];
+                NSError *writeErr = nil;
+                [text writeToFile:tmpPath atomically:YES encoding:NSUTF8StringEncoding error:&writeErr];
+                if (writeErr) {
+                    result(@NO);
+                    return;
+                }
+                NSURL *fileUrl = [NSURL fileURLWithPath:tmpPath];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[fileUrl] applicationActivities:nil];
+                    if (vc.popoverPresentationController) {
+                        vc.popoverPresentationController.sourceView = strongSelf.view;
+                        vc.popoverPresentationController.sourceRect = CGRectMake(strongSelf.view.bounds.size.width * 0.5,
+                                                                                 strongSelf.view.bounds.size.height * 0.25, 1, 1);
+                    }
+                    [strongSelf presentViewController:vc animated:YES completion:nil];
+                });
+                result(@YES);
             } else if ([call.method isEqualToString:@"startPlay"]) {
                 NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : ([ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
                 NSString *host = kRLLockedHost;

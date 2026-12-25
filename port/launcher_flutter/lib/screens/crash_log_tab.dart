@@ -16,6 +16,7 @@ class _CrashLogTabState extends State<CrashLogTab> {
   String _logText = '';
   bool _loading = true;
   bool _copied = false;
+  bool _shared = false;
 
   @override
   void initState() {
@@ -40,6 +41,18 @@ class _CrashLogTabState extends State<CrashLogTab> {
     setState(() => _copied = true);
     Future<void>.delayed(const Duration(seconds: 2), () {
       if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  Future<void> _shareLogTxt() async {
+    if (_logText.trim().isEmpty) return;
+    final ok = await LauncherBridge.instance.shareCrashLogAsTxt(
+      logText: _logText,
+    );
+    if (!mounted || !ok) return;
+    setState(() => _shared = true);
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _shared = false);
     });
   }
 
@@ -177,6 +190,50 @@ class _CrashLogTabState extends State<CrashLogTab> {
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: 0.6,
                               ),
+                            ),
+                          ),
+                        ),
+                        ScaleTap(
+                          onTap: hasLog ? _shareLogTxt : null,
+                          semanticLabel: 'Share crash log as txt to Telegram or Discord',
+                          child: Container(
+                            height: 38,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: hasLog
+                                  ? (_shared
+                                      ? RLTokens.statusOnline
+                                      : const Color(0xFF2B6CB0))
+                                  : const Color(0x1CFFFFFF),
+                              borderRadius: BorderRadius.circular(
+                                RLTokens.radiusSm,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _shared
+                                      ? Icons.check_rounded
+                                      : Icons.ios_share_rounded,
+                                  size: 14,
+                                  color: hasLog
+                                      ? Colors.white
+                                      : RLTokens.textMuted,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _shared ? 'SHARED .TXT' : 'SHARE .TXT',
+                                  style: TextStyle(
+                                    color: hasLog
+                                        ? Colors.white
+                                        : RLTokens.textMuted,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.6,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),

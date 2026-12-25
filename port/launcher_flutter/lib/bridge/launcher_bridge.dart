@@ -586,4 +586,27 @@ class LauncherBridge {
       await _channel.invokeMethod('clearCrashLog');
     } catch (_) {}
   }
+
+  /// Shares the crash log as a `.txt` file via native OS share sheet (Android/iOS ->
+  /// Telegram, Discord, etc.) or exports & reveals `RealLifeSA-crash-log.txt` on Windows PC.
+  Future<bool> shareCrashLogAsTxt({String? logText}) async {
+    final text = (logText != null && logText.trim().isNotEmpty)
+        ? logText
+        : state.value.crashLog;
+    if (text.trim().isEmpty) return false;
+    if (_isWindowsStandalone) {
+      final saved = await _winBackend.shareCrashLogAsTxt(text);
+      return saved != null;
+    }
+    if (!_attachedToNative) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('shareCrashLog', {
+        'text': text,
+        'filename': 'RealLifeSA-crash-log.txt',
+      });
+      return ok ?? true;
+    } catch (_) {
+      return false;
+    }
+  }
 }

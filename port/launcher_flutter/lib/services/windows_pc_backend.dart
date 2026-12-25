@@ -390,6 +390,23 @@ class WindowsPcBackend {
     }
   }
 
+  /// Exports crash log as a `.txt` file and reveals it in Windows Explorer so
+  /// the user can drag/attach it directly into Telegram or Discord.
+  Future<String?> shareCrashLogAsTxt(String text) async {
+    final content = text.trim().isNotEmpty ? text : await readCrashLog();
+    if (content.trim().isEmpty) return null;
+    try {
+      final dir = Directory(_localAppDataRoot);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final txtFile = File('$_localAppDataRoot\\RealLifeSA-crash-log.txt');
+      await txtFile.writeAsString(content);
+      await Process.start('explorer.exe', ['/select,${txtFile.path}']);
+      return txtFile.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> clearCache() async {
     if (dataDir.isEmpty) return;
     final cacheFile = File('$dataDir\\.rl_manifest_cache.json');
