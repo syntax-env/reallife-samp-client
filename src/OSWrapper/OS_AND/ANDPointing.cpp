@@ -30,7 +30,7 @@ struct AND_TouchPoint
 };
 
 #ifdef SAMP_BUILD
-#define AND_MAX_TOUCH_POINTS 4
+#define AND_MAX_TOUCH_POINTS 10
 #else
 #define AND_MAX_TOUCH_POINTS 2
 #endif

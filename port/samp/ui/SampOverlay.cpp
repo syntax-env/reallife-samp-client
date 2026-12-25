@@ -2947,7 +2947,7 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
         return true;
     }
 #endif
-    if (pointerId != 0) return g_dialog.active;
+    if (pointerId != 0) return (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode);
 
     g_touchX = (float)x;
     g_touchY = (float)y;

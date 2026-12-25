@@ -87,7 +87,7 @@
 CWidget *CTouchInterface::m_pWidgets[NUM_WIDGETS];
 WidgetPosition CTouchInterface::m_WidgetPosition[NUM_WIDGET_POSITIONS];
 bool CTouchInterface::m_bPinchZoom;
-int CTouchInterface::m_nMaxTouches = 4;
+int CTouchInterface::m_nMaxTouches = MAX_TOUCHES;
 bool CTouchInterface::m_bTouchDown[MAX_TOUCHES];
 CVector2D CTouchInterface::m_vecCachedPos[MAX_TOUCHES] = {CVector2D(0.0f, 0.0f)};
 CVector2D CTouchInterface::m_vecCachedDelta[MAX_TOUCHES] = {CVector2D(0.0f, 0.0f)};
@@ -258,7 +258,11 @@ void CTouchInterface::LoadDefaultConfigFile()
 
 void CTouchInterface::LoadTouchControls()
 {
+#ifdef SAMP_BUILD
+    m_nMaxTouches = CMaths::Min(OS_PointerGetNumber(), (float)MAX_TOUCHES);
+#else
     m_nMaxTouches = CMaths::Min(OS_PointerGetNumber(), 4.0f);
+#endif
 
     LoadDefaultConfigFile();
 #ifndef GTASA_WINDOWS
@@ -1230,8 +1234,26 @@ void CTouchInterface::Clear()
                 }
             }
 
+#ifdef SAMP_BUILD
+            CWidget *pReleasedInit = CWidget::GetInitialTouchWidget(ndxTouch);
             CWidget::SetInitialTouchWidget(ndxTouch, NULL);
             m_bTouchDown[ndxTouch] = false;
+            if (pReleasedInit && pReleasedInit->m_nTouchIndex == ndxTouch)
+            {
+                for (int other = 0; other < m_nMaxTouches; other++)
+                {
+                    if (other != ndxTouch && m_bTouchDown[other] &&
+                        CWidget::GetInitialTouchWidget(other) == pReleasedInit)
+                    {
+                        pReleasedInit->m_nTouchIndex = other;
+                        break;
+                    }
+                }
+            }
+#else
+            CWidget::SetInitialTouchWidget(ndxTouch, NULL);
+            m_bTouchDown[ndxTouch] = false;
+#endif
         }
     }
 
@@ -1278,6 +1300,50 @@ void CTouchInterface::Clear()
         }
     }
 
+#ifdef SAMP_BUILD
+    // Track pinch-zoom strictly by counting active fingers on the same widget across all slots
+    // (fixes 3+ finger claw play where slot 0 is Move and slots 1..N are Look/Shoot/Sprint).
+    if (m_bPinchZoom)
+    {
+        int nPinchCount = 0;
+        CWidget *pCurPinch = CWidget::m_pPinchZoomWidget;
+        if (pCurPinch)
+        {
+            for (int t = 0; t < m_nMaxTouches; t++)
+            {
+                if (m_bTouchDown[t] && CWidget::GetInitialTouchWidget(t) == pCurPinch)
+                    nPinchCount++;
+            }
+        }
+        if (nPinchCount != 2)
+        {
+            CWidget::SetPinchZoomWidget(NULL);
+            m_bPinchZoom = false;
+        }
+    }
+    if (!m_bPinchZoom && GetNumTouches() >= 2)
+    {
+        for (int ndx = 0; ndx < NUM_WIDGETS; ndx++)
+        {
+            CWidget *w = m_pWidgets[ndx];
+            if (!w || !w->m_bEnabled)
+                continue;
+            int nOnWidget = 0;
+            for (int t = 0; t < m_nMaxTouches; t++)
+            {
+                if (m_bTouchDown[t] && CWidget::GetInitialTouchWidget(t) == w)
+                    nOnWidget++;
+            }
+            if (nOnWidget == 2)
+            {
+                CWidget::SetPinchZoomWidget(w);
+                m_bPinchZoom = (CWidget::m_pPinchZoomWidget != NULL);
+                if (!(w->m_nFlags & WIDGET_FLAG_INPUT_FALLS_THROUGH))
+                    break;
+            }
+        }
+    }
+#else
     if (GetNumTouches() < 2)
     {
         CWidget::SetPinchZoomWidget(NULL);
@@ -1298,6 +1364,7 @@ void CTouchInterface::Clear()
         }
         m_bPinchZoom = true;
     }
+#endif
 
     for (int ndx = 0; ndx < NUM_WIDGETS; ndx++)
     {

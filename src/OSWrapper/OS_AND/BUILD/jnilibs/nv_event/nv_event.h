@@ -28,6 +28,7 @@ enum NVEventType
     NV_EVENT_LOMEM,
 #ifdef SAMP_BUILD
     NV_EVENT_MULTITOUCH4,
+    NV_EVENT_TOUCH_SLOT,
 #endif
     NV_EVENT_NUM_EVENT_DUMMY_DONTUSEME,
     NV_EVENT_NUM_EVENTS = 10,
@@ -165,6 +166,15 @@ struct NVEventMultiTouch4
     int32_t m_y[4];
 };
 typedef struct NVEventMultiTouch4 NVEventMultiTouch4;
+
+struct NVEventTouchSlot
+{
+    int32_t m_action;  // 1=up, 2=down, 3=move, 4=cancel (matches AND_TouchEvent)
+    int32_t m_slot;    // 0..9
+    int32_t m_x;
+    int32_t m_y;
+};
+typedef struct NVEventTouchSlot NVEventTouchSlot;
 #endif
 
 struct NVEventKey
@@ -209,6 +219,7 @@ struct NVEvent
         NVEventMultiTouch m_multi;  // 0x0
 #ifdef SAMP_BUILD
         NVEventMultiTouch4 m_multi4;
+        NVEventTouchSlot m_touchSlot;
 #endif
         NVEventKey m_key;  // 0x0
         NVEventChar m_char;  // 0x0

@@ -2818,15 +2818,32 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     int duration = (timeMs > 0) ? (int)timeMs : -1;
     float blend = (fDelta > 0.1f && fDelta < 20.0f) ? fDelta : 4.0f;
 
-    CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
-        animName, animLib, flags, blend, duration, false, false, false, freeze);
-    if (task && ped->GetPedIntelligence()) {
-        CEventScriptCommand event(CTaskManager::TASK_PRIORITY_PRIMARY, task, false);
-        if (!ped->GetPedIntelligence()->AddEvent(event, false)) {
-            ped->GetPedIntelligence()->GetTaskManager()->SetTask(task, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+    if (!ped->GetPedIntelligence()) return;
+
+    bool queued = false;
+    {
+        CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
+            animName, animLib, flags, blend, duration, false, false, false, freeze);
+        if (task) {
+            CEventScriptCommand event(CTaskManager::TASK_PRIORITY_PRIMARY, task, false);
+            queued = (ped->GetPedIntelligence()->AddEvent(event, false) != nullptr);
         }
-        POOL_LOGI("ApplyPlayerAnimation: started %s:%s (flags=0x%X dur=%d)", animLib, animName, flags, duration);
+        // ~CEventScriptCommand() deletes `task` here (AddEvent clones it when queued).
     }
+    if (!queued && ped->IsAlive()) {
+        // Fallback: allocate a fresh task exclusively owned by CTaskManager.
+        // Never pass `task` from CEventScriptCommand into SetTask, because ~CEventScriptCommand()
+        // frees m_pTask immediately on scope exit, leaving a dangling CTask* whose vtable triggers
+        // __cxa_deleted_virtual / "Pure virtual function called!" in CTaskManager::FindTaskByType.
+        CTaskSimpleRunNamedAnim *fallbackTask = new CTaskSimpleRunNamedAnim(
+            animName, animLib, flags, blend, duration, false, false, false, freeze);
+        if (fallbackTask) {
+            ped->GetPedIntelligence()->GetTaskManager()->SetTask(
+                fallbackTask, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+        }
+    }
+    POOL_LOGI("ApplyPlayerAnimation: started %s:%s (flags=0x%X dur=%d queued=%d)",
+              animLib, animName, flags, duration, queued ? 1 : 0);
 }
 
 void ClearPlayerAnimations(CPed *ped) {

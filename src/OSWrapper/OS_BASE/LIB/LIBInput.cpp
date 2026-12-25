@@ -208,7 +208,13 @@ bool ButtonContainer<numButtons>::Update(bool clearInput)
     }
 }
 
-ButtonContainer<3> pointers[4];
+#ifdef SAMP_BUILD
+#define LIB_MAX_POINTERS 10
+#else
+#define LIB_MAX_POINTERS 4
+#endif
+
+ButtonContainer<3> pointers[LIB_MAX_POINTERS];
 ButtonContainer<KK_MAX> keys(0.5f);
 ButtonContainer<16> gamepads[4];
 bool inputUpdateFromApp;
@@ -225,7 +231,7 @@ void LIB_InputUpdate(int fromApp)
         return;
     inputUpdateFromApp = fromApp != 0;
     bool clear = clearInputNextUpdate;
-    for (unsigned int i = 0; i < 4; i++)
+    for (unsigned int i = 0; i < LIB_MAX_POINTERS; i++)
     {
         testIndex = i;
         pointers[i].Update(clear);
@@ -249,6 +255,10 @@ void LIB_InputEvent(OSEventType type, void *data)
         case OSET_PointerButton:
         {
             const OS_PointerButtonEventInfo *info = (const OS_PointerButtonEventInfo *)data;
+#ifdef SAMP_BUILD
+            if (info->deviceId < 0 || info->deviceId >= LIB_MAX_POINTERS)
+                break;
+#endif
             ButtonContainer<3> &pointer = pointers[info->deviceId];
             pointer.HandleButton(info->state, info->buttonId, info->time, info->force);
             pointer.HandleMove(info->x, info->y, info->force);
@@ -257,6 +267,10 @@ void LIB_InputEvent(OSEventType type, void *data)
         case OSET_PointerMove:
         {
             const OS_PointerMoveEventInfo *info = (const OS_PointerMoveEventInfo *)data;
+#ifdef SAMP_BUILD
+            if (info->deviceId < 0 || info->deviceId >= LIB_MAX_POINTERS)
+                break;
+#endif
             ButtonContainer<3> &pointer = pointers[info->deviceId];
             pointer.HandleMove(info->x, info->y, info->force);
             break;
@@ -264,6 +278,10 @@ void LIB_InputEvent(OSEventType type, void *data)
         case OSET_PointerWheel:
         {
             const OS_PointerWheelInfo *info = (const OS_PointerWheelInfo *)data;
+#ifdef SAMP_BUILD
+            if (info->deviceId < 0 || info->deviceId >= LIB_MAX_POINTERS)
+                break;
+#endif
             ButtonContainer<3> &pointer = pointers[info->deviceId];
             pointer.AccumulatedWheelDelta += info->fWheelDelta;
             break;
@@ -302,7 +320,7 @@ void LIB_InputEvent(OSEventType type, void *data)
 #ifdef GTASA_WINDOWS
 void LIB_PointerSyncImmediate(int deviceIndex, int x, int y)
 {
-    if (deviceIndex >= 0 && deviceIndex < 4)
+    if (deviceIndex >= 0 && deviceIndex < LIB_MAX_POINTERS)
     {
         LIB_INPUT_LOCK();
         pointers[deviceIndex].systemX = x;
@@ -313,10 +331,14 @@ void LIB_PointerSyncImmediate(int deviceIndex, int x, int y)
 }
 #endif
 
-// Only the first two of the four pointers can be read (here and below)
+// Only the first two of the four pointers can be read in stock GTA:SA; unlocked under SAMP_BUILD for mobile multi-touch
 int LIB_PointerGetCoordinates(int deviceIndex, int *x, int *y, float *force)
 {
+#ifdef SAMP_BUILD
+    if (deviceIndex >= 0 && deviceIndex < LIB_MAX_POINTERS)
+#else
     if (deviceIndex < 2)
+#endif
     {
         *x = pointers[deviceIndex].curX;
         *y = pointers[deviceIndex].curY;
@@ -329,27 +351,39 @@ int LIB_PointerGetCoordinates(int deviceIndex, int *x, int *y, float *force)
 
 OSPointerState LIB_PointerGetButton(int deviceIndex, int buttonIndex)
 {
+#ifdef SAMP_BUILD
+    if (deviceIndex < 0 || deviceIndex >= LIB_MAX_POINTERS || buttonIndex < 0 || buttonIndex > 2)
+#else
     if (deviceIndex > 1 || buttonIndex > 2)
+#endif
         return OSPS_ButtonInvalid;
     return pointers[deviceIndex].curState[buttonIndex];
 }
 
 float LIB_PointerGetWheel(int deviceIndex)
 {
+#ifdef SAMP_BUILD
+    if (deviceIndex < 0 || deviceIndex >= LIB_MAX_POINTERS)
+#else
     if (deviceIndex > 1)
+#endif
         return 0.0f;
     return pointers[deviceIndex].WheelDelta;
 }
 
 void LIB_PointerSetDoubleClickDelay(float seconds)
 {
-    for (unsigned int i = 0; i < 4; i++)
+    for (unsigned int i = 0; i < LIB_MAX_POINTERS; i++)
         pointers[i].doubleClickDelay = seconds;
 }
 
 int LIB_PointerDoubleClicked(int deviceIndex, int buttonIndex)
 {
+#ifdef SAMP_BUILD
+    if (deviceIndex >= 0 && deviceIndex < LIB_MAX_POINTERS && buttonIndex >= 0 && buttonIndex <= 2)
+#else
     if (deviceIndex <= 1 && buttonIndex <= 2)
+#endif
     {
         if (pointers[deviceIndex].doubleClicked[buttonIndex])
             return 1;

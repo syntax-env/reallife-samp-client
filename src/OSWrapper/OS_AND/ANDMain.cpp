@@ -308,6 +308,10 @@ bool ProcessEvents(bool hasInput)
             }
             break;
         }
+        case NV_EVENT_TOUCH_SLOT:
+            AND_TouchEvent(ev.m_data.m_touchSlot.m_action, ev.m_data.m_touchSlot.m_slot,
+                           ev.m_data.m_touchSlot.m_x, ev.m_data.m_touchSlot.m_y);
+            break;
 #endif
         case NV_EVENT_LOMEM:
             OS_ApplicationEvent(OSET_LowMemory, NULL);

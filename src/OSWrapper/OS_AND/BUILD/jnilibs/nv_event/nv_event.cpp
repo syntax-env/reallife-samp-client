@@ -639,8 +639,9 @@ static jboolean NVEventTouchEvent(JNIEnv *env, jobject thiz, jint action, jint m
 }
 
 static jboolean NVEventMultiTouchEvent4(JNIEnv *env, jobject thiz, jint action, jint count, jint mx1, jint my1,
-                                        jint mx2, jint my2, jint mx3, jint my3, jint mx4, jint my4)
+                                        jint mx2, jint my2, jint mx3, jint my3, jint mx4, jint my4, jobject event)
 {
+    (void)event;
 #ifdef SAMP_BUILD
     NVEvent ev;
     ev.m_type = NV_EVENT_MULTITOUCH4;
@@ -658,6 +659,22 @@ static jboolean NVEventMultiTouchEvent4(JNIEnv *env, jobject thiz, jint action, 
 #endif
     return true;
 }
+
+#ifdef SAMP_BUILD
+static jboolean NVEventTouchSlotEvent(JNIEnv *env, jobject thiz, jint action, jint slot, jint mx, jint my)
+{
+    (void)env;
+    (void)thiz;
+    NVEvent ev;
+    ev.m_type = NV_EVENT_TOUCH_SLOT;
+    ev.m_data.m_touchSlot.m_action = action;
+    ev.m_data.m_touchSlot.m_slot = slot;
+    ev.m_data.m_touchSlot.m_x = mx;
+    ev.m_data.m_touchSlot.m_y = my;
+    NVEventInsertNewest(&s_eventQueue, &ev);
+    return true;
+}
+#endif
 
 // Matches: the action type stored by the if chain and then or-ed with the pointer bits keeps the original's dead store,
 // and the two special cases have different shapes (so they aren't merged before being simplified)
@@ -879,6 +896,17 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *reserved)
     jclass k = env->FindClass("com/nvidia/devtech/NvEventQueueActivity");
     env->RegisterNatives(k, methods, sizeof(methods) / sizeof(methods[0]));
     __android_log_print(ANDROID_LOG_DEBUG, MODULE, "RegisterNatives %d", sizeof(methods) / sizeof(methods[0]));
+#ifdef SAMP_BUILD
+    {
+        JNINativeMethod optMethods[] = {
+            {"touchSlotEvent", "(IIII)Z", (void *)NVEventTouchSlotEvent},
+        };
+        if (env->RegisterNatives(k, optMethods, 1) != JNI_OK)
+        {
+            env->ExceptionClear();
+        }
+    }
+#endif
 
     s_initEGL = env->GetMethodID(k, "InitEGLAndGLES2", "(I)Z");
     s_finish = env->GetMethodID(k, "finish", "()V");

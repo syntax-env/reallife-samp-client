@@ -1,5 +1,5 @@
 // Native iOS counterpart of Code/Android/OSWrapperInt.cpp.
-// Reuses the POSIX OSWrapper files + ANDPointing.cpp (native 2-finger touch + SampHook_OnTouchEvent)
+// Reuses the POSIX OSWrapper files + ANDPointing.cpp (unlocked 10-finger multi-touch + SampHook_OnTouchEvent)
 // and swaps the Android JNI/EGL layer for IOSBridge.cpp + IOSApp.mm (UIKit + EAGL + WKWebView).
 
 #include "../../../src/OSWrapper/OS_AND/ANDDebug.cpp"

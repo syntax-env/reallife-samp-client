@@ -120,7 +120,7 @@ enum {
 @property (nonatomic, assign) CGFloat renderScale;
 @end
 
-static constexpr int kIOSMaxTouchSlots = 4;
+static constexpr int kIOSMaxTouchSlots = 10;
 
 @implementation GTASAGLView {
     UITouch *_slots[kIOSMaxTouchSlots];

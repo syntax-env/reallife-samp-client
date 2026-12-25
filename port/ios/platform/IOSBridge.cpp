@@ -61,7 +61,7 @@ extern "C" void IOS_PushEvent(int type, int a, int b)
 
 extern "C" void IOS_DispatchTouch(int actionType, int trackNum, int x, int y)
 {
-    if (trackNum < 0 || trackNum >= 4) return;
+    if (trackNum < 0 || trackNum >= 10) return;
     AND_TouchEvent(actionType, trackNum, x, y);
 }
 

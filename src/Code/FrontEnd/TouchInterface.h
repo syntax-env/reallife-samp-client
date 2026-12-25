@@ -4,7 +4,11 @@
 #include "../Maths/Vector2D.h"
 
 // name ours, not the original's (unconfirmed)
+#ifdef SAMP_BUILD
+#define MAX_TOUCHES 10  // unlocked multi-touch slots for mobile players
+#else
 #define MAX_TOUCHES 4  // the touches tracked at once, each by its index
+#endif
 
 class CWidget;
 struct TextureDatabaseRuntime;
