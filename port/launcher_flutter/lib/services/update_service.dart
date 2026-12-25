@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
@@ -224,7 +223,7 @@ class UpdateService {
             if (bIdx >= batches.length) break;
             final batch = batches[bIdx];
             final paths = batch.map((e) => e['localPath'] as String).toList(growable: false);
-            final hashes = await Isolate.run(() => _sha256BatchSync(paths));
+            final hashes = await compute(_sha256BatchSync, paths);
             for (int i = 0; i < batch.length; i++) {
               final entry = batch[i];
               final actualSha = hashes[i];
@@ -339,7 +338,7 @@ class UpdateService {
             await sink.close();
 
             final actualSha = expectedSize >= 1024 * 1024
-                ? await Isolate.run(() => _sha256FileSync(partFile.path))
+                ? await compute(_sha256FileSync, partFile.path)
                 : await sha256File(partFile);
             if (actualSha != expectedSha) {
               partFile.deleteSync();
