@@ -41,6 +41,7 @@ static void MakeDirSingle(const char *p) { _mkdir(p); }
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 using SocketHandle = int;
@@ -1267,29 +1268,47 @@ function handleCmd(msg) {
   }
 }
 async function poll() {
+  let busy = false;
   try {
     const r = await fetch('/__cef_poll');
     if (r.ok) {
       const list = await r.json();
-      for (const m of list) handleCmd(m);
+      if (list.length > 0) {
+        busy = true;
+        for (const m of list) handleCmd(m);
+      }
     }
   } catch(e) {}
-  setTimeout(poll, 35);
+  setTimeout(poll, busy ? 16 : 30);
 }
 poll();
 </script></body></html>)HTML";
 
 static void SendHttpResponse(SocketHandle c, const char *status, const char *mime,
-                             const void *body, size_t bodyLen) {
+                             const void *body, size_t bodyLen, bool cacheable = false) {
     char hdr[512];
     int hlen = snprintf(hdr, sizeof(hdr),
                         "HTTP/1.1 %s\r\n"
                         "Content-Type: %s\r\n"
                         "Content-Length: %zu\r\n"
                         "Access-Control-Allow-Origin: *\r\n"
-                        "Cache-Control: no-store\r\n"
+                        "Cache-Control: %s\r\n"
                         "Connection: close\r\n\r\n",
-                        status, mime, bodyLen);
+                        status, mime, bodyLen,
+                        cacheable ? "public, max-age=3600" : "no-store");
+    if (body && bodyLen > 0 && (size_t)hlen + bodyLen <= 8192) {
+        char combined[8192];
+        memcpy(combined, hdr, hlen);
+        memcpy(combined + hlen, body, bodyLen);
+        size_t totalLen = (size_t)hlen + bodyLen;
+        size_t sent = 0;
+        while (sent < totalLen) {
+            int n = (int)send(c, combined + sent, (int)(totalLen - sent), 0);
+            if (n <= 0) break;
+            sent += (size_t)n;
+        }
+        return;
+    }
     send(c, hdr, hlen, 0);
     if (body && bodyLen > 0) {
         size_t sent = 0;
@@ -1302,6 +1321,8 @@ static void SendHttpResponse(SocketHandle c, const char *status, const char *mim
 }
 
 static void HandleHttpClient(SocketHandle c) {
+    int nodelay = 1;
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
 #if defined(_WIN32)
     // On Winsock2, accepted sockets inherit FIONBIO=1 from the listening socket!
     u_long blocking = 0;
@@ -1356,7 +1377,7 @@ static void HandleHttpClient(SocketHandle c) {
     if (path == "/__cef_host.html") {
         SendHttpResponse(c, "200 OK", "text/html; charset=utf-8", kCefHostHtml, strlen(kCefHostHtml));
     } else if (path == "/__cef_bridge.js") {
-        SendHttpResponse(c, "200 OK", "application/javascript; charset=utf-8", kCefBridgeJs, strlen(kCefBridgeJs));
+        SendHttpResponse(c, "200 OK", "application/javascript; charset=utf-8", kCefBridgeJs, strlen(kCefBridgeJs), true);
     } else if (path == "/__cef_poll") {
         std::string json = "[";
         {
@@ -1425,9 +1446,9 @@ static void HandleHttpClient(SocketHandle c) {
                     if (hpos != std::string::npos) text.insert(hpos + 6, inject);
                     else text.insert(0, inject);
                 }
-                SendHttpResponse(c, "200 OK", mime, text.data(), text.size());
+                SendHttpResponse(c, "200 OK", mime, text.data(), text.size(), true);
             } else {
-                SendHttpResponse(c, "200 OK", mime, data.data(), data.size());
+                SendHttpResponse(c, "200 OK", mime, data.data(), data.size(), true);
             }
         } else {
             // Return transparent empty HTML instead of opaque plain-text "Not Found" so it never blacks out the 3D scene

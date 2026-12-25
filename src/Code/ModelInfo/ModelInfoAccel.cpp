@@ -25,6 +25,13 @@ void CModelInfoAccelerator::Init()
 
 bool CModelInfoAccelerator::GetModelInfoIdFile()
 {
+#ifdef SAMP_BUILD
+    // Custom IDE/IMG archives (samp.ide, reallife.ide, reallife.img) change across updates;
+    // reading a stale MODELS\MINFO.BIN maps DFFs to wrong model IDs and corrupts streaming.
+    m_bFileFound = false;
+    AllocModelInfoIds();
+    return false;
+#else
     u_native fd = CFileMgr::OpenFile(m_FileName, "rb");
 
     m_bFileFound = (fd != 0);
@@ -41,10 +48,12 @@ bool CModelInfoAccelerator::GetModelInfoIdFile()
     }
 
     return m_bFileFound;
+#endif
 }
 
 void CModelInfoAccelerator::EndOfLoadPhase()
 {
+#ifndef SAMP_BUILD
     if (!m_bFileFound)
     {
         u_native fd = CFileMgr::OpenFileForWriting(m_FileName);
@@ -58,6 +67,7 @@ void CModelInfoAccelerator::EndOfLoadPhase()
             CFileMgr::CloseFile(fd);
         }
     }
+#endif
 
     FreeModelInfoIds();
 }
