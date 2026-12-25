@@ -297,6 +297,20 @@ static bool EnsureModelLoaded(int modelId, bool requireColModel = false) {
         if (!CStreaming::HasValidStreamEntry(modelId)) {
             return false;
         }
+        // Animated clumps (e.g. reallife.ide `anim` entries like prop_clover -> animobj.ifp)
+        // cannot load until their IFP is loaded, and GetNextFileOnCd blocks all IFPs until MODEL_MALE01 (0) is loaded.
+        int32 animIdx = (int32)mi->GetAnimFileIndex();
+        if (animIdx >= 0 && animIdx < (RESOURCE_ID_RRR - RESOURCE_ID_IFP)) {
+            if (!CStreaming::HasModelLoaded(0) && CStreaming::HasValidStreamEntry(0)) {
+                CStreaming::RequestModel(0, STRFLAG_DONTDELETE | STRFLAG_PRIORITY_LOAD);
+                CStreaming::LoadAllRequestedModels(true);
+            }
+            if (!CStreaming::HasModelLoaded(animIdx + RESOURCE_ID_IFP) &&
+                CStreaming::HasValidStreamEntry(animIdx + RESOURCE_ID_IFP)) {
+                CStreaming::RequestAnimations(animIdx, STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+                CStreaming::LoadAllRequestedModels(true);
+            }
+        }
         CStreaming::RequestModel(modelId, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
         CStreaming::LoadAllRequestedModels(true);
     }
