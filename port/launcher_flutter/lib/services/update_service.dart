@@ -121,7 +121,9 @@ class UpdateService {
     final manifestUri = Uri.parse('$base/api/v1/manifest/$plat');
 
     onProgress?.call(0.02, 'Fetching gamedata manifest...');
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 4);
 
     try {
       final req = await client.getUrl(manifestUri);
@@ -313,45 +315,81 @@ class UpdateService {
               destFile.parent.createSync(recursive: true);
             }
             final partFile = File('${destFile.path}.part');
-            int existing = 0;
-            if (partFile.existsSync()) {
-              final st = partFile.statSync();
-              if (st.size > 0 && st.size < expectedSize) {
-                existing = st.size;
-                downloadedBytes += existing;
-              } else {
-                partFile.deleteSync();
+            const int maxAttempts = 5;
+            String actualSha = '';
+            Object? lastErr;
+
+            for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+              int existing = 0;
+              int attemptWritten = 0;
+              try {
+                if (partFile.existsSync()) {
+                  final st = partFile.statSync();
+                  if (st.size > 0 && st.size < expectedSize) {
+                    existing = st.size;
+                  } else if (st.size > expectedSize) {
+                    partFile.deleteSync();
+                  }
+                }
+                if (attempt == 1 && existing > 0) {
+                  downloadedBytes += existing;
+                }
+
+                final fReq = await client.getUrl(fileUri);
+                if (attempt > 1) {
+                  // Force a fresh TCP connection on retry to avoid stale pooled sockets.
+                  fReq.persistentConnection = false;
+                }
+                if (existing > 0) {
+                  fReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
+                }
+                final fRes = await fReq.close();
+                if (fRes.statusCode != 200 && fRes.statusCode != 206) {
+                  await fRes.drain<void>();
+                  throw HttpException('HTTP ${fRes.statusCode} downloading $relPath');
+                }
+
+                final appendMode = (fRes.statusCode == 206 && existing > 0);
+                if (!appendMode && existing > 0) {
+                  downloadedBytes = (downloadedBytes - existing).clamp(0, totalDownloadBytes);
+                }
+                final sink = partFile.openWrite(
+                  mode: appendMode ? FileMode.append : FileMode.write,
+                );
+                try {
+                  await for (final chunk in fRes) {
+                    sink.add(chunk);
+                    attemptWritten += chunk.length;
+                    downloadedBytes += chunk.length;
+                    emitProgress();
+                  }
+                  await sink.flush();
+                } finally {
+                  await sink.close();
+                }
+
+                actualSha = expectedSize >= 1024 * 1024
+                    ? await compute(_sha256FileSync, partFile.path)
+                    : await sha256File(partFile);
+                if (actualSha != expectedSha) {
+                  try {
+                    partFile.deleteSync();
+                  } catch (_) {}
+                  downloadedBytes =
+                      (downloadedBytes - existing - attemptWritten).clamp(0, totalDownloadBytes);
+                  throw StateError('SHA-256 verification failed for $relPath');
+                }
+                lastErr = null;
+                break;
+              } catch (e) {
+                lastErr = e;
+                if (attempt >= maxAttempts) break;
+                await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
               }
             }
 
-            final fReq = await client.getUrl(fileUri);
-            if (existing > 0) {
-              fReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
-            }
-            final fRes = await fReq.close();
-            if (fRes.statusCode != 200 && fRes.statusCode != 206) {
-              throw HttpException('HTTP ${fRes.statusCode} downloading $relPath');
-            }
-
-            final appendMode = (fRes.statusCode == 206 && existing > 0);
-            if (!appendMode && existing > 0) {
-              downloadedBytes -= existing;
-            }
-            final sink = partFile.openWrite(mode: appendMode ? FileMode.append : FileMode.write);
-            await for (final chunk in fRes) {
-              sink.add(chunk);
-              downloadedBytes += chunk.length;
-              emitProgress();
-            }
-            await sink.flush();
-            await sink.close();
-
-            final actualSha = expectedSize >= 1024 * 1024
-                ? await compute(_sha256FileSync, partFile.path)
-                : await sha256File(partFile);
-            if (actualSha != expectedSha) {
-              partFile.deleteSync();
-              throw StateError('SHA-256 verification failed for $relPath');
+            if (lastErr != null) {
+              throw lastErr;
             }
 
             if (destFile.existsSync()) destFile.deleteSync();

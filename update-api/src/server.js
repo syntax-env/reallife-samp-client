@@ -129,12 +129,24 @@ function sendRangeFile(req, res, absPath, stat, contentType, downloadName) {
     res.status(206);
     res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
     res.setHeader('Content-Length', String(end - start + 1));
-    return fs.createReadStream(absPath, { start, end }).pipe(res);
+    const rs = fs.createReadStream(absPath, { start, end });
+    res.on('close', () => rs.destroy());
+    rs.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    return rs.pipe(res);
   }
 
   res.status(200);
   res.setHeader('Content-Length', String(total));
-  return fs.createReadStream(absPath).pipe(res);
+  const rs = fs.createReadStream(absPath);
+  res.on('close', () => rs.destroy());
+  rs.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+    else res.destroy();
+  });
+  return rs.pipe(res);
 }
 
 function readVersionsConfig() {
@@ -402,11 +414,15 @@ app.post('/api/v1/admin/manifest/rebuild', requireAdmin, async (req, res) => {
 });
 
 if (require.main === module) {
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`[RL-UpdateAPI] Listening on http://${HOST}:${PORT}`);
     console.log(`[RL-UpdateAPI] Public base URL: ${PUBLIC_BASE_URL}`);
     console.log(`[RL-UpdateAPI] Storage dir:     ${STORAGE_DIR}`);
   });
+  // Keep sockets open longer than Dart HttpClient's idleTimeout so pooled
+  // Keep-Alive requests never hit "Connection closed before full header was received".
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 }
 
 module.exports = app;
