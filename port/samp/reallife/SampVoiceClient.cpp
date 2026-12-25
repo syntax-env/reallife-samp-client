@@ -160,7 +160,7 @@ struct State {
 
     SvSocket udpSock = kInvalidSvSock;
     std::thread voiceThread;
-    uint32_t outPackId = 0;
+    std::atomic<uint32_t> outPackId{0};
     std::vector<uint8_t> activeKeys;
     uint8_t pressedKey = 0x42; // 'B'
 
@@ -169,12 +169,22 @@ struct State {
     std::unordered_map<uint32_t, VoiceStreamInfo> streams;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
 
-    // OpenAL playback & capture
+    // Multi-speaker OpenAL playback pool (up to 8 simultaneous speakers mixed natively by OpenAL)
+    static constexpr int kMaxVoiceSources = 8;
+    static constexpr int kBuffersPerSource = 8;
+    struct VoiceChannel {
+        ALuint source = 0;
+        ALuint buffers[kBuffersPerSource] = {};
+        std::vector<ALuint> freeBuffers;
+        uint64_t ownerKey = 0;
+        int64_t lastUsedMs = 0;
+        bool valid = false;
+    };
+
     std::mutex alMutex;
     bool alPlayInit = false;
-    ALuint alSource = 0;
-    ALuint alBuffers[kAlNumBuffers] = {};
-    std::vector<ALuint> alFreeBuffers;
+    VoiceChannel alChannels[kMaxVoiceSources];
+    int alChannelCount = 0;
     ALCdevice *alCaptureDev = nullptr;
 };
 
@@ -186,82 +196,135 @@ static void EnsureAlPlaybackLocked() {
     if (!alcGetCurrentContext()) return; // GTA:SA OpenAL context not ready yet
     alGetError();
 #endif
-    alGenSources(1, &g_sv.alSource);
+    int created = 0;
+    for (int i = 0; i < State::kMaxVoiceSources; ++i) {
+        auto &ch = g_sv.alChannels[i];
+        ch.valid = false;
+        ch.ownerKey = 0;
+        ch.lastUsedMs = 0;
+        ch.source = 0;
+        alGenSources(1, &ch.source);
 #if !defined(__ANDROID__)
-    if (alGetError() != AL_NO_ERROR || g_sv.alSource == 0) {
+        if (alGetError() != AL_NO_ERROR || ch.source == 0) {
 #else
-    if (g_sv.alSource == 0) {
+        if (ch.source == 0) {
 #endif
-        g_sv.alSource = 0;
-        return;
-    }
-    alSourcef(g_sv.alSource, AL_GAIN, 1.0f);
+            ch.source = 0;
+            break;
+        }
+        alSourcef(ch.source, AL_GAIN, 1.0f);
 #if !defined(__ANDROID__)
-    alSourcei(g_sv.alSource, AL_SOURCE_RELATIVE, AL_TRUE);
+        alSourcei(ch.source, AL_SOURCE_RELATIVE, AL_TRUE);
 #endif
-    alSource3f(g_sv.alSource, AL_POSITION, 0.0f, 0.0f, 0.0f);
+        alSource3f(ch.source, AL_POSITION, 0.0f, 0.0f, 0.0f);
 
-    alGenBuffers(kAlNumBuffers, g_sv.alBuffers);
+        alGenBuffers(State::kBuffersPerSource, ch.buffers);
 #if !defined(__ANDROID__)
-    if (alGetError() != AL_NO_ERROR) {
-        alDeleteSources(1, &g_sv.alSource);
-        g_sv.alSource = 0;
-        return;
-    }
+        if (alGetError() != AL_NO_ERROR) {
+            alDeleteSources(1, &ch.source);
+            ch.source = 0;
+            break;
+        }
 #endif
-    g_sv.alFreeBuffers.assign(g_sv.alBuffers, g_sv.alBuffers + kAlNumBuffers);
+        ch.freeBuffers.assign(ch.buffers, ch.buffers + State::kBuffersPerSource);
+        ch.valid = true;
+        created++;
+    }
+    if (created == 0) return;
+    g_sv.alChannelCount = created;
     g_sv.alPlayInit = true;
-    SV_LOGI("OpenAL 48 kHz voice playback source initialized (%d buffers)", kAlNumBuffers);
+    SV_LOGI("OpenAL 48 kHz multi-speaker voice pool initialized (%d simultaneous channels x %d buffers)",
+            created, State::kBuffersPerSource);
 }
 
 static void TeardownAlPlaybackLocked() {
     if (!g_sv.alPlayInit) return;
-    if (g_sv.alSource) {
-        alSourceStop(g_sv.alSource);
-        alSourcei(g_sv.alSource, AL_BUFFER, 0);
-        alDeleteSources(1, &g_sv.alSource);
-        g_sv.alSource = 0;
+    for (int i = 0; i < g_sv.alChannelCount; ++i) {
+        auto &ch = g_sv.alChannels[i];
+        if (!ch.valid) continue;
+        if (ch.source) {
+            alSourceStop(ch.source);
+            alSourcei(ch.source, AL_BUFFER, 0);
+            alDeleteSources(1, &ch.source);
+            ch.source = 0;
+        }
+        alDeleteBuffers(State::kBuffersPerSource, ch.buffers);
+        std::memset(ch.buffers, 0, sizeof(ch.buffers));
+        ch.freeBuffers.clear();
+        ch.ownerKey = 0;
+        ch.lastUsedMs = 0;
+        ch.valid = false;
     }
-    alDeleteBuffers(kAlNumBuffers, g_sv.alBuffers);
-    std::memset(g_sv.alBuffers, 0, sizeof(g_sv.alBuffers));
-    g_sv.alFreeBuffers.clear();
+    g_sv.alChannelCount = 0;
     g_sv.alPlayInit = false;
 }
 
-static void QueuePcmToOpenAL(const int16_t *samples, int count, float gain) {
+static void QueuePcmToOpenAL(uint64_t channelKey, const int16_t *samples, int count, float gain) {
     if (!samples || count <= 0 || gain <= 0.01f) return;
     std::lock_guard<std::mutex> alLock(g_sv.alMutex);
     EnsureAlPlaybackLocked();
-    if (!g_sv.alPlayInit) return;
+    if (!g_sv.alPlayInit || g_sv.alChannelCount <= 0) return;
 
-    ALint processed = 0;
-    alGetSourcei(g_sv.alSource, AL_BUFFERS_PROCESSED, &processed);
-    while (processed-- > 0) {
-        ALuint buf = 0;
-        alSourceUnqueueBuffers(g_sv.alSource, 1, &buf);
-        if (buf) g_sv.alFreeBuffers.push_back(buf);
+    int64_t nowMs = NowMs();
+
+    // First reclaim processed buffers across all channels and find matching/free/LRU channel
+    int matchIdx = -1;
+    int freeIdx = -1;
+    int lruIdx = 0;
+    int64_t lruTime = g_sv.alChannels[0].lastUsedMs;
+
+    for (int i = 0; i < g_sv.alChannelCount; ++i) {
+        auto &ch = g_sv.alChannels[i];
+        if (!ch.valid) continue;
+        ALint processed = 0;
+        alGetSourcei(ch.source, AL_BUFFERS_PROCESSED, &processed);
+        while (processed-- > 0) {
+            ALuint b = 0;
+            alSourceUnqueueBuffers(ch.source, 1, &b);
+            if (b) ch.freeBuffers.push_back(b);
+        }
+        ALint st = 0;
+        alGetSourcei(ch.source, AL_SOURCE_STATE, &st);
+        if (st != AL_PLAYING && ch.freeBuffers.size() == (size_t)State::kBuffersPerSource) {
+            ch.ownerKey = 0;
+        }
+        if (ch.ownerKey == channelKey && channelKey != 0) {
+            matchIdx = i;
+        } else if (ch.ownerKey == 0 && freeIdx < 0) {
+            freeIdx = i;
+        }
+        if (ch.lastUsedMs < lruTime) {
+            lruTime = ch.lastUsedMs;
+            lruIdx = i;
+        }
     }
 
-    if (g_sv.alFreeBuffers.empty()) return;
-    ALuint buf = g_sv.alFreeBuffers.back();
-    g_sv.alFreeBuffers.pop_back();
+    int targetIdx = (matchIdx >= 0) ? matchIdx : ((freeIdx >= 0) ? freeIdx : lruIdx);
+    auto &ch = g_sv.alChannels[targetIdx];
+    if (ch.ownerKey != channelKey) {
+        // Evicting an LRU channel for a new speaker: stop and detach all queued buffers cleanly
+        if (ch.ownerKey != 0) {
+            alSourceStop(ch.source);
+            alSourcei(ch.source, AL_BUFFER, 0);
+            ch.freeBuffers.assign(ch.buffers, ch.buffers + State::kBuffersPerSource);
+        }
+        ch.ownerKey = channelKey;
+    }
+    ch.lastUsedMs = nowMs;
+
+    if (ch.freeBuffers.empty()) return;
+    ALuint buf = ch.freeBuffers.back();
+    ch.freeBuffers.pop_back();
 
     float g = std::max(0.0f, std::min(1.0f, gain));
-    if (g < 0.99f) {
-        std::vector<int16_t> scaled((size_t)count);
-        for (int i = 0; i < count; ++i) {
-            scaled[(size_t)i] = (int16_t)((float)samples[i] * g);
-        }
-        alBufferData(buf, AL_FORMAT_MONO16, scaled.data(), count * (int)sizeof(int16_t), kFrequency);
-    } else {
-        alBufferData(buf, AL_FORMAT_MONO16, samples, count * (int)sizeof(int16_t), kFrequency);
-    }
-    alSourceQueueBuffers(g_sv.alSource, 1, &buf);
+    alSourcef(ch.source, AL_GAIN, g);
+    alBufferData(buf, AL_FORMAT_MONO16, samples, count * (int)sizeof(int16_t), kFrequency);
+    alSourceQueueBuffers(ch.source, 1, &buf);
 
     ALint state = 0;
-    alGetSourcei(g_sv.alSource, AL_SOURCE_STATE, &state);
+    alGetSourcei(ch.source, AL_SOURCE_STATE, &state);
     if (state != AL_PLAYING) {
-        alSourcePlay(g_sv.alSource);
+        alSourcePlay(ch.source);
     }
 }
 
@@ -381,7 +444,7 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
     }
 
     if (decoded > 0) {
-        QueuePcmToOpenAL(pcmOut, decoded, gain);
+        QueuePcmToOpenAL(channelKey, pcmOut, decoded, gain);
     }
 }
 
