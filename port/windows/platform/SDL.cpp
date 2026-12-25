@@ -3,8 +3,18 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_syswm.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include "CefWebView2Win.h"
+
+#ifdef _WIN32
+// Force discrete NVIDIA / AMD GPU on dual-GPU (Optimus) systems so ANGLE D3D11
+// runs on the NVIDIA GPU and NVIDIA ShadowPlay (Alt+F9 / Alt+F10 / Alt+Z) attaches cleanly.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 
 #include "OSWrapper/OS_AND/BUILD/jnilibs/nv_apk_file/nv_apk_file.h"
 #include "OSWrapper/OS_AND/BUILD/jnilibs/nv_thread/nv_thread.h"
@@ -35,6 +45,9 @@ bool NVEventEGLInit()
     if (Window)
         return true;
 
+#ifdef _WIN32
+    _putenv_s("ANGLE_DEFAULT_PLATFORM", "d3d11");
+#endif
     SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_MODE_WARP, "0");
@@ -52,7 +65,7 @@ bool NVEventEGLInit()
     Window = SDL_CreateWindow("Real Life Roleplay - Hookless SA-MP (PC)",
                               displayBounds.x, displayBounds.y,
                               windowSize[0], windowSize[1],
-                              SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS);
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
     g_isBorderlessFullscreen = true;
     if (!Window || !(Context = SDL_GL_CreateContext(Window)))
     {
@@ -437,16 +450,11 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                 g_isBorderlessFullscreen = !g_isBorderlessFullscreen;
                 if (g_isBorderlessFullscreen)
                 {
-                    int dispIdx = SDL_GetWindowDisplayIndex(Window);
-                    if (dispIdx < 0) dispIdx = 0;
-                    SDL_Rect bounds{0, 0, 1920, 1080};
-                    SDL_GetDisplayBounds(dispIdx, &bounds);
-                    SDL_SetWindowBordered(Window, SDL_FALSE);
-                    SDL_SetWindowPosition(Window, bounds.x, bounds.y);
-                    SDL_SetWindowSize(Window, bounds.w, bounds.h);
+                    SDL_SetWindowFullscreen(Window, SDL_WINDOW_FULLSCREEN_DESKTOP);
                 }
                 else
                 {
+                    SDL_SetWindowFullscreen(Window, 0);
                     SDL_SetWindowBordered(Window, SDL_TRUE);
                     SDL_SetWindowResizable(Window, SDL_TRUE);
                     SDL_SetWindowSize(Window, 1280, 720);
@@ -458,6 +466,15 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                 SDL_GetWindowSize(Window, &curW, &curH);
                 CefWebView2Win::Resize(curW, curH);
 #endif
+                break;
+            }
+            // Let Alt+<key> system/overlay hotkeys (NVIDIA Alt+F9 Record, Alt+F10 Instant Replay,
+            // Alt+Z Overlay, Alt+R Perf HUD) pass through without triggering SA-MP F9/F10/F11/keys.
+            // Plain Alt press/release still reaches samp::OnRawKey (KEY_WALK).
+            if ((event.key.keysym.mod & KMOD_ALT) &&
+                event.key.keysym.scancode != SDL_SCANCODE_LALT &&
+                event.key.keysym.scancode != SDL_SCANCODE_RALT)
+            {
                 break;
             }
 #if defined(_WIN32) && defined(SAMP_BUILD)
