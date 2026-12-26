@@ -1910,12 +1910,6 @@ inline uint16_t FindSampAnimIdByBlockAndHash(const char *blockName, uint32_t ani
             return (uint16_t)(i + 1);
         }
     }
-    // Fallback: match animation name hash alone if block alias differs
-    for (int i = 0; i < kSampAnimCount; ++i) {
-        if (s_nameHashes[i] == animHash) {
-            return (uint16_t)(i + 1);
-        }
-    }
     return 0;
 }
 

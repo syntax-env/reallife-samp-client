@@ -1048,8 +1048,10 @@ static void SendLocalSync() {
             if (assoc->IsFlagSet(ABA_FLAG_FACIAL)) continue;
             float blend = assoc->GetBlendAmount();
             float delta = assoc->GetBlendDelta();
-            // Capture fast melee swings on frame 1 while blend is still ramping up (delta > 0)
+            // Capture fast melee swings on frame 1 while blend is still ramping up (delta > 0),
+            // but skip animations that are already fading out.
             if (blend <= 0.01f && delta <= 0.0f) continue;
+            if (delta < 0.0f && blend < 0.5f) continue;
             CAnimBlendHierarchy *hier = assoc->GetAnimHierarchy();
             if (!hier) continue;
             int32 blkIdx = hier->GetAnimBlock();
@@ -1109,7 +1111,10 @@ static void SendLocalSync() {
                         isIdleOrLoco = true;
                     }
                 }
-            } else if (strcasecmp(name, "sword_idle") == 0 ||
+            } else if (strcasecmp(lib, "PLAYIDLES") == 0 ||
+                       strcasecmp(lib, "FAT") == 0 ||
+                       strcasecmp(lib, "MUSCULAR") == 0 ||
+                       strcasecmp(name, "sword_idle") == 0 ||
                        strcasecmp(name, "bat_idle") == 0 ||
                        strcasecmp(name, "fightb_idle") == 0 ||
                        strcasecmp(name, "fightc_idle") == 0 ||
@@ -1118,6 +1123,11 @@ static void SendLocalSync() {
                        strcasecmp(name, "knife_idle") == 0 ||
                        strcasecmp(name, "knife_part") == 0 ||
                        strcasecmp(name, "idle_csaw") == 0 ||
+                       strcasecmp(name, "idle_rocket") == 0 ||
+                       strcasecmp(name, "walk_start_rocket") == 0 ||
+                       strcasecmp(name, "run_rocket") == 0 ||
+                       strcasecmp(name, "camstnd_idleloop") == 0 ||
+                       strcasecmp(name, "camcrch_idleloop") == 0 ||
                        strcasecmp(name, "fightidle") == 0) {
                 isIdleOrLoco = true;
             }

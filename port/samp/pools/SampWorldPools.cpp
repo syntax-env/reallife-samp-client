@@ -478,6 +478,12 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     ped->m_nWeaponSkill = WEAPONSKILL_PRO;
 
     ped->SetCharCreatedBy(2); // MISSION_CHAR (prevent GTA traffic AI from despawning)
+    // Disable GTA:SA civilian AI event reactions (cower/flee/react/attractor) so remote
+    // players never play random ambient animations while walking or standing near events.
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        intel->SetPedDecisionMakerType(CDecisionMakerTypes::DECISION_MAKER_PED_EMPTY);
+        intel->SetPedDecisionMakerTypeInGroup(CDecisionMakerTypes::DECISION_MAKER_PED_EMPTY);
+    }
     // Remote players are 100% server-authoritative: never let local GTA:SA physics,
     // collisions, fire, explosions, melee, or drowning kill a remote player ped.
     ped->m_nHealth = 100.0f;
@@ -862,8 +868,11 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     // Strictly match offensive melee attack swings — NEVER treat stagger (*_hit_*),
     // guard/block (*_block), idle (*_idle), or knife stealth-ready (knife_part) as attacks!
     // NOTE: sword_part & bat_part ARE legitimate moving melee slashes (MATTACK_MOVING)!
+    // NOTE: Normal fist fighting (FIGHT_STYLE_NORMAL) lives in PED:fighta_1/2/3/m!
     auto isMeleeAttackAnim = [](const char *l, const char *n) -> bool {
+        bool isPedNormalFight = (strcasecmp(l, "PED") == 0 && strncasecmp(n, "fighta_", 7) == 0);
         bool isMeleeLib =
+            isPedNormalFight ||
             strcasecmp(l, "SWORD") == 0 || strcasecmp(l, "KNIFE") == 0 ||
             strcasecmp(l, "BASEBALL") == 0 || strcasecmp(l, "CHAINSAW") == 0 ||
             strcasecmp(l, "DILDO") == 0 || strcasecmp(l, "FLOWERS") == 0 ||
@@ -885,7 +894,12 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         }
         return true;
     };
-    auto isMeleeIdleOrNonLoco = [](const char *n) -> bool {
+    auto isMeleeIdleOrNonLoco = [](const char *l, const char *n) -> bool {
+        if (strcasecmp(l, "PLAYIDLES") == 0 ||
+            strcasecmp(l, "FAT") == 0 ||
+            strcasecmp(l, "MUSCULAR") == 0) {
+            return true;
+        }
         return strcasecmp(n, "sword_idle") == 0 ||
                strcasecmp(n, "bat_idle") == 0 ||
                strcasecmp(n, "fightb_idle") == 0 ||
@@ -895,11 +909,22 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                strcasecmp(n, "knife_idle") == 0 ||
                strcasecmp(n, "knife_part") == 0 ||
                strcasecmp(n, "idle_csaw") == 0 ||
+               strcasecmp(n, "idle_rocket") == 0 ||
+               strcasecmp(n, "walk_start_rocket") == 0 ||
+               strcasecmp(n, "run_rocket") == 0 ||
+               strcasecmp(n, "camstnd_idleloop") == 0 ||
+               strcasecmp(n, "camcrch_idleloop") == 0 ||
                strcasecmp(n, "fightidle") == 0;
     };
 
-    bool sameAnimFireRetrigger =
-        fireJustPressed && effectiveAnimId != 0 && (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f;
+    bool sameAnimFireRetrigger = false;
+    if (hasAnim && fireJustPressed && sync.animId != 0 &&
+        (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
+        char rLib[64] = {}, rName[64] = {};
+        if (samp::LookupSampAnimById(sync.animId, rLib, sizeof(rLib), rName, sizeof(rName))) {
+            sameAnimFireRetrigger = isMeleeAttackAnim(rLib, rName);
+        }
+    }
     // When hasAnim == false, the SA-MP server delta-omitted unchanged animation bits:
     // keep the currently playing animation running instead of clearing it!
     if (hasAnim && (sync.animId != slot.lastAnimId || sameAnimFireRetrigger)) {
@@ -909,7 +934,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                 bool isDefaultLoco = false;
                 if (strcasecmp(lib, "PED") == 0) {
                     isDefaultLoco = !isExplicitPedEmote(name);
-                } else if (isMeleeIdleOrNonLoco(name)) {
+                } else if (isMeleeIdleOrNonLoco(lib, name)) {
                     isDefaultLoco = true;
                 }
 
@@ -944,16 +969,18 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         }
     }
 
-    // Fallback melee swing animation when remote player presses FIRE with melee/unarmed weapon
-    // and did not already trigger a weapon attack anim via sync.animId.
+    // Fallback melee swing animation ONLY when remote player presses FIRE with melee/unarmed weapon
+    // and is NOT already playing a real synced animation (e.g. a real fight combo, block, or stagger).
+    bool hasActiveSyncedAnim = slot.playingSyncedAnim ||
+                               (hasAnim && sync.animId != 0 && sync.animId != 1189);
     bool triggeredFallbackMelee = false;
-    if (!playedSyncedAttackAnim && slot.currentWeapon <= 15 && (sync.keys & 4) && !wantDuck &&
-        (g_worldAnimTime - slot.lastMeleeTime) >= 0.38f) {
+    if (!playedSyncedAttackAnim && !hasActiveSyncedAnim && slot.currentWeapon <= 15 &&
+        (sync.keys & 4) && !wantDuck && (g_worldAnimTime - slot.lastMeleeTime) >= 0.42f) {
         slot.lastMeleeTime = g_worldAnimTime;
         triggeredFallbackMelee = true;
         uint8_t idx = slot.meleeComboIdx++;
-        const char *lib = "FIGHT_B";
-        const char *anim = "fightb_1";
+        const char *lib = "PED";
+        const char *anim = "fighta_1";
         switch (slot.currentWeapon) {
             case 8: { // WEAPONTYPE_KATANA
                 static const char *kSwordAnims[4] = {"sword_1", "sword_2", "sword_3", "sword_4"};
@@ -989,10 +1016,41 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                 lib = "FLOWERS";
                 anim = "flower_attack";
                 break;
-            default: { // Fist, Brass Knuckles, Nightstick
-                static const char *kFightAnims[3] = {"fightb_1", "fightb_2", "fightb_3"};
-                lib = "FIGHT_B";
-                anim = kFightAnims[idx % 3];
+            default: { // Fist, Brass Knuckles, Nightstick — match ped's SA-MP fighting style
+                switch (ped->m_nExtraMeleeCombo) {
+                    case 5: { // FIGHT_STYLE_BOXING
+                        static const char *kBoxAnims[3] = {"fightb_1", "fightb_2", "fightb_3"};
+                        lib = "FIGHT_B";
+                        anim = kBoxAnims[idx % 3];
+                        break;
+                    }
+                    case 6: { // FIGHT_STYLE_KUNGFU
+                        static const char *kKungAnims[3] = {"fightc_1", "fightc_2", "fightc_3"};
+                        lib = "FIGHT_C";
+                        anim = kKungAnims[idx % 3];
+                        break;
+                    }
+                    case 7: { // FIGHT_STYLE_KNEEHEAD
+                        static const char *kKneeAnims[3] = {"fightd_1", "fightd_2", "fightd_3"};
+                        lib = "FIGHT_D";
+                        anim = kKneeAnims[idx % 3];
+                        break;
+                    }
+                    case 15: // FIGHT_STYLE_GRABKICK
+                        lib = "FIGHT_E";
+                        anim = "fightkick";
+                        break;
+                    case 16: // FIGHT_STYLE_ELBOW
+                        lib = "FIGHT_E";
+                        anim = "fightkick_b";
+                        break;
+                    default: { // FIGHT_STYLE_NORMAL (4)
+                        static const char *kNormAnims[3] = {"fighta_1", "fighta_2", "fighta_3"};
+                        lib = "PED";
+                        anim = kNormAnims[idx % 3];
+                        break;
+                    }
+                }
                 break;
             }
         }
@@ -2312,6 +2370,10 @@ void CreateActor(uint16_t actorId, int skinId, float x, float y, float z, float 
     CPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (uint32)skinId);
     if (!ped) return;
     ped->SetCharCreatedBy(2);
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        intel->SetPedDecisionMakerType(CDecisionMakerTypes::DECISION_MAKER_PED_EMPTY);
+        intel->SetPedDecisionMakerTypeInGroup(CDecisionMakerTypes::DECISION_MAKER_PED_EMPTY);
+    }
     ped->Teleport(CVector(x, y, z), false);
     float rad = rotZ * kDegToRad;
     ped->SetHeading(rad);
@@ -2771,7 +2833,17 @@ void UpdateAll(float dt) {
             // Auto-clear playingSyncedAnim once the non-looped named anim task finishes naturally.
             bool hasNamedAnimTask = false;
             if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
-                CTask *prim = intel->GetTaskManager()->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY);
+                CTaskManager *tm = intel->GetTaskManager();
+                // Abort any accidental GTA:SA civilian AI event-response tasks on remote players
+                for (int prio : {CTaskManager::TASK_PRIORITY_PHYSICAL_RESPONSE,
+                                 CTaskManager::TASK_PRIORITY_EVENT_RESPONSE_TEMP,
+                                 CTaskManager::TASK_PRIORITY_EVENT_RESPONSE_NONTEMP}) {
+                    if (CTask *evTask = tm->GetTask(prio)) {
+                        evTask->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+                        tm->SetTask(nullptr, prio, true);
+                    }
+                }
+                CTask *prim = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY);
                 hasNamedAnimTask = (prim && prim->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM) ||
                                    (intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
             }
