@@ -20,6 +20,8 @@ struct CacheEntry {
     RwRaster *raster = nullptr;
     int width = 0;
     int height = 0;
+    float uMax = 1.0f;
+    float vMax = 1.0f;
     bool valid = false;
 };
 
@@ -55,24 +57,46 @@ static bool HasComplexScript(const char *utf8) {
     return false;
 }
 
-static RwRaster *CreateRasterFromRGBA(const uint8_t *rgba, int width, int height) {
+static int NextPow2(int v) {
+    int p = 8;
+    while (p < v && p < 2048) p <<= 1;
+    return p;
+}
+
+static RwRaster *CreateRasterFromRGBA(const uint8_t *rgba, int width, int height,
+                                      float &outUMax, float &outVMax) {
     if (!rgba || width <= 0 || height <= 0) return nullptr;
-    RwImage *img = RwImageCreate(width, height, 32);
+    const int texW = NextPow2(width);
+    const int texH = NextPow2(height);
+    const int copyW = (width <= texW) ? width : texW;
+    const int copyH = (height <= texH) ? height : texH;
+
+    RwImage *img = RwImageCreate(texW, texH, 32);
     if (!img) return nullptr;
     RwImageAllocatePixels(img);
+    memset(img->cpPixels, 0, (size_t)img->stride * (size_t)img->height);
+
     RwUInt8 *dst = img->cpPixels;
-    const int rowBytes = width * 4;
-    for (int y = 0; y < img->height; ++y) {
-        memcpy(dst, rgba + rowBytes * y, (size_t)rowBytes);
+    const int srcStride = width * 4;
+    const int copyBytes = copyW * 4;
+    for (int y = 0; y < copyH; ++y) {
+        memcpy(dst, rgba + srcStride * y, (size_t)copyBytes);
         dst += img->stride;
     }
+
     RwInt32 w = 0, h = 0, d = 0, flags = 0;
     RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &w, &h, &d, &flags);
+    if (w != texW || h != texH) {
+        RwImageDestroy(img);
+        return nullptr;
+    }
     RwRaster *raster = RwRasterCreate(w, h, d, flags);
     if (raster) {
         raster = RwRasterSetFromImage(raster, img);
     }
     RwImageDestroy(img);
+    outUMax = (float)copyW / (float)texW;
+    outVMax = (float)copyH / (float)texH;
     return raster;
 }
 
@@ -109,7 +133,8 @@ static CacheEntry *GetOrCreate(const char *utf8Text, float fontSize, float wrapW
         return nullptr;
     }
 
-    RwRaster *raster = CreateRasterFromRGBA(rgba, outW, outH);
+    float uMax = 1.0f, vMax = 1.0f;
+    RwRaster *raster = CreateRasterFromRGBA(rgba, outW, outH, uMax, vMax);
     free(rgba);
     if (!raster) return nullptr;
 
@@ -122,6 +147,8 @@ static CacheEntry *GetOrCreate(const char *utf8Text, float fontSize, float wrapW
     g_cache[slot].raster = raster;
     g_cache[slot].width = outW;
     g_cache[slot].height = outH;
+    g_cache[slot].uMax = uMax;
+    g_cache[slot].vMax = vMax;
     g_cache[slot].valid = true;
     return &g_cache[slot];
 }
@@ -149,7 +176,7 @@ void Draw(ImDrawList *dl, ImFont *fallbackFont, float fontSize, ImVec2 pos, ImU3
         if (CacheEntry *e = GetOrCreate(utf8Text, fontSize, wrapWidth, bold)) {
             ImVec2 p0(floorf(pos.x), floorf(pos.y));
             ImVec2 p1(p0.x + (float)e->width, p0.y + (float)e->height);
-            dl->AddImage((ImTextureID)e->raster, p0, p1, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), col);
+            dl->AddImage((ImTextureID)e->raster, p0, p1, ImVec2(0.0f, 0.0f), ImVec2(e->uMax, e->vMax), col);
             return;
         }
     }
