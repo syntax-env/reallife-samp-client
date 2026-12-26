@@ -1197,35 +1197,38 @@ static void SendGiveTakeDamage(bool isTake, uint16_t playerId, float amount, uin
 }
 
 static float GetWeaponSampDamage(uint8_t weaponId) {
-    // Exact SA-MP 0.3.7 per-hit weapon damage values
+    // Exact GTA:SA IEEE-754 float damage values (intDamage * 0.33f, where 0.33f = 0x3EA8F5C3).
+    // Server anti-cheat / weapon-config.inc compares RPC_GiveTakeDamage amounts with exact 32-bit
+    // float equality (e.g. 14.0f * 0.33f = 0x4093D70B != 4.62f = 0x4093D70A).
+    static constexpr float kScale = 0.33f;
     switch (weaponId) {
-        case 0:  return 2.64f;   // Fist (standard SA-MP punch)
-        case 1:  return 5.28f;   // Brass Knuckles
-        case 2:  case 3:  case 5:  case 6:  case 7:  case 8:  case 15:
-            return 4.62f;        // Golf club, Nightstick, Bat, Shovel, Pool cue, Katana, Cane
-        case 4:  return 4.62f;   // Knife (non-FiveM fallback)
-        case 9:  return 6.60f;   // Chainsaw
-        case 22: return 8.25f;   // 9mm Colt 45
-        case 23: return 13.20f;  // Silenced 9mm
-        case 24: return 46.20f;  // Desert Eagle
-        case 25: return 3.30f;   // Pump Shotgun (per pellet)
-        case 26: return 3.30f;   // Sawn-off Shotgun (per pellet)
-        case 27: return 4.95f;   // Combat Shotgun (per pellet)
-        case 28: return 6.60f;   // Micro Uzi
-        case 29: return 8.25f;   // MP5
-        case 30: return 9.90f;   // AK-47
-        case 31: return 9.90f;   // M4
-        case 32: return 6.60f;   // Tec-9
-        case 33: return 24.75f;  // Country Rifle
-        case 34: return 41.25f;  // Sniper Rifle
-        case 38: return 46.20f;  // Minigun
+        case 0:  return 8.0f * kScale;    // Fist (2.64000010f)
+        case 1:  return 8.0f * kScale;    // Brass Knuckles (2.64000010f)
+        case 2:  case 3:  case 4:  case 5:  case 6:  case 7:  case 8:
+        case 10: case 11: case 12: case 13: case 14: case 15:
+            return 14.0f * kScale;        // Golf, Nightstick, Knife, Bat, Shovel, Pool cue, Katana, Cane (4.62000036f)
+        case 9:  return 20.0f * kScale;   // Chainsaw (6.60000038f)
+        case 22: return 25.0f * kScale;   // 9mm Colt 45 (8.25f)
+        case 23: return 40.0f * kScale;   // Silenced 9mm (13.20000076f)
+        case 24: return 140.0f * kScale;  // Desert Eagle (46.20000076f)
+        case 25: return 10.0f * kScale;   // Pump Shotgun per pellet (3.30000019f)
+        case 26: return 10.0f * kScale;   // Sawn-off Shotgun per pellet (3.30000019f)
+        case 27: return 15.0f * kScale;   // Combat Shotgun per pellet (4.95000029f)
+        case 28: return 20.0f * kScale;   // Micro Uzi (6.60000038f)
+        case 29: return 25.0f * kScale;   // MP5 (8.25f)
+        case 30: return 30.0f * kScale;   // AK-47 (9.90000057f)
+        case 31: return 30.0f * kScale;   // M4 (9.90000057f)
+        case 32: return 20.0f * kScale;   // Tec-9 (6.60000038f)
+        case 33: return 75.0f * kScale;   // Country Rifle (24.75f)
+        case 34: return 125.0f * kScale;  // Sniper Rifle (41.25f)
+        case 38: return 140.0f * kScale;  // Minigun (46.20000076f)
         default: break;
     }
     CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo((eWeaponType)weaponId, 1);
     if (wi && wi->m_nDamage > 0) {
-        return (float)wi->m_nDamage * 0.33f;
+        return (float)wi->m_nDamage * kScale;
     }
-    return 10.0f;
+    return 14.0f * kScale;
 }
 
 static uint32_t EstimateBodyPart(float hitZ, float pedZ) {
@@ -1559,8 +1562,9 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     targetPed->m_vecMoveSpeed.y += ny * 0.12f;
     targetPed->m_vecMoveSpeed.z += 0.04f;
 
-    // 2-hit kill synced damage (55.0 HP per stab -> 2 hits kills a 100 HP player)
-    SendGiveTakeDamage(false, targetId, 55.0f, WEAPONTYPE_KNIFE, 3);
+    // Send exact GTA:SA knife damage float (14.0f * 0.33f = 4.62000036f) so weapon-config.inc
+    // accepts the hit and applies the server's configured knife damage.
+    SendGiveTakeDamage(false, targetId, GetWeaponSampDamage(WEAPONTYPE_KNIFE), WEAPONTYPE_KNIFE, 3);
 }
 
 // Reliable attacker-side melee GiveDamage fallback for all non-knife melee weapons (Fist, Katana,
