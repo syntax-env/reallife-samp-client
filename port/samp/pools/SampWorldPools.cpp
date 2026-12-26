@@ -630,13 +630,26 @@ void PutPedInVehicle(CPed *ped, uint16_t vehicleId, uint8_t seatId) {
     if (!veh) return;
 
     if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle == veh) {
-        return;
+        bool alreadyRightRole = (seatId == 0) ? (veh->pDriver == ped) : (veh->pDriver != ped);
+        if (alreadyRightRole) return;
     }
     if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle) {
         RemovePedFromVehicle(ped);
     }
 
+    // Clear any in-progress enter-car / walk / run tasks & locomotion before warping into seat
+    // so remote drivers/passengers never stay stuck running inside the vehicle.
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        intel->FlushImmediately(false);
+    }
+    ClearPlayerAnimations(ped);
+    ped->SetMoveState(PEDMOVE_STILL);
+    ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+
     if (seatId == 0) {
+        if (veh->pDriver && veh->pDriver != ped && veh->pDriver != CWorld::Players[0].pPed) {
+            RemovePedFromVehicle(veh->pDriver);
+        }
         CTaskSimpleCarSetPedInAsDriver task(veh, nullptr);
         task.SetIsWarpingPedIntoCar();
         task.ProcessPed(ped);
@@ -2798,7 +2811,13 @@ void UpdateAll(float dt) {
 
     // 1. Update synced vehicles first (smooth dead-reckoning + slerp, zero per-frame Teleport stutter)
     CPlayerPed *myPed = CWorld::Players[0].pPed;
-    CVehicle *localVeh = (myPed && myPed->m_nPedFlags.bInVehicle) ? myPed->m_pMyVehicle : nullptr;
+    CVehicle *localOccupiedVeh = (myPed && myPed->m_nPedFlags.bInVehicle) ? myPed->m_pMyVehicle : nullptr;
+    // Only skip remote sync on a vehicle the local player is actually DRIVING.
+    // When the local player is a PASSENGER (pDriver != myPed), we MUST apply the
+    // remote driver's vehicle sync so the car moves smoothly with the driver!
+    CVehicle *localDrivenVeh = (localOccupiedVeh && localOccupiedVeh->pDriver == myPed)
+                                   ? localOccupiedVeh
+                                   : nullptr;
     float posAlpha = 1.0f - expf(-dt * 14.0f);
     float rotAlpha = 1.0f - expf(-dt * 16.0f);
     if (posAlpha > 1.0f) posAlpha = 1.0f;
@@ -2811,14 +2830,15 @@ void UpdateAll(float dt) {
         if (!slot.active || !slot.hasSync) continue;
         if (!GetValidVehicle(slot)) { slot.active = false; continue; }
 
-        // Never fight the local player's own vehicle
-        if (slot.veh == localVeh) {
+        // Never fight the local player's own DRIVEN vehicle
+        if (slot.veh == localDrivenVeh) {
             slot.hasSync = false;
             continue;
         }
 
         // DisableRemoteVehicleCollisions: toggle collision on occupied remote vehicles
-        if (g_disableRemoteVehCollisions && slot.veh->pDriver != nullptr && slot.veh->pDriver != myPed) {
+        if (g_disableRemoteVehCollisions && slot.veh->pDriver != nullptr &&
+            slot.veh->pDriver != myPed && slot.veh != localOccupiedVeh) {
             slot.veh->SetUsesCollision(false);
         } else if (!g_disableRemoteVehCollisions && !slot.veh->GetUsesCollision()) {
             slot.veh->SetUsesCollision(true);
