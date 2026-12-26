@@ -2777,14 +2777,41 @@ void UpdateAll(float dt) {
         } else if (distSq > 0.0001f) {
             // Smooth position update without Teleport() resetting tasks/ground state
             finalPos = CVector(cur.x + dx * pedPosAlpha, cur.y + dy * pedPosAlpha, cur.z + dz * pedPosAlpha);
+
+            // Enforce solid ped-vs-ped capsule separation against local player so dead-reckoned
+            // remote fighters never clip/walk through the victim's body during melee combat.
+            if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
+                if (!localPed->m_nPedFlags.bInVehicle && localPed->m_nHealth > 0.0f) {
+                    CVector lp = localPed->GetPosition();
+                    if (fabsf(finalPos.z - lp.z) < 1.35f) {
+                        float rx = finalPos.x - lp.x;
+                        float ry = finalPos.y - lp.y;
+                        float rDist = sqrtf(rx * rx + ry * ry);
+                        constexpr float kMinPedSep = 0.72f;
+                        if (rDist < kMinPedSep) {
+                            if (rDist > 0.01f) {
+                                rx /= rDist;
+                                ry /= rDist;
+                            } else {
+                                // Fallback: push back along opposite of remote ped's facing
+                                rx = sinf(slot.targetHeading);
+                                ry = -cosf(slot.targetHeading);
+                            }
+                            finalPos.x = lp.x + rx * kMinPedSep;
+                            finalPos.y = lp.y + ry * kMinPedSep;
+                        }
+                    }
+                }
+            }
+
             ped->SetPosition(finalPos);
             ped->UpdateRwMatrix();
             ped->UpdateRwFrame();
 
-            // Refresh CWorld sector lists when ped moves > 1.5m so melee & bullet collision stay accurate
+            // Refresh CWorld sector lists frequently (every 0.5m) so ped-to-ped & melee collision stay solid
             float sdx = finalPos.x - slot.lastSectorPos[0];
             float sdy = finalPos.y - slot.lastSectorPos[1];
-            if (sdx * sdx + sdy * sdy > 2.25f) {
+            if (sdx * sdx + sdy * sdy > 0.25f) {
                 CWorld::Remove(ped);
                 CWorld::Add(ped);
                 slot.lastSectorPos[0] = finalPos.x;
