@@ -75,6 +75,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "reallife/RealLifeProtocols.h"
 #include "reallife/SampVoiceClient.h"
 #include "ui/SampOverlay.h"
+#include "ui/SampPauseMenu.h"
 
 namespace samp {
 
@@ -4057,6 +4058,10 @@ void RegisterClientHooks() {
     h.on_pre_render_object = SampWorldPools::OnPreRenderObject;
     h.on_post_render_object = SampWorldPools::OnPostRenderObject;
     h.on_touch_event = OnTouchEvent;
+    h.on_pause_menu_request = []() -> bool {
+        SampPauseMenu::Open();
+        return true;
+    };
     h.on_game_shutdown = OnGameShutdown;
     h.on_bullet_impact = OnBulletImpact;
     h.on_ped_damage = OnPedDamage;

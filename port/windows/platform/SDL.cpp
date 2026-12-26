@@ -634,6 +634,8 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             case SDL_SCANCODE_GRAVE: sk = SAMP_KEY_T; break;
             case SDL_SCANCODE_SLASH: sk = SAMP_KEY_SLASH; break;
             case SDL_SCANCODE_B: sk = SAMP_KEY_B; break;
+            case SDL_SCANCODE_Q: sk = SAMP_KEY_Q; break;
+            case SDL_SCANCODE_E: sk = SAMP_KEY_E; break;
             default: break;
             }
             bool pressed = (event.type == SDL_KEYDOWN);

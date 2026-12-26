@@ -138,6 +138,10 @@ public:
     void InitForDownload();
     void InitForSignedOut();
     void InitForPause();
+#ifdef SAMP_BUILD
+    void InitForPauseMap();
+    void InitForClassicPause();
+#endif
     void InitForSave();
     void InitForRetry();
     void InitForNag();

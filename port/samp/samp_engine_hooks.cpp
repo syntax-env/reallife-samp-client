@@ -137,6 +137,10 @@ void SampHook_OnAdjustableHudAction(int action) {
     if (g_hooks.on_adjustable_hud_action) g_hooks.on_adjustable_hud_action(action);
 }
 
+bool SampHook_OnPauseMenuRequest() {
+    return g_hooks.on_pause_menu_request ? g_hooks.on_pause_menu_request() : false;
+}
+
 void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
                              float ox, float oy, float oz,
                              float hx, float hy, float hz) {

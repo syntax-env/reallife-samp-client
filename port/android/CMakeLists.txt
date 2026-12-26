@@ -95,6 +95,7 @@ add_library(GTASA SHARED
   "${ROOT}/port/samp/core/SampRpcWorld.cpp"
   "${ROOT}/port/samp/pools/SampWorldPools.cpp"
   "${ROOT}/port/samp/ui/SampOverlay.cpp"
+  "${ROOT}/port/samp/ui/SampPauseMenu.cpp"
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"

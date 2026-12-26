@@ -1,4 +1,5 @@
 #include "SampOverlay.h"
+#include "SampPauseMenu.h"
 #include "MicIconsData.h"
 #include "Minimap3D.h"
 #include "pools/SampWorldPools.h"
@@ -16,6 +17,7 @@
 
 #include "Code/Core/fileMgr.h"
 #include "Code/FrontEnd/AdjustableHUD.h"
+#include "Code/FrontEnd/MobileMenu.h"
 #include "Code/Renderer/Sprite2d.h"
 #include "OSWrapper/OS_BASE/OS/OSKeyboard.h"
 #include "RWMBR/SDK/src/baimage.h"
@@ -2557,7 +2559,8 @@ bool NeedsSoftKeyboard() {
 
 bool IsInputCaptured() {
     bool classSel = g_classSelectActive && !OmpCefHandshake::HasFocusedBrowser();
-    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode || g_objEdit.active || classSel;
+    return g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode || g_objEdit.active ||
+           SampPauseMenu::IsOpen() || classSel;
 }
 
 void ReleaseAllQuickKeys() {
@@ -2971,7 +2974,7 @@ void Render(int screenWidth, int screenHeight) {
     DrawClassSelectionBar((float)screenWidth, (float)screenHeight);
     DrawCefDownloadCard((float)screenWidth, (float)screenHeight);
 
-    if (!g_hideHudHeld) {
+    if (!g_hideHudHeld && !SampPauseMenu::IsOpen()) {
         Minimap3D::Render(screenWidth, screenHeight);
         DrawVoiceMicHud((float)screenWidth, (float)screenHeight);
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -2979,13 +2982,19 @@ void Render(int screenWidth, int screenHeight) {
 #endif
     }
 
+    if (SampPauseMenu::IsOpen()) {
+        SampPauseMenu::Render((float)screenWidth, (float)screenHeight,
+                              g_stats.hostName, g_stats.localPlayerId);
+    }
+
     ImGui::Render();
-    g_wantCaptureMouse = io.WantCaptureMouse || g_dialog.active || g_chatInputOpen;
+    g_wantCaptureMouse = io.WantCaptureMouse || g_dialog.active || g_chatInputOpen || SampPauseMenu::IsOpen();
     bool needSoftKb = g_chatInputOpen ||
                       (g_dialog.active && (g_dialog.style == 1 || g_dialog.style == 3));
     SyncSoftKeyboard(needSoftKb);
 
-    bool imguiOnTop = g_dialog.active || g_chatInputOpen || g_scoreboardOpen || g_objEdit.active;
+    bool imguiOnTop = g_dialog.active || g_chatInputOpen || g_scoreboardOpen || g_objEdit.active ||
+                      SampPauseMenu::IsOpen();
     if (imguiOnTop) {
         SampHook_OnRenderCef2D(screenWidth, screenHeight);
         RenderDrawDataRW(ImGui::GetDrawData());
@@ -2998,17 +3007,20 @@ void Render(int screenWidth, int screenHeight) {
 static bool g_overlayOwnsPointer[10] = {};
 
 bool OnTouch(int actionType, int pointerId, int x, int y) {
-    if (HandleVoiceMicTouch(actionType, pointerId, x, y)) {
-        return true;
-    }
+    if (!SampPauseMenu::IsOpen()) {
+        if (HandleVoiceMicTouch(actionType, pointerId, x, y)) {
+            return true;
+        }
 #if defined(__ANDROID__) || defined(__APPLE__)
-    if (HandleQuickKeysTouch(actionType, pointerId, x, y)) {
-        return true;
-    }
+        if (HandleQuickKeysTouch(actionType, pointerId, x, y)) {
+            return true;
+        }
 #endif
+    }
     bool validSlot = (pointerId >= 0 && pointerId < 10);
     bool modalActive = (g_dialog.active || g_chatInputOpen || g_voiceMicHud.editMode ||
                         g_scoreboardOpen || g_objEdit.active || g_tdSelectActive ||
+                        SampPauseMenu::IsOpen() ||
                         (g_classSelectActive && !OmpCefHandshake::HasFocusedBrowser()));
 
     // If a touch started on the game world before a modal opened, let its UP/CANCEL pass through
@@ -3066,6 +3078,11 @@ bool OnTouch(int actionType, int pointerId, int x, int y) {
 bool OnKeyEvent(int sampKey, bool pressed) {
     if (sampKey == SAMP_KEY_NONE) return false;
 
+    // Route all keys directly to the Khmer Pause Menu while it is open
+    if (SampPauseMenu::IsOpen()) {
+        return SampPauseMenu::OnKeyEvent(sampKey, pressed);
+    }
+
     // F10: hide HUD while held (SA-MP PC)
     if (sampKey == SAMP_KEY_F10) {
         g_hideHudHeld = pressed;
@@ -3110,6 +3127,10 @@ bool OnKeyEvent(int sampKey, bool pressed) {
         }
         if (sampKey == SAMP_KEY_ESCAPE && g_scoreboardOpen) {
             g_scoreboardOpen = false;
+            return true;
+        }
+        if (sampKey == SAMP_KEY_ESCAPE && !gMobileMenu.IsActive() && !OmpCefHandshake::HasFocusedBrowser()) {
+            SampPauseMenu::Open();
             return true;
         }
         if (sampKey == SAMP_KEY_T || sampKey == SAMP_KEY_F6 || sampKey == SAMP_KEY_SLASH) {

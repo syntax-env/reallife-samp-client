@@ -43,6 +43,9 @@
 #include "../SaveLoad/pcsave.h"
 #include "../skeleton/skeleton.h"
 #include "../Text/messages.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 #include "../Text/text.h"
 #include "../../OSWrapper/OS_BASE/LIB/LIBArray.h"
 #include "../../OSWrapper/OS_BASE/LIB/LIBInput.h"
@@ -4295,6 +4298,10 @@ void MobileMenu::InitForSignedOut()
 
 void MobileMenu::InitForPause()
 {
+#ifdef SAMP_BUILD
+    if (SampHook_OnPauseMenuRequest())
+        return;
+#endif
     InitializedForSignOut = false;
     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
     AudioEngine.Service();
@@ -4315,6 +4322,33 @@ void MobileMenu::InitForPause()
         }
     }
 }
+
+#ifdef SAMP_BUILD
+void MobileMenu::InitForPauseMap()
+{
+    InitializedForSignOut = false;
+    AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
+    AudioEngine.Service();
+    Menu_SwitchOnFromGame();
+    Menu_MapInitPause();
+    Load();
+    AddScreen(new MainMenuScreen(true), false);
+    isMapMode = true;
+    if (pendingScreen)
+        pendingScreen->opacity = 1.0f;
+}
+
+void MobileMenu::InitForClassicPause()
+{
+    InitializedForSignOut = false;
+    AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
+    AudioEngine.Service();
+    Menu_SwitchOnFromGame();
+    Menu_MapInitPause();
+    Load();
+    AddScreen(new MainMenuScreen(true), false);
+}
+#endif
 
 void MobileMenu::InitForSave()
 {

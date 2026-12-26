@@ -102,6 +102,8 @@ enum SampKey {
     SAMP_KEY_T,
     SAMP_KEY_SLASH,
     SAMP_KEY_B,
+    SAMP_KEY_Q,
+    SAMP_KEY_E,
 };
 
 using SampDialogResponseFn = void (*)(int16_t dialogId, uint8_t response, int16_t listItem, const char *inputText);
