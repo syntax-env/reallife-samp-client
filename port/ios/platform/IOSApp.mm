@@ -2,6 +2,7 @@
 // Zero binary hooks — boots the decompiled GTA:SA v2.10 engine + shared port/samp/ directly.
 
 #import <AVFoundation/AVFoundation.h>
+#import <CoreText/CoreText.h>
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/ES2/gl.h>
 #import <OpenGLES/ES2/glext.h>
@@ -1204,10 +1205,27 @@ extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSiz
                                                int *outW, int *outH) {
     if (!utf8Text || !utf8Text[0] || fontSizePx <= 0 || !outW || !outH) return nullptr;
     @autoreleasepool {
+        static bool s_iosMoulTried = false;
+        if (bold && !s_iosMoulTried) {
+            s_iosMoulTried = true;
+            NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            if (docs.count > 0) {
+                NSString *moulPath = [docs[0] stringByAppendingPathComponent:@"SAMP/fonts/Moul.ttf"];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:moulPath]) {
+                    NSURL *url = [NSURL fileURLWithPath:moulPath];
+                    CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, nil);
+                }
+            }
+        }
         NSString *str = [NSString stringWithUTF8String:utf8Text];
         if (!str || str.length == 0) return nullptr;
-        UIFont *font = bold ? [UIFont boldSystemFontOfSize:(CGFloat)fontSizePx]
-                            : [UIFont systemFontOfSize:(CGFloat)fontSizePx];
+        UIFont *font = nil;
+        if (bold) {
+            font = [UIFont fontWithName:@"Moul" size:(CGFloat)fontSizePx];
+            if (!font) font = [UIFont boldSystemFontOfSize:(CGFloat)fontSizePx];
+        } else {
+            font = [UIFont systemFontOfSize:(CGFloat)fontSizePx];
+        }
         NSDictionary *attrs = @{
             NSFontAttributeName: font,
             NSForegroundColorAttributeName: [UIColor whiteColor],

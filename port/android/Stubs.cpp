@@ -175,6 +175,10 @@ void ProfileStatsSend(const char *a, int b) {}
 #include <stdlib.h>
 
 void *AND_GetJNIFunc();
+#include <unistd.h>
+
+static jobject g_androidMoulTypeface = nullptr;
+static bool g_androidMoulTried = false;
 
 extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSizePx,
                                                int maxWidthPx, bool bold,
@@ -204,7 +208,39 @@ extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSiz
     env->CallVoidMethod(paint, env->GetMethodID(paintCls, "setTextSize", "(F)V"), (jfloat)fontSizePx);
     env->CallVoidMethod(paint, env->GetMethodID(paintCls, "setColor", "(I)V"), (jint)0xFFFFFFFF);
     if (bold) {
-        env->CallVoidMethod(paint, env->GetMethodID(paintCls, "setFakeBoldText", "(Z)V"), JNI_TRUE);
+        if (!g_androidMoulTried) {
+            g_androidMoulTried = true;
+            char cwd[384] = {};
+            if (getcwd(cwd, sizeof(cwd) - 1) && cwd[0]) {
+                char fontPath[512];
+                snprintf(fontPath, sizeof(fontPath), "%s/SAMP/fonts/Moul.ttf", cwd);
+                jclass tfCls = env->FindClass("android/graphics/Typeface");
+                if (tfCls) {
+                    jmethodID fromFile = env->GetStaticMethodID(
+                        tfCls, "createFromFile", "(Ljava/lang/String;)Landroid/graphics/Typeface;");
+                    jstring jPath = env->NewStringUTF(fontPath);
+                    jobject tf = env->CallStaticObjectMethod(tfCls, fromFile, jPath);
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                        tf = nullptr;
+                    }
+                    if (tf) {
+                        g_androidMoulTypeface = env->NewGlobalRef(tf);
+                        env->DeleteLocalRef(tf);
+                    }
+                    env->DeleteLocalRef(jPath);
+                    env->DeleteLocalRef(tfCls);
+                }
+            }
+        }
+        if (g_androidMoulTypeface) {
+            env->CallObjectMethod(
+                paint, env->GetMethodID(paintCls, "setTypeface",
+                                        "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;"),
+                g_androidMoulTypeface);
+        } else {
+            env->CallVoidMethod(paint, env->GetMethodID(paintCls, "setFakeBoldText", "(Z)V"), JNI_TRUE);
+        }
     }
 
     int layoutW = maxWidthPx > 0 ? maxWidthPx : (int)(env->CallFloatMethod(

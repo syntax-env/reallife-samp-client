@@ -75,6 +75,54 @@ bool resetPointer;
 #include <windows.h>
 #include <stdlib.h>
 
+static bool g_winKhmerFontInit = false;
+static wchar_t g_winMoulFace[64] = L"MoolBoran";
+static bool g_winMoulIsMoolBoran = true;
+
+static int CALLBACK CheckFontFaceProc(const LOGFONTW *, const TEXTMETRICW *, DWORD, LPARAM lParam) {
+    *(bool *)lParam = true;
+    return 0;
+}
+
+static bool HasWinFontFace(HDC hdc, const wchar_t *face) {
+    LOGFONTW lf = {};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy(lf.lfFaceName, face, LF_FACESIZE - 1);
+    bool found = false;
+    EnumFontFamiliesExW(hdc, &lf, CheckFontFaceProc, (LPARAM)&found, 0);
+    return found;
+}
+
+static void EnsureWinKhmerMoulFont(HDC hdc) {
+    if (g_winKhmerFontInit) return;
+    g_winKhmerFontInit = true;
+
+    // Load bundled SAMP\fonts\Moul.ttf (private to this process)
+    wchar_t pathBuf[MAX_PATH] = {};
+    DWORD envLen = GetEnvironmentVariableW(L"GTASA_DATA", pathBuf, MAX_PATH - 32);
+    if (envLen > 0 && envLen < MAX_PATH - 32) {
+        wcscat(pathBuf, L"\\SAMP\\fonts\\Moul.ttf");
+        AddFontResourceExW(pathBuf, FR_PRIVATE, nullptr);
+    }
+    AddFontResourceExW(L"SAMP\\fonts\\Moul.ttf", FR_PRIVATE, nullptr);
+
+    const wchar_t *candidates[] = {
+        L"Moul",
+        L"Khmer OS Muol Light",
+        L"Khmer OS Muol",
+        L"MoolBoran",
+        L"Leelawadee UI",
+    };
+    for (const wchar_t *c : candidates) {
+        if (HasWinFontFace(hdc, c)) {
+            wcsncpy(g_winMoulFace, c, 63);
+            g_winMoulFace[63] = 0;
+            g_winMoulIsMoolBoran = (wcscmp(c, L"MoolBoran") == 0);
+            break;
+        }
+    }
+}
+
 extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSizePx,
                                                int maxWidthPx, bool bold,
                                                int *outW, int *outH) {
@@ -91,14 +139,24 @@ extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSiz
         return nullptr;
     }
 
-    // Use Leelawadee UI (modern clean Windows 10/11 Khmer + Latin sans-serif with full Uniscribe shaping)
+    EnsureWinKhmerMoulFont(hdc);
+
+    // Use Khmer Moul font (Moul / Khmer OS Muol Light / MoolBoran) for titles, headers, tabs & cards;
+    // use clean Leelawadee UI for small body descriptions so everything is razor sharp.
+    const wchar_t *face = bold ? g_winMoulFace : L"Leelawadee UI";
+    int actualPx = fontSizePx;
+    if (bold && g_winMoulIsMoolBoran) {
+        actualPx = (int)(fontSizePx * 1.42f);
+    }
+    int weight = (bold && wcscmp(face, L"Leelawadee UI") == 0) ? FW_SEMIBOLD : FW_NORMAL;
+
     HFONT hFont = CreateFontW(
-        -fontSizePx, 0, 0, 0,
-        bold ? FW_SEMIBOLD : FW_NORMAL,
+        -actualPx, 0, 0, 0,
+        weight,
         FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
         ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
-        L"Leelawadee UI");
+        face);
     if (!hFont) {
         hFont = CreateFontW(
             -fontSizePx, 0, 0, 0,

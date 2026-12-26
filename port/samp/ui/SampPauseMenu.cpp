@@ -848,11 +848,11 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             ImU32 lblCol = sel ? colTextDark : colTextWhite;
             ImU32 subCol = sel ? colTextDarkSub : colTextMuted;
 
-            // Left label (shaped Khmer)
-            ImVec2 lsz = SampShapedText::CalcSize(font, itemTitleSz * 0.90f, it.label, 0.0f, sel);
-            SampShapedText::Draw(ldl, font, itemTitleSz * 0.90f,
+            // Left label (shaped Khmer Moul)
+            ImVec2 lsz = SampShapedText::CalcSize(font, itemTitleSz * 0.86f, it.label, 0.0f, true);
+            SampShapedText::Draw(ldl, font, itemTitleSz * 0.86f,
                                  ImVec2(rMin.x + 16.0f * uiScale, rMin.y + (rowH - lsz.y) * 0.5f),
-                                 lblCol, it.label, 0.0f, sel);
+                                 lblCol, it.label, 0.0f, true);
 
             // Right control widget
             float ctrlW = rowW * 0.44f;
