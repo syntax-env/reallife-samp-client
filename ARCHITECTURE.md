@@ -6,6 +6,8 @@ Cross-platform, hookless SA-MP 0.3.7 / Real Life Roleplay client built directly 
 
 ## 1. System Architecture
 
+![Real Life Roleplay Cross-Platform SA-MP Client Architecture](docs/architecture.png)
+
 ```mermaid
 flowchart TD
     subgraph Core["Shared Engine & Multiplayer Core (C++)"]
