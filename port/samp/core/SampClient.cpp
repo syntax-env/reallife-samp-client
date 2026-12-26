@@ -1133,6 +1133,7 @@ static void SendLocalSync() {
                        strcasecmp(name, "fighte_idle") == 0 ||
                        strcasecmp(name, "knife_idle") == 0 ||
                        strcasecmp(name, "knife_part") == 0 ||
+                       strcasecmp(name, "weapon_knifeidle") == 0 ||
                        strcasecmp(name, "idle_csaw") == 0 ||
                        strcasecmp(name, "idle_rocket") == 0 ||
                        strcasecmp(name, "walk_start_rocket") == 0 ||
@@ -1406,9 +1407,10 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
     }
     if (!isLocalInflictor) return;
 
-    // Guns are already reported by OnBulletImpact; avoid double-reporting FiveM knife within its stab cooldown
+    // Guns are already reported by OnBulletImpact; avoid double-reporting melee/knife within cooldown
     if ((weaponId >= 22 && weaponId <= 34) || weaponId == 38) return;
     if (weaponId == WEAPONTYPE_KNIFE && (nowMs - g_lastKnifeStabMs) < 350) return;
+    if (weaponId <= 15 && (nowMs - g_lastLocalMeleeGiveMs) < 350) return;
 
     uint16_t pid = SampWorldPools::FindPlayerId(victim);
     if (pid == 0xFFFF) return;

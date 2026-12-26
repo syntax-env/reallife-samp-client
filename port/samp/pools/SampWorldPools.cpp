@@ -908,6 +908,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                strcasecmp(n, "fighte_idle") == 0 ||
                strcasecmp(n, "knife_idle") == 0 ||
                strcasecmp(n, "knife_part") == 0 ||
+               strcasecmp(n, "weapon_knifeidle") == 0 ||
                strcasecmp(n, "idle_csaw") == 0 ||
                strcasecmp(n, "idle_rocket") == 0 ||
                strcasecmp(n, "walk_start_rocket") == 0 ||
