@@ -1100,7 +1100,7 @@ static void SendLocalSync() {
                                               strncasecmp(name, "swim_", 5) == 0 ||
                                               strncasecmp(name, "KO_", 3) == 0 ||
                                               strncasecmp(name, "getup", 5) == 0 ||
-                                              strncasecmp(name, "FightA_", 7) == 0);
+                                              (wpnType != WEAPONTYPE_KNIFE && strncasecmp(name, "FightA_", 7) == 0));
                     // Only sync PED:* anims when climb/swim/KO/getup/FightA or an explicit scripted
                     // TASK_SIMPLE_NAMED_ANIM is running (never ambient duck_cower/idle/locomotion).
                     if (!isExplicitSyncPed && (!hasScriptedNamedAnim ||
@@ -1125,6 +1125,7 @@ static void SendLocalSync() {
             } else if (strcasecmp(lib, "PLAYIDLES") == 0 ||
                        strcasecmp(lib, "FAT") == 0 ||
                        strcasecmp(lib, "MUSCULAR") == 0 ||
+                       (wpnType == WEAPONTYPE_KNIFE && strncasecmp(lib, "FIGHT_", 6) == 0) ||
                        strcasecmp(name, "sword_idle") == 0 ||
                        strcasecmp(name, "bat_idle") == 0 ||
                        strcasecmp(name, "fightb_idle") == 0 ||
@@ -1452,17 +1453,21 @@ static void OnRemoteMeleeHitLocal(uint16_t attackerId, uint8_t weaponId) {
 
     float dmg = GetWeaponSampDamage(weaponId);
     SendGiveTakeDamage(true, attackerId, dmg, weaponId, 3);
-    if (ped->m_nArmour > 0.0f) {
-        float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
-        ped->m_nArmour -= absorbed;
-        dmg -= absorbed;
+    // On weapon-config servers (HP offset >= 1000, e.g. 8000000+HP), the server is authoritative
+    // via RPC_ScrSetPlayerHealth; only subtract locally on standard SA-MP servers (HP < 1000).
+    if (ped->m_nHealth < 1000.0f) {
+        if (ped->m_nArmour > 0.0f) {
+            float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
+            ped->m_nArmour -= absorbed;
+            dmg -= absorbed;
+        }
+        if (dmg > 0.0f) {
+            ped->m_nHealth -= dmg;
+            if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
+        }
+        g_prevLocalHealth = ped->m_nHealth;
+        g_prevLocalArmour = ped->m_nArmour;
     }
-    if (dmg > 0.0f) {
-        ped->m_nHealth -= dmg;
-        if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
-    }
-    g_prevLocalHealth = ped->m_nHealth;
-    g_prevLocalArmour = ped->m_nArmour;
     CVector lp = ped->GetPosition();
     CVector bPos(lp.x, lp.y, lp.z + 0.25f);
     CVector bDir(0.0f, 0.0f, 0.15f);
@@ -1485,6 +1490,20 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     if (!wpn || wpn->m_eWeaponType != WEAPONTYPE_KNIFE) {
         g_prevKnifeAttackHeld = false;
         return;
+    }
+
+    // While in knife stab recovery, suppress GTA's secondary CTaskSimpleFight so it never
+    // injects unarmed fightkick/fighta_m animations over the knife.
+    if ((nowMs - g_lastKnifeStabMs) < 480) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+            CTaskManager *tm = intel->GetTaskManager();
+            if (CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK)) {
+                if (sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_FIGHT) {
+                    sec->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+                    tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
+                }
+            }
+        }
     }
 
     CPad *pad = CPad::GetPad(0);
@@ -1551,16 +1570,11 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     const char *stabAnim = (g_knifeComboToggle++ & 1) ? "knife_1" : "knife_3";
     SampWorldPools::ApplyPlayerAnimation(ped, "KNIFE", stabAnim, 8.0f, false, true, true, false, 340);
 
-    // Blood splatter + knife hit sound + victim stagger feedback
+    // Blood splatter + knife hit sound (let server's RPC_ApplyAnim drive victim stagger cleanly)
     CVector bloodPos(tpos.x, tpos.y, tpos.z + 0.25f);
     CVector bloodDir(nx * 0.35f, ny * 0.35f, 0.15f);
     g_fx.AddBlood(bloodPos, bloodDir, 18, targetPed->m_lightingFromCollision);
     AudioEngine.ReportWeaponEvent(AUDIO_EVENT_WEAPON_FIRE, WEAPONTYPE_KNIFE, ped);
-
-    SampWorldPools::ApplyPlayerAnimation(targetPed, "KNIFE", "knife_hit_1", 8.0f, false, true, true, false, 260);
-    targetPed->m_vecMoveSpeed.x += nx * 0.12f;
-    targetPed->m_vecMoveSpeed.y += ny * 0.12f;
-    targetPed->m_vecMoveSpeed.z += 0.04f;
 
     // Send exact GTA:SA knife damage float (14.0f * 0.33f = 4.62000036f) so weapon-config.inc
     // accepts the hit and applies the server's configured knife damage.
@@ -4061,6 +4075,11 @@ static void OnGameProcess() {
         }
         s_prevMeleeDown = meleeDownNow;
 
+        // Process FiveM knife BEFORE SendLocalSync so the first outgoing packet already carries
+        // KNIFE:knife_1/knife_3 instead of idle_stance (prevents remote fallback anim stutter).
+        CheckAndProcessFiveMKnife(nowMs);
+        CheckAndProcessLocalMeleeGive(nowMs);
+
         uint32_t rateMs = inVeh ? g_inCarSendRateMs : g_onFootSendRateMs;
         if ((nowMs - g_lastSyncSentMs) >= rateMs || g_rawLatchedKeys != 0 || g_pendingExKey != 0) {
             g_lastSyncSentMs = nowMs;
@@ -4073,8 +4092,6 @@ static void OnGameProcess() {
             g_lastAimSentMs = nowMs;
             SendAimSync();
         }
-        CheckAndProcessFiveMKnife(nowMs);
-        CheckAndProcessLocalMeleeGive(nowMs);
         SendNearbyUnoccupiedSyncIfNeeded(nowMs);
         SendCameraTargetIfNeeded(nowMs);
         CheckPauseMapWaypoint();

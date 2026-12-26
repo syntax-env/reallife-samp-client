@@ -107,6 +107,7 @@ struct RemotePlayerSlot {
     bool isDriveBy = false;
     bool aimingGun = false;
     float lastMeleeTime = 0.0f;
+    float lastSyncedMeleeAnimTime = -10.0f;
     float lastMeleeHitTime = -10.0f;
     float meleeSwingUntil = -10.0f;
     bool meleeSwingHitConsumed = true;
@@ -540,6 +541,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.isDriveBy = false;
     slot.aimingGun = false;
     slot.lastMeleeTime = -10.0f;
+    slot.lastSyncedMeleeAnimTime = -10.0f;
     slot.lastMeleeHitTime = -10.0f;
     slot.meleeSwingUntil = -10.0f;
     slot.meleeSwingHitConsumed = true;
@@ -958,6 +960,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                     if (isMeleeAtk) {
                         playedSyncedAttackAnim = true;
                         slot.lastMeleeTime = g_worldAnimTime;
+                        slot.lastSyncedMeleeAnimTime = g_worldAnimTime;
                     }
                 } else if (slot.playingSyncedAnim && slot.specialAction < 5) {
                     ClearPlayerAnimations(ped);
@@ -980,9 +983,13 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
             isEffectiveMeleeAnim = isMeleeAttackAnim(eLib, eName);
         }
     }
+    // Fallback melee swing animation ONLY for remote clients that aren't sending real synced
+    // melee animations (prevents stuttering a fake fallback anim 40ms before the real anim arrives).
+    bool recentlySyncedMelee = (g_worldAnimTime - slot.lastSyncedMeleeAnimTime) < 2.0f;
     bool triggeredFallbackMelee = false;
-    if (!playedSyncedAttackAnim && !slot.playingSyncedAnim && slot.currentWeapon <= 15 &&
-        meleeAttackKey && !wantDuck && (g_worldAnimTime - slot.lastMeleeTime) >= 0.40f) {
+    if (!playedSyncedAttackAnim && !slot.playingSyncedAnim && !recentlySyncedMelee &&
+        slot.currentWeapon <= 15 && meleeAttackKey && !wantDuck &&
+        (g_worldAnimTime - slot.lastMeleeTime) >= 0.42f) {
         slot.lastMeleeTime = g_worldAnimTime;
         triggeredFallbackMelee = true;
         uint8_t idx = slot.meleeComboIdx++;
@@ -1068,7 +1075,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     // combos, heavy attacks (RMB+F), and packets where the server delta-omitted unchanged animId.
     bool continuousMeleeSwing = (meleeAttackKey || isEffectiveMeleeAnim) && !wantDuck &&
                                 g_worldAnimTime > slot.meleeSwingUntil &&
-                                (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f;
+                                (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.42f;
     if ((playedSyncedAttackAnim || triggeredFallbackMelee || continuousMeleeSwing) &&
         slot.currentWeapon <= 15) {
         slot.meleeSwingUntil = g_worldAnimTime + 0.34f;
@@ -1079,7 +1086,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     // during the 0.34s active swing window).
     if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
         slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
-        (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
+        (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.42f) {
         if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
             if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
                 CVector ap = ped->GetPosition();
@@ -2784,7 +2791,7 @@ void UpdateAll(float dt) {
         // Per-frame active melee strike window check (handles mid-swing lunges & moving targets)
         if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
             !slot.isDead && slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
-            (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
+            (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.42f) {
             if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
                 if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
                     CVector ap = ped->GetPosition();
