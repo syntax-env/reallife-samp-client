@@ -1308,6 +1308,7 @@ static PassengerBtnState g_passengerBtn;
 static void DrawPassengerRideButton(float sw, float sh) {
     bool shouldShow = false;
     float targetCx = 0.0f, targetCy = 0.0f, targetR = 34.0f;
+    RwRaster *vehRaster = nullptr;
 
     if (!g_dialog.active && !g_chatInputOpen && !g_voiceMicHud.editMode &&
         !g_scoreboardOpen && !g_objEdit.active && !g_classSelectActive &&
@@ -1325,14 +1326,18 @@ static void DrawPassengerRideButton(float sw, float sh) {
                 if (er > 64.0f) er = 64.0f;
                 float ecx = (r.left + r.right) * 0.5f;
                 float ecy = (r.top + r.bottom) * 0.5f;
-                targetR = er * 0.90f;
+                targetR = er;
                 // Place cleanly to the left of the native Driver button (or right if near left edge)
-                float offset = er + targetR + 14.0f;
+                float offset = er * 2.15f + 10.0f;
                 targetCx = (ecx - offset > targetR + 12.0f) ? (ecx - offset) : (ecx + offset);
                 targetCy = ecy;
                 if (targetCx > sw - targetR - 12.0f) targetCx = sw - targetR - 12.0f;
                 if (targetCy < targetR + 12.0f) targetCy = targetR + 12.0f;
                 if (targetCy > sh - targetR - 12.0f) targetCy = sh - targetR - 12.0f;
+                CSprite2d &spr = enterCar->GetSprite();
+                if (spr.mpTexture && spr.mpTexture->raster) {
+                    vehRaster = spr.mpTexture->raster;
+                }
                 shouldShow = true;
             }
         }
@@ -1367,54 +1372,31 @@ static void DrawPassengerRideButton(float sw, float sh) {
     float r = g_passengerBtn.radius * (g_passengerBtn.pressed ? 0.92f : 1.0f);
     ImVec2 c(g_passengerBtn.cx, g_passengerBtn.cy);
 
-    // Expanding tap ripple
-    if (g_passengerBtn.rippleAnim > 0.0f) {
-        float rr = r * (1.0f + g_passengerBtn.rippleAnim * 0.55f);
-        int ra = (int)((1.0f - g_passengerBtn.rippleAnim) * 165.0f * a);
-        dl->AddCircle(c, rr, IM_COL32(59, 130, 246, ra), 32, 2.5f);
+    // Draw the exact original GTA:SA Mobile vehicle sprite (hud_car / hud_bike / hud_chopper / etc.)
+    if (vehRaster) {
+        ImU32 tint = g_passengerBtn.pressed ? IM_COL32(255, 190, 120, (int)(255 * a))
+                                            : IM_COL32(255, 255, 255, (int)(235 * a));
+        dl->AddImage((ImTextureID)vehRaster,
+                     ImVec2(c.x - r, c.y - r),
+                     ImVec2(c.x + r, c.y + r),
+                     ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), tint);
+    } else {
+        // Fallback disc if mobile texture DB is not yet loaded
+        dl->AddCircleFilled(c, r, IM_COL32(15, 20, 30, (int)(210 * a)), 32);
+        dl->AddCircle(c, r, IM_COL32(255, 255, 255, (int)(200 * a)), 32, 2.0f);
     }
 
-    // Soft outer drop shadow + obsidian glass disc + cobalt blue ring
-    dl->AddCircleFilled(ImVec2(c.x, c.y + 3.0f), r + 2.0f, IM_COL32(0, 0, 0, (int)(110 * a)), 32);
-    ImU32 bgCol = g_passengerBtn.pressed ? IM_COL32(37, 99, 235, (int)(225 * a))
-                                         : IM_COL32(15, 20, 30, (int)(210 * a));
-    ImU32 ringCol = g_passengerBtn.pressed ? IM_COL32(147, 197, 253, (int)(255 * a))
-                                           : IM_COL32(59, 130, 246, (int)(235 * a));
-    dl->AddCircleFilled(c, r, bgCol, 32);
-    dl->AddCircle(c, r, ringCol, 32, 2.2f);
-
-    // Clean passenger seat + person vector icon (crisp at any DPI)
-    ImU32 iconCol = IM_COL32(248, 250, 252, (int)(245 * a));
-    float s = r * 0.48f;
-    // Head
-    dl->AddCircleFilled(ImVec2(c.x - s * 0.18f, c.y - s * 0.62f), s * 0.28f, iconCol, 16);
-    // Seated torso + lap + lower leg
-    ImVec2 shoulder(c.x - s * 0.22f, c.y - s * 0.24f);
-    ImVec2 hip(c.x - s * 0.18f, c.y + s * 0.26f);
-    ImVec2 knee(c.x + s * 0.36f, c.y + s * 0.26f);
-    ImVec2 foot(c.x + s * 0.42f, c.y + s * 0.74f);
-    float stroke = r * 0.14f;
-    dl->AddLine(shoulder, hip, iconCol, stroke);
-    dl->AddLine(hip, knee, iconCol, stroke);
-    dl->AddLine(knee, foot, iconCol, stroke * 0.85f);
-    // Seat backrest behind passenger
-    dl->AddLine(ImVec2(c.x - s * 0.56f, c.y - s * 0.42f),
-                ImVec2(c.x - s * 0.48f, c.y + s * 0.54f),
-                IM_COL32(147, 197, 253, (int)(220 * a)), r * 0.10f);
-    dl->AddLine(ImVec2(c.x - s * 0.48f, c.y + s * 0.54f),
-                ImVec2(c.x + s * 0.16f, c.y + s * 0.54f),
-                IM_COL32(147, 197, 253, (int)(220 * a)), r * 0.10f);
-
-    // Small "G" corner pill badge
+    // Small classic "G" passenger badge in the bottom-right corner so it is clearly distinct from Driver
     ImFont *font = ImGui::GetFont();
     float badgeR = r * 0.30f;
     ImVec2 bc(c.x + r * 0.62f, c.y + r * 0.62f);
-    dl->AddCircleFilled(bc, badgeR, IM_COL32(37, 99, 235, (int)(245 * a)), 16);
-    dl->AddCircle(bc, badgeR, IM_COL32(255, 255, 255, (int)(180 * a)), 16, 1.2f);
+    dl->AddCircleFilled(bc, badgeR, IM_COL32(20, 20, 20, (int)(230 * a)), 16);
+    dl->AddCircle(bc, badgeR, IM_COL32(255, 255, 255, (int)(220 * a)), 16, 1.5f);
     if (font) {
         float gSz = badgeR * 1.45f;
         ImVec2 gts = font->CalcTextSizeA(gSz, FLT_MAX, 0.0f, "G");
-        dl->AddText(font, gSz, ImVec2(bc.x - gts.x * 0.5f, bc.y - gts.y * 0.5f), iconCol, "G");
+        dl->AddText(font, gSz, ImVec2(bc.x - gts.x * 0.5f, bc.y - gts.y * 0.5f),
+                    IM_COL32(255, 255, 255, (int)(255 * a)), "G");
     }
 }
 
