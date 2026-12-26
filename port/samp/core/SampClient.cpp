@@ -570,9 +570,15 @@ static void TryEnterNearestVehicleAsPassenger() {
 
 static void ToggleLocalPassengerDriveBy() {
     CPlayerPed *ped = GetLocalPed();
-    if (!ped || !ped->m_nPedFlags.bInVehicle || !ped->m_pMyVehicle) return;
+    if (!ped || !ped->m_nPedFlags.bInVehicle || !ped->m_pMyVehicle) {
+        SAMP_LOGI("Key H: ignored (not in vehicle)");
+        return;
+    }
     CVehicle *veh = ped->m_pMyVehicle;
-    if (veh->pDriver == ped) return; // Driver uses Q/E + fire; H is for passenger drive-by
+    if (veh->pDriver == ped) {
+        SAMP_LOGI("Key H: ignored (driver seat uses Q/E + fire)");
+        return;
+    }
 
     CPedIntelligence *intel = ped->GetPedIntelligence();
     if (!intel) return;
@@ -587,19 +593,50 @@ static void ToggleLocalPassengerDriveBy() {
         return;
     }
 
+    auto isDriveByWeapon = [&](const CWeapon *wp) -> CWeaponInfo * {
+        if (!wp || wp->m_eWeaponType < WEAPONTYPE_PISTOL ||
+            wp->m_eWeaponType > WEAPONTYPE_SNIPERRIFLE || wp->m_nAmmoTotal <= 0) {
+            return nullptr;
+        }
+        CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(wp->m_eWeaponType, ped->GetWeaponSkill());
+        if (!info || info->GetWeaponFireType() != FIRETYPE_INSTANT_HIT) return nullptr;
+        return info;
+    };
+
+    // GTA:SA often holsters non-SMG guns to Fist (slot 0) when entering a passenger seat.
+    // If active weapon isn't a drive-by firearm, auto-select the best firearm with ammo.
     CWeapon *w = ped->GetWeapon();
-    if (!w || w->m_eWeaponType < WEAPONTYPE_PISTOL || w->m_eWeaponType > WEAPONTYPE_SNIPERRIFLE ||
-        w->m_nAmmoTotal <= 0) {
+    CWeaponInfo *wi = isDriveByWeapon(w);
+    if (!wi) {
+        static const uint8_t kPrioritySlots[5] = {4, 5, 2, 3, 6}; // SMG, Assault, Pistol, Shotgun, Rifle
+        for (int i = 0; i < 5; ++i) {
+            uint8_t slot = kPrioritySlots[i];
+            CWeapon *cand = &ped->m_WeaponSlots[slot];
+            if (CWeaponInfo *cwi = isDriveByWeapon(cand)) {
+                ped->SetCurrentWeapon(slot);
+                w = ped->GetWeapon();
+                wi = cwi;
+                break;
+            }
+        }
+    }
+    if (!w || !wi) {
+        SAMP_LOGI("Key H: no instant-hit firearm with ammo in inventory");
         return;
     }
-    CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(w->m_eWeaponType, ped->GetWeaponSkill());
-    if (!wi || wi->GetWeaponFireType() != FIRETYPE_INSTANT_HIT) return;
-    if (!veh->CanPedLeanOut(ped)) return;
+    if (!veh->CanPedLeanOut(ped)) {
+        SAMP_LOGI("Key H: vehicle model %d does not allow lean-out", veh->GetModelIndex());
+        return;
+    }
 
+    if (!ped->m_pWeaponClump && wi->GetModelId() > 0) {
+        ped->AddWeaponModel(wi->GetModelId());
+    }
     bool seatRHS = (veh->pPassengers[0] == ped || veh->pPassengers[2] == ped);
     auto *task = new CTaskSimpleGangDriveBy(nullptr, nullptr, 100.0f, 100, 8, seatRHS);
     tm->SetTaskSecondary(task, CTaskManager::TASK_SECONDARY_ATTACK);
-    SAMP_LOGI("Key H: entered passenger drive-by (wpn=%d rhs=%d)", (int)w->m_eWeaponType, seatRHS ? 1 : 0);
+    SAMP_LOGI("Key H: entered passenger drive-by (wpn=%d ammo=%d rhs=%d)",
+              (int)w->m_eWeaponType, w->m_nAmmoTotal, seatRHS ? 1 : 0);
 }
 
 static void SendExitVehicleRpc(uint16_t vehicleId) {
