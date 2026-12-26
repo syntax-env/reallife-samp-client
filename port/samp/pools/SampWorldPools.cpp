@@ -2887,18 +2887,22 @@ void UpdateAll(float dt) {
         float distSq = dx * dx + dy * dy + dz * dz;
 
         CVector finalPos = cur;
+        bool posChanged = false;
         if (distSq > 25.0f) {
             finalPos = CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
             ped->Teleport(finalPos, false);
             slot.lastSectorPos[0] = finalPos.x;
             slot.lastSectorPos[1] = finalPos.y;
             slot.lastSectorPos[2] = finalPos.z;
-        } else if (distSq > 0.0001f) {
-            // Smooth position update without Teleport() resetting tasks/ground state
-            finalPos = CVector(cur.x + dx * pedPosAlpha, cur.y + dy * pedPosAlpha, cur.z + dz * pedPosAlpha);
+        } else {
+            if (distSq > 0.0001f) {
+                // Smooth position update without Teleport() resetting tasks/ground state
+                finalPos = CVector(cur.x + dx * pedPosAlpha, cur.y + dy * pedPosAlpha, cur.z + dz * pedPosAlpha);
+                posChanged = true;
+            }
 
-            // Enforce solid ped-vs-ped capsule separation against local player so dead-reckoned
-            // remote fighters never clip/walk through the victim's body during melee combat.
+            // Unconditionally enforce solid ped-vs-ped capsule separation against local player
+            // every frame so remote fighters never clip/walk through the victim's body.
             if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
                 if (!localPed->m_nPedFlags.bInVehicle && localPed->m_nHealth > 0.0f) {
                     CVector lp = localPed->GetPosition();
@@ -2906,36 +2910,38 @@ void UpdateAll(float dt) {
                         float rx = finalPos.x - lp.x;
                         float ry = finalPos.y - lp.y;
                         float rDist = sqrtf(rx * rx + ry * ry);
-                        constexpr float kMinPedSep = 0.72f;
+                        constexpr float kMinPedSep = 0.80f;
                         if (rDist < kMinPedSep) {
                             if (rDist > 0.01f) {
                                 rx /= rDist;
                                 ry /= rDist;
                             } else {
-                                // Fallback: push back along opposite of remote ped's facing
                                 rx = sinf(slot.targetHeading);
                                 ry = -cosf(slot.targetHeading);
                             }
                             finalPos.x = lp.x + rx * kMinPedSep;
                             finalPos.y = lp.y + ry * kMinPedSep;
+                            posChanged = true;
                         }
                     }
                 }
             }
 
-            ped->SetPosition(finalPos);
-            ped->UpdateRwMatrix();
-            ped->UpdateRwFrame();
+            if (posChanged) {
+                ped->SetPosition(finalPos);
+                ped->UpdateRwMatrix();
+                ped->UpdateRwFrame();
 
-            // Refresh CWorld sector lists frequently (every 0.5m) so ped-to-ped & melee collision stay solid
-            float sdx = finalPos.x - slot.lastSectorPos[0];
-            float sdy = finalPos.y - slot.lastSectorPos[1];
-            if (sdx * sdx + sdy * sdy > 0.25f) {
-                CWorld::Remove(ped);
-                CWorld::Add(ped);
-                slot.lastSectorPos[0] = finalPos.x;
-                slot.lastSectorPos[1] = finalPos.y;
-                slot.lastSectorPos[2] = finalPos.z;
+                // Refresh CWorld sector lists frequently (every 0.5m) so ped-to-ped & melee collision stay solid
+                float sdx = finalPos.x - slot.lastSectorPos[0];
+                float sdy = finalPos.y - slot.lastSectorPos[1];
+                if (sdx * sdx + sdy * sdy > 0.25f) {
+                    CWorld::Remove(ped);
+                    CWorld::Add(ped);
+                    slot.lastSectorPos[0] = finalPos.x;
+                    slot.lastSectorPos[1] = finalPos.y;
+                    slot.lastSectorPos[2] = finalPos.z;
+                }
             }
         }
 
@@ -3555,11 +3561,15 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
         return;
     }
 
+    bool isRemote = (ped != (CPed *)CWorld::Players[0].pPed);
     int32 flags = ABA_FLAG_ISPARTIAL;
     if (loop) flags |= ABA_FLAG_ISLOOPED;
     if (lockX) flags |= ABA_FLAG_CANEXTRACTVELOCITY;
     if (lockY) flags |= ABA_FLAG_CANEXTRACTXVELOCITY;
     if (!freeze) flags |= ABA_FLAG_ISFINISHAUTOREMOVE;
+    // Remote ped positions are server-synced; ignore raw animation root-bone translation
+    // so melee lunge anims (fighta/sword/knife) never visually slide the 3D mesh through the victim.
+    if (isRemote) flags |= ABA_FLAG_IGNORE_ROOT_TRANSLATION;
 
     int duration = (timeMs > 0) ? (int)timeMs : -1;
     float blend = (fDelta > 0.1f && fDelta < 20.0f) ? fDelta : 4.0f;
@@ -3578,7 +3588,6 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     // immediately on this frame instead of going through GTA:SA's low-priority CEventScriptCommand
     // AI queue (which was getting dropped/deferred on remote CCivilianPed instances and stomped by
     // UpdateAll() -> SetMoveAnim() on the very same frame).
-    bool isRemote = (ped != (CPed *)CWorld::Players[0].pPed);
     CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
         animName, animLib, flags, blend, duration, isRemote, false, false, freeze);
     if (!task) return;
@@ -3594,6 +3603,7 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                     RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, true, hier)) {
                 assoc->Start(0.0f);
                 assoc->SetBlendDelta(blend);
+                if (isRemote) assoc->SetFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
             }
         }
     }
