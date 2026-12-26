@@ -5,8 +5,10 @@ CHIDKeyboardPC::CHIDKeyboardPC(const char *pszTextureName)
     : CHIDKeyboard(pszTextureName)
 {
     DoDefaultMappings();
-#ifndef GTASA_WINDOWS
     LoadMappingsFromDisk(true);
+#ifdef GTASA_WINDOWS
+    if (m_Mappings.n() == 0)
+        DoDefaultMappings();
 #endif
 }
 

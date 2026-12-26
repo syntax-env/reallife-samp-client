@@ -508,6 +508,13 @@ void CHIDKeyboard::SaveMappingsToDisk()
 {
     CFileMgr::SetDirMyDocuments();
     u_native fid = CFileMgr::OpenFileForWriting("KeyboardMappings.cfg");
+#ifdef SAMP_BUILD
+    if (!fid)
+    {
+        CFileMgr::SetDir("");
+        return;
+    }
+#endif
     char szLine[512];
     strcpy(szLine, "; Key, Mapping, Negate (used internally)\n");
     CFileMgr::Write(fid, szLine, strlen(szLine));
