@@ -60,6 +60,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Renderer/Streaming.h"
 #include "Code/Renderer/Weather.h"
 #include "Code/Renderer/mblur.h"
+#include "Code/Task/TaskAttack.h"
 #include "Code/Task/TaskCar.h"
 #include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
@@ -515,6 +516,7 @@ static void PerformLocalSpawn() {
 }
 
 static volatile bool g_pendingPassengerEnter = false;
+static volatile bool g_pendingPassengerDriveBy = false;
 
 static void SendEnterVehicleRpc(uint16_t vehicleId, bool isPassenger) {
     if (!g_rakClient || !g_connected) return;
@@ -564,6 +566,40 @@ static void TryEnterNearestVehicleAsPassenger() {
         SendEnterVehicleRpc(vehId, true);
     }
     SAMP_LOGI("Key G: entering vehicle id=%u as passenger", vehId);
+}
+
+static void ToggleLocalPassengerDriveBy() {
+    CPlayerPed *ped = GetLocalPed();
+    if (!ped || !ped->m_nPedFlags.bInVehicle || !ped->m_pMyVehicle) return;
+    CVehicle *veh = ped->m_pMyVehicle;
+    if (veh->pDriver == ped) return; // Driver uses Q/E + fire; H is for passenger drive-by
+
+    CPedIntelligence *intel = ped->GetPedIntelligence();
+    if (!intel) return;
+    CTaskManager *tm = intel->GetTaskManager();
+    CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
+    if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) {
+        sec->MakeAbortable(ped, CTask::ABORT_PRIORITY_URGENT, nullptr);
+        tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
+        TheCamera.ClearPlayerWeaponMode();
+        if (ped->GetPlayerData()) ped->GetPlayerData()->m_bFreeAiming = false;
+        SAMP_LOGI("Key H: exited passenger drive-by");
+        return;
+    }
+
+    CWeapon *w = ped->GetWeapon();
+    if (!w || w->m_eWeaponType < WEAPONTYPE_PISTOL || w->m_eWeaponType > WEAPONTYPE_SNIPERRIFLE ||
+        w->m_nAmmoTotal <= 0) {
+        return;
+    }
+    CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(w->m_eWeaponType, ped->GetWeaponSkill());
+    if (!wi || wi->GetWeaponFireType() != FIRETYPE_INSTANT_HIT) return;
+    if (!veh->CanPedLeanOut(ped)) return;
+
+    bool seatRHS = (veh->pPassengers[0] == ped || veh->pPassengers[2] == ped);
+    auto *task = new CTaskSimpleGangDriveBy(nullptr, nullptr, 100.0f, 100, 8, seatRHS);
+    tm->SetTaskSecondary(task, CTaskManager::TASK_SECONDARY_ATTACK);
+    SAMP_LOGI("Key H: entered passenger drive-by (wpn=%d rhs=%d)", (int)w->m_eWeaponType, seatRHS ? 1 : 0);
 }
 
 static void SendExitVehicleRpc(uint16_t vehicleId) {
@@ -3975,6 +4011,13 @@ static void OnGameProcess() {
         }
     }
 
+    if (g_pendingPassengerDriveBy) {
+        g_pendingPassengerDriveBy = false;
+        if (g_spawned && g_serverControllable && !g_cefControlsLocked) {
+            ToggleLocalPassengerDriveBy();
+        }
+    }
+
     // Smoothly interpolate all streamed remote players & vehicles
     float frameDt = CTimer::GetTimeStepInSecondsNonClipped();
     if (frameDt < 0.0001f || frameDt > 0.1f) frameDt = 1.0f / 60.0f;
@@ -4271,7 +4314,10 @@ void OnRawKey(int vkCode, bool pressed) {
     if (pressed) {
         if (vkCode == 'Y') g_pendingExKey = 1;      // KEY_YES
         else if (vkCode == 'N') g_pendingExKey = 2; // KEY_NO
-        else if (vkCode == 'H') g_pendingExKey = 3; // KEY_CTRL_BACK
+        else if (vkCode == 'H') {
+            g_pendingExKey = 3; // KEY_CTRL_BACK
+            g_pendingPassengerDriveBy = true; // H -> SA-MP Passenger Drive-By toggle
+        }
         else if (vkCode == 'G') g_pendingPassengerEnter = true; // G -> SA-MP Enter Vehicle as Passenger
     }
 }
