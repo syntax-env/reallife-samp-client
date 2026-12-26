@@ -807,7 +807,13 @@ bool Init(HWND parentHwnd, int width, int height) {
     wchar_t tempDirW[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDirW);
     wchar_t cacheDirW[MAX_PATH] = {};
-    _snwprintf(cacheDirW, MAX_PATH - 1, L"%sRealLifeSampCefCache", tempDirW);
+    const char *envName = getenv("SAMP_NAME");
+    const char *envWin = getenv("GTASA_WINDOWED");
+    if ((envName && envName[0]) || (envWin && envWin[0] == '1')) {
+        _snwprintf(cacheDirW, MAX_PATH - 1, L"%sRealLifeSampCefCache_%lu", tempDirW, (unsigned long)GetCurrentProcessId());
+    } else {
+        _snwprintf(cacheDirW, MAX_PATH - 1, L"%sRealLifeSampCefCache", tempDirW);
+    }
     CreateDirectoryW(cacheDirW, nullptr);
 
     std::string helperUtf8 = WideToUtf8(helperPathW);
