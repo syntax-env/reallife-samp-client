@@ -110,7 +110,11 @@ void BuildPixelSource(unsigned int flags)
         if (flags & SHADERFLAG_WATER)
             PXL("fcolor.a += Out_WaterAlphaBlend;");
         if (flags & SHADERFLAG_ENVMAP)
+#ifdef SAMP_BUILD
+            PXL("fcolor.xyz = mix(fcolor.xyz, max(texture2D(EnvMap, Out_Tex1).xyz, fcolor.xyz * 0.72), EnvMapCoefficient * 0.70);");
+#else
             PXL("fcolor.xyz = mix(fcolor.xyz, texture2D(EnvMap, Out_Tex1).xyz, EnvMapCoefficient);");
+#endif
     }
     else
     {
@@ -119,15 +123,27 @@ void BuildPixelSource(unsigned int flags)
         else
             PXL("fcolor = 0.0;")
         if (flags & SHADERFLAG_ENVMAP)
+#ifdef SAMP_BUILD
+            PXL("fcolor.xyz = mix(fcolor.xyz, max(texture2D(EnvMap, Out_Tex1).xyz, fcolor.xyz * 0.72), EnvMapCoefficient * 0.70);");
+#else
             PXL("fcolor.xyz = mix(fcolor.xyz, texture2D(EnvMap, Out_Tex1).xyz, EnvMapCoefficient);");
+#endif
     }
     if (flags & SHADERFLAG_REFLECTION)
     {
+#ifdef SAMP_BUILD
+        PXL("vec2 ReflPos = (Out_Refl.xy / max(length(Out_Refl.xy), 0.0001)) * (Out_Refl.z * 0.5 + 0.5);");
+        PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
+        PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
+        PXL("fcolor.xyz = mix(fcolor.xyz, max(ReflTexture.xyz, fcolor.xyz * 0.72), EnvMapCoefficient * 0.70);");
+        PXL("fcolor.w += ReflTexture.b * 0.125;");
+#else
         PXL("vec2 ReflPos = normalize(Out_Refl.xy) * (Out_Refl.z * 0.5 + 0.5);");
         PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
         PXL("lowp vec4 ReflTexture =  texture2D(EnvMap, ReflPos);");
         PXL("fcolor.xyz = mix(fcolor.xyz,ReflTexture.xyz, EnvMapCoefficient);");
         PXL("fcolor.w += ReflTexture.b * 0.125;");
+#endif
     }
     if (!RQHasCap(RQC_LowMemory) && (flags & SHADERFLAG_DIRLIGHT1) &&
         (flags & (SHADERFLAG_ENVMAP | SHADERFLAG_SKIN | SHADERFLAG_REFLECTION)))
@@ -291,7 +307,11 @@ void BuildVertexSource(unsigned int flags)
         {
             VTX("    vec3 ReflVector = WorldPos.xyz - CameraPosition.xyz;");
             VTX("\tvec3 ReflPos = normalize(ReflVector);");
+#ifdef SAMP_BUILD
+            VTX("    ReflPos.xy = (ReflPos.xy / max(length(ReflPos.xy), 0.0001)) * (ReflPos.z * 0.5 + 0.5);");
+#else
             VTX("    ReflPos.xy = normalize(ReflPos.xy) * (ReflPos.z * 0.5 + 0.5);");
+#endif
             VTX("\tgl_Position = vec4(ReflPos.xy, length(ReflVector) * 0.002, 1.0);");
         }
         else
@@ -411,8 +431,15 @@ void BuildVertexSource(unsigned int flags)
             if (flags & (SHADERFLAG_ENVMAP | SHADERFLAG_REFLECTION))
             {
                 float specPow = RQHasCap(RQC_IsMali) ? 9.0f : 10.0f;
+#ifdef SAMP_BUILD
+                // Clamp dot() >= 0 BEFORE pow(): pow(negative, 10.0) produces NaN on ANGLE/D3D11
+                // which propagates through Out_Spec and turns half of every vehicle pure black.
+                VTX("float specAmt = pow(max(dot(reflVector, DirLightDirection), 0.0), %.1f) * EnvMapCoefficient * 1.5;",
+                    specPow);
+#else
                 VTX("float specAmt = max(pow(dot(reflVector, DirLightDirection), %.1f), 0.0) * EnvMapCoefficient * 2.0;",
                     specPow);
+#endif
                 VTX("Out_Spec = specAmt * DirLightDiffuseColor;");
             }
             else if (flags & SHADERFLAG_SKIN)
