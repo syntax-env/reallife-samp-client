@@ -315,3 +315,9 @@ extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSiz
     }
     return rgba;
 }
+
+namespace DiscordRpc {
+void Init(const char *) {}
+void Update(bool, bool, const char *, uint16_t, const char *, int) {}
+void Shutdown() {}
+}

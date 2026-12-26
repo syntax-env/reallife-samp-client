@@ -71,6 +71,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 
 #include "pools/SampAnimTable.h"
 #include "pools/SampWorldPools.h"
+#include "reallife/DiscordRpc.h"
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/RealLifeProtocols.h"
 #include "reallife/SampVoiceClient.h"
@@ -3647,6 +3648,7 @@ static void OnGameInitOnce() {
 
 static void OnGameInitialised() {
     SAMP_LOGI("SampClient::OnGameInitialised: world ready");
+    DiscordRpc::Init("1582272098888323124");
     ResetDefaultWeaponSkills();
     if (!g_cfg.online) {
         SAMP_LOGI("SampClient: online=false in settings.ini, skipping RakNet connect");
@@ -3948,6 +3950,8 @@ static void OnGameProcess() {
         SampVoiceClient::UpdateListener(p.x, p.y, p.z);
     }
     SampOverlay::UpdateStats(stats);
+    DiscordRpc::Update(g_connected, g_spawned, g_cfg.name, g_localPlayerId,
+                       g_hostName, stats.remotePlayers);
 
     // Send On-Foot / In-Car / Passenger / Spectator / Aim / Bullet / Stats / Weapons / Interior sync
     if (g_isSpectating && g_connected) {
@@ -4014,6 +4018,7 @@ static bool OnTouchEvent(int actionType, int pointerId, int x, int y) {
 
 static void OnGameShutdown() {
     SAMP_LOGI("SampClient::OnGameShutdown: cleaning up world pools, overlay & RakNet");
+    DiscordRpc::Shutdown();
     SampVoiceClient::OnDisconnect();
     OmpCefHandshake::Stop();
     SampOverlay::ClearAllTextDraws();

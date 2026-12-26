@@ -112,3 +112,10 @@ extern "C" unsigned char gtasa_ios_stats_mission(unsigned char m)
 {
     return CStats::GetTimesMissionAttempted(m);
 }
+
+#include <stdint.h>
+namespace DiscordRpc {
+void Init(const char *) {}
+void Update(bool, bool, const char *, uint16_t, const char *, int) {}
+void Shutdown() {}
+}

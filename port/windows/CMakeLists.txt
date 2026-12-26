@@ -81,6 +81,7 @@ add_executable(gtasa
   "${ROOT}/port/samp/reallife/SampVoiceClient.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefWebView2Win.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefOsrWin.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/DiscordRpcWin.cpp"
 )
 
 target_include_directories(gtasa PRIVATE
