@@ -413,11 +413,45 @@ app.post('/api/v1/admin/manifest/rebuild', requireAdmin, async (req, res) => {
   }
 });
 
+async function rebuildAllManifestsOnStartup() {
+  if (String(process.env.AUTO_REBUILD_MANIFESTS || 'true').toLowerCase() === 'false') {
+    return;
+  }
+  console.log('[RL-UpdateAPI] Startup manifest rebuild starting...');
+  const cfg = readVersionsConfig();
+  for (const p of VALID_PLATFORMS) {
+    try {
+      const built = await buildPlatformManifest({
+        platform: p,
+        storageDir: STORAGE_DIR,
+        manifestsDir: MANIFESTS_DIR,
+      });
+      if (cfg.platforms?.[p]) {
+        cfg.platforms[p].gamedataVersion = built.manifest.gamedataVersion;
+      }
+      console.log(
+        `[RL-UpdateAPI] Manifest ready: ${p} (${built.manifest.totalFiles} files, ${(
+          built.manifest.totalBytes /
+          (1024 * 1024)
+        ).toFixed(1)} MB)`
+      );
+    } catch (err) {
+      console.error(`[RL-UpdateAPI] Startup manifest rebuild failed for ${p}:`, err.message);
+    }
+  }
+  try {
+    writeVersionsConfig(cfg);
+  } catch (err) {
+    console.error('[RL-UpdateAPI] Failed to save versions.json after startup rebuild:', err.message);
+  }
+}
+
 if (require.main === module) {
   const server = app.listen(PORT, HOST, () => {
     console.log(`[RL-UpdateAPI] Listening on http://${HOST}:${PORT}`);
     console.log(`[RL-UpdateAPI] Public base URL: ${PUBLIC_BASE_URL}`);
     console.log(`[RL-UpdateAPI] Storage dir:     ${STORAGE_DIR}`);
+    rebuildAllManifestsOnStartup();
   });
   // Keep sockets open longer than Dart HttpClient's idleTimeout so pooled
   // Keep-Alive requests never hit "Connection closed before full header was received".
