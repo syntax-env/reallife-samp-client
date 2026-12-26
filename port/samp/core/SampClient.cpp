@@ -312,6 +312,17 @@ static void LoadSettingsIni() {
         }
     }
 
+    if (const char *envHost = getenv("SAMP_HOST"); envHost && envHost[0]) {
+        snprintf(g_cfg.host, sizeof(g_cfg.host), "%s", envHost);
+    }
+    if (const char *envPort = getenv("SAMP_PORT"); envPort && envPort[0]) {
+        int p = atoi(envPort);
+        if (p > 0 && p <= 65535) g_cfg.port = p;
+    }
+    if (const char *envName = getenv("SAMP_NAME"); envName && envName[0]) {
+        snprintf(g_cfg.name, sizeof(g_cfg.name), "%s", envName);
+    }
+
     SAMP_LOGI("Loaded SAMP/settings.ini: host=%s port=%d name=%s online=%d fpslimit=%d",
               g_cfg.host, g_cfg.port, g_cfg.name, g_cfg.online ? 1 : 0, g_cfg.fpsLimit);
 }

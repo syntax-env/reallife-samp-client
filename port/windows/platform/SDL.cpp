@@ -61,14 +61,39 @@ bool NVEventEGLInit()
 
     SDL_Rect displayBounds{0, 0, windowSize[0], windowSize[1]};
     SDL_GetDisplayBounds(0, &displayBounds);
-    windowSize[0] = displayBounds.w;
-    windowSize[1] = displayBounds.h;
 
-    Window = SDL_CreateWindow("Real Life Roleplay - Hookless SA-MP (PC)",
-                              displayBounds.x, displayBounds.y,
-                              windowSize[0], windowSize[1],
-                              SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
-    g_isBorderlessFullscreen = true;
+    const char *envWin = getenv("GTASA_WINDOWED");
+    bool startWindowed = (envWin && envWin[0] == '1');
+    const char *envName = getenv("SAMP_NAME");
+    char title[160];
+    if (envName && envName[0]) {
+        snprintf(title, sizeof(title), "Real Life Roleplay - %s", envName);
+    } else {
+        snprintf(title, sizeof(title), "Real Life Roleplay - Hookless SA-MP (PC)");
+    }
+
+    if (startWindowed) {
+        int wx = SDL_WINDOWPOS_CENTERED;
+        int wy = SDL_WINDOWPOS_CENTERED;
+        int ww = 940;
+        int wh = 540;
+        if (const char *s = getenv("GTASA_WIN_X"); s && s[0]) wx = atoi(s);
+        if (const char *s = getenv("GTASA_WIN_Y"); s && s[0]) wy = atoi(s);
+        if (const char *s = getenv("GTASA_WIN_W"); s && s[0]) ww = atoi(s);
+        if (const char *s = getenv("GTASA_WIN_H"); s && s[0]) wh = atoi(s);
+        windowSize[0] = ww;
+        windowSize[1] = wh;
+        Window = SDL_CreateWindow(title, wx, wy, ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+        g_isBorderlessFullscreen = false;
+    } else {
+        windowSize[0] = displayBounds.w;
+        windowSize[1] = displayBounds.h;
+        Window = SDL_CreateWindow(title,
+                                  displayBounds.x, displayBounds.y,
+                                  windowSize[0], windowSize[1],
+                                  SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
+        g_isBorderlessFullscreen = true;
+    }
     if (!Window || !(Context = SDL_GL_CreateContext(Window)))
     {
         fprintf(stderr, "couldn't create SDL/ANGLE window: %s\n", SDL_GetError());
