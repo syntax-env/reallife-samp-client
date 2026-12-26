@@ -541,25 +541,32 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
     if (g_fadeAlpha > 1.0f) g_fadeAlpha = 1.0f;
     const float a = g_fadeAlpha;
 
-    // Responsive UI scale for both 1080p PC and smaller mobile screens
+    // Responsive UI scale: crisp on desktop PC, compact & comfortable on mobile phones (Android/iOS)
+#if defined(__ANDROID__) || defined(__APPLE__)
+    float uiScale = screenH / 1180.0f;
+    if (uiScale < 0.62f) uiScale = 0.62f;
+    if (uiScale > 0.88f) uiScale = 0.88f;
+#else
     float uiScale = screenH / 900.0f;
     if (uiScale < 0.72f) uiScale = 0.72f;
-    if (uiScale > 1.20f) uiScale = 1.20f;
+    if (uiScale > 1.15f) uiScale = 1.15f;
+#endif
 
     ImFont *font = ImGui::GetFont();
     const float baseFontSz = font ? font->FontSize : 19.0f;
-    const float titleSz = baseFontSz * 1.68f * uiScale;
-    const float subSz = baseFontSz * 0.88f * uiScale;
-    const float itemTitleSz = baseFontSz * 1.08f * uiScale;
-    const float itemSubSz = baseFontSz * 0.84f * uiScale;
-    const float secSz = baseFontSz * 0.80f * uiScale;
+    const float titleSz = baseFontSz * 1.62f * uiScale;
+    const float subSz = baseFontSz * 0.86f * uiScale;
+    const float itemTitleSz = baseFontSz * 1.04f * uiScale;
+    const float itemSubSz = baseFontSz * 0.82f * uiScale;
+    const float secSz = baseFontSz * 0.78f * uiScale;
 
-    // Full-screen darkened backdrop over live 3D game world
+    // Full-screen darkened backdrop over live 3D game world (seamless edge-to-edge)
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(screenW, screenH), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.05f, 0.08f, 0.72f * a));
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * uiScale);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.05f, 0.08f, 0.84f * a));
 
     ImGuiWindowFlags rootFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                  ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
@@ -567,17 +574,17 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
     if (!ImGui::Begin("##SampKhmerPauseRoot", nullptr, rootFlags)) {
         ImGui::End();
         ImGui::PopStyleColor();
-        ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar(3);
         return;
     }
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
 
-    // Subtle dark gradient vignette (heavier on left for crisp card contrast)
+    // Subtle full-screen top-to-bottom dark vignette (zero vertical seam)
     dl->AddRectFilledMultiColor(
-        ImVec2(0.0f, 0.0f), ImVec2(screenW * 0.65f, screenH),
-        IM_COL32(6, 10, 16, (int)(175 * a)), IM_COL32(6, 10, 16, (int)(40 * a)),
-        IM_COL32(6, 10, 16, (int)(55 * a)), IM_COL32(6, 10, 16, (int)(195 * a)));
+        ImVec2(0.0f, 0.0f), ImVec2(screenW, screenH),
+        IM_COL32(6, 10, 16, (int)(95 * a)), IM_COL32(6, 10, 16, (int)(95 * a)),
+        IM_COL32(4, 7, 12, (int)(145 * a)), IM_COL32(4, 7, 12, (int)(145 * a)));
 
     // Palette constants
     const ImU32 colBlue = IM_COL32(59, 130, 246, (int)(255 * a));
@@ -592,8 +599,13 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
     const ImU32 colTextDark = IM_COL32(15, 20, 28, (int)(255 * a));
     const ImU32 colTextDarkSub = IM_COL32(71, 85, 105, (int)(255 * a));
 
+#if defined(__ANDROID__) || defined(__APPLE__)
+    const float padX = screenW * 0.045f;
+    const float padY = screenH * 0.045f;
+#else
     const float padX = screenW * 0.065f;
     const float padY = screenH * 0.065f;
+#endif
     const float contentW = screenW - padX * 2.0f;
 
     if (g_page == Page::Main) {
@@ -795,17 +807,17 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             g_settingSel = FirstSelectableIndex(g_settingsTab);
         }
 
-        // Left scrollable column
+        // Left scrollable column (scrollbar only shown when items overflow)
         ImGui::SetCursorScreenPos(ImVec2(padX, bodyY));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.06f, 0.08f, 0.12f, 0.45f * a));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.23f, 0.51f, 0.96f, 0.70f * a));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0.23f, 0.51f, 0.96f, 0.95f * a));
-        ImGui::BeginChild("##SettingsListScroll", ImVec2(leftW, bodyH), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.06f, 0.08f, 0.12f, 0.25f * a));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.23f, 0.51f, 0.96f, 0.55f * a));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0.23f, 0.51f, 0.96f, 0.85f * a));
+        ImGui::BeginChild("##SettingsListScroll", ImVec2(leftW, bodyH), false, 0);
 
         ImDrawList *ldl = ImGui::GetWindowDrawList();
-        float rowW = leftW - 18.0f * uiScale;
-        float rowH = 54.0f * uiScale;
+        float rowW = leftW - 14.0f * uiScale;
+        float rowH = 50.0f * uiScale;
 
         for (int i = 0; i < itemCount; ++i) {
             const SettingItem &it = items[i];
@@ -1110,7 +1122,7 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
 
     ImGui::End();
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 }
 
 } // namespace SampPauseMenu
