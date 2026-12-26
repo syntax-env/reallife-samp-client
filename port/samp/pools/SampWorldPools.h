@@ -167,6 +167,8 @@ void RemoveVehicleComponent(uint16_t vehicleId, int componentId);
 void ApplyVehicleDamage(uint16_t vehicleId, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires);
 void SetVehicleTireStatus(uint16_t vehicleId, uint8_t tires);
 void GetVehicleDamage(CVehicle *veh, uint32_t &panels, uint32_t &doors, uint8_t &lights, uint8_t &tires);
+bool TryBurstVehicleTireAtLocalOffset(uint16_t vehicleId, float ox, float oy, float oz,
+                                      float hx, float hy, float hz);
 void AttachTrailerToVehicle(uint16_t trailerId, uint16_t vehicleId);
 void DetachTrailerFromVehicle(uint16_t vehicleId);
 void RespawnVehicle(uint16_t vehicleId);

@@ -156,6 +156,12 @@ void SampHook_OnPedDamage(void *victimPed, void *inflictorEntity,
     }
 }
 
+void SampHook_OnVehicleTireBurst(void *vehicle) {
+    if (g_hooks.on_vehicle_tire_burst) {
+        g_hooks.on_vehicle_tire_burst(vehicle);
+    }
+}
+
 static bool g_sampUseCJWalk = false;
 static float g_sampGravity = 0.008f;
 

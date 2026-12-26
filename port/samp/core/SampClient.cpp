@@ -1294,6 +1294,31 @@ static void SendAimSync() {
     g_rakClient->Send(&bs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 0);
 }
 
+static void OnVehicleTireBurst(void *vehPtr) {
+    if (!g_rakClient || !g_connected || !g_spawned || !vehPtr) return;
+    CVehicle *veh = static_cast<CVehicle *>(vehPtr);
+    uint16_t vehId = SampWorldPools::FindVehicleId(veh);
+    if (vehId == 0xFFFF) return;
+    uint32_t panels = 0, doors = 0;
+    uint8_t lights = 0, tires = 0;
+    SampWorldPools::GetVehicleDamage(veh, panels, doors, lights, tires);
+    if (vehId == g_lastDamageVehId) {
+        g_lastVehPanels = panels;
+        g_lastVehDoors = doors;
+        g_lastVehLights = lights;
+        g_lastVehTires = tires;
+    }
+    RakNet::BitStream bsd;
+    bsd.Write(vehId);
+    bsd.Write(panels);
+    bsd.Write(doors);
+    bsd.Write(lights);
+    bsd.Write(tires);
+    g_rakClient->RPC(&RPC_DamageVehicle, &bsd, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false,
+                     UNASSIGNED_NETWORK_ID, nullptr);
+    SAMP_LOGI("Synced tire burst vid=%u tires=0x%02X", vehId, tires);
+}
+
 static void OnBulletImpact(void *hitEntityPtr, int weaponId,
                            float ox, float oy, float oz,
                            float hx, float hy, float hz) {
@@ -1666,6 +1691,15 @@ static void HandleIncomingBulletSync(Packet *pkt) {
             AudioEngine.ReportWeaponEvent(AUDIO_EVENT_WEAPON_FIRE, (eWeaponType)bul.byteWeaponID, shooterPed);
             SampWorldPools::NotifyRemoteGunShot(shooterId, bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2]);
         }
+    }
+
+    // If this bullet hit a streamed vehicle (on-foot or drive-by), burst matching tire if hit
+    if (bul.byteHitType == 2 && bul.wHitID < SampWorldPools::kMaxVehicles &&
+        isfinite(bul.vecOffsets[0]) && isfinite(bul.vecOffsets[1]) && isfinite(bul.vecOffsets[2])) {
+        SampWorldPools::TryBurstVehicleTireAtLocalOffset(
+            bul.wHitID,
+            bul.vecOffsets[0], bul.vecOffsets[1], bul.vecOffsets[2],
+            bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2]);
     }
 
     // If this bullet hit the local player, apply damage & notify server via TakeDamage.
@@ -4201,6 +4235,7 @@ void RegisterClientHooks() {
     h.on_game_shutdown = OnGameShutdown;
     h.on_bullet_impact = OnBulletImpact;
     h.on_ped_damage = OnPedDamage;
+    h.on_vehicle_tire_burst = OnVehicleTireBurst;
     SampWorldPools::SetRemoteMeleeHitCallback(OnRemoteMeleeHitLocal);
 }
 

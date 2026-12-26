@@ -31,6 +31,7 @@
 #include "Code/Core/World.h"
 #include "Code/Event/Events.h"
 #include "Code/FrontEnd/Radar.h"
+#include "Code/Effects/fx.h"
 #include "Code/Maths/Quaternion.h"
 #include "Code/ModelInfo/ModelInfo.h"
 #include "Code/ModelInfo/VehicleModelInfo.h"
@@ -1828,28 +1829,102 @@ void ApplyVehicleDamage(uint16_t vehicleId, uint32_t panels, uint32_t doors, uin
 void SetVehicleTireStatus(uint16_t vehicleId, uint8_t tires) {
     if (vehicleId >= kMaxVehicles || !GetValidVehicle(g_vehicles[vehicleId])) return;
     CVehicle *v = g_vehicles[vehicleId].veh;
-    if (!IsAutomobileType(v)) return;
-    CAutomobile *car = (CAutomobile *)v;
-    car->Damage.SetWheelStatus(REAR_RIGHT_WHEEL, (tires & 1) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
-    car->Damage.SetWheelStatus(FRONT_RIGHT_WHEEL, (tires & 2) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
-    car->Damage.SetWheelStatus(REAR_LEFT_WHEEL, (tires & 4) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
-    car->Damage.SetWheelStatus(FRONT_LEFT_WHEEL, (tires & 8) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+    if (IsAutomobileType(v)) {
+        CAutomobile *car = (CAutomobile *)v;
+        car->Damage.SetWheelStatus(REAR_RIGHT_WHEEL, (tires & 1) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+        car->Damage.SetWheelStatus(FRONT_RIGHT_WHEEL, (tires & 2) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+        car->Damage.SetWheelStatus(REAR_LEFT_WHEEL, (tires & 4) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+        car->Damage.SetWheelStatus(FRONT_LEFT_WHEEL, (tires & 8) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+    } else if (v->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+        CBike *bike = (CBike *)v;
+        bike->m_nWheelStatus[1] = (tires & 1) ? DT_WHEEL_BURST : DT_WHEEL_INTACT; // rear
+        bike->m_nWheelStatus[0] = (tires & 2) ? DT_WHEEL_BURST : DT_WHEEL_INTACT; // front
+    }
 }
 
 void GetVehicleDamage(CVehicle *veh, uint32_t &panels, uint32_t &doors, uint8_t &lights, uint8_t &tires) {
     panels = 0; doors = 0; lights = 0; tires = 0;
-    if (!veh || !IsAutomobileType(veh)) return;
-    CAutomobile *car = (CAutomobile *)veh;
-    panels = car->Damage.m_Panels;
-    lights = (uint8_t)(car->Damage.m_Lights & 0xFF);
-    doors = (car->Damage.GetDoorStatus(BONNET) & 0xFF) |
-            ((car->Damage.GetDoorStatus(BOOT) & 0xFF) << 8) |
-            ((car->Damage.GetDoorStatus(FRONT_LEFT_DOOR) & 0xFF) << 16) |
-            ((car->Damage.GetDoorStatus(FRONT_RIGHT_DOOR) & 0xFF) << 24);
-    if (car->Damage.GetWheelStatus(REAR_RIGHT_WHEEL)) tires |= 1;
-    if (car->Damage.GetWheelStatus(FRONT_RIGHT_WHEEL)) tires |= 2;
-    if (car->Damage.GetWheelStatus(REAR_LEFT_WHEEL)) tires |= 4;
-    if (car->Damage.GetWheelStatus(FRONT_LEFT_WHEEL)) tires |= 8;
+    if (!veh) return;
+    if (IsAutomobileType(veh)) {
+        CAutomobile *car = (CAutomobile *)veh;
+        panels = car->Damage.m_Panels;
+        lights = (uint8_t)(car->Damage.m_Lights & 0xFF);
+        doors = (car->Damage.GetDoorStatus(BONNET) & 0xFF) |
+                ((car->Damage.GetDoorStatus(BOOT) & 0xFF) << 8) |
+                ((car->Damage.GetDoorStatus(FRONT_LEFT_DOOR) & 0xFF) << 16) |
+                ((car->Damage.GetDoorStatus(FRONT_RIGHT_DOOR) & 0xFF) << 24);
+        if (car->Damage.GetWheelStatus(REAR_RIGHT_WHEEL)) tires |= 1;
+        if (car->Damage.GetWheelStatus(FRONT_RIGHT_WHEEL)) tires |= 2;
+        if (car->Damage.GetWheelStatus(REAR_LEFT_WHEEL)) tires |= 4;
+        if (car->Damage.GetWheelStatus(FRONT_LEFT_WHEEL)) tires |= 8;
+    } else if (veh->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+        CBike *bike = (CBike *)veh;
+        if (bike->m_nWheelStatus[1]) tires |= 1; // rear
+        if (bike->m_nWheelStatus[0]) tires |= 2; // front
+    }
+}
+
+bool TryBurstVehicleTireAtLocalOffset(uint16_t vehicleId, float ox, float oy, float oz,
+                                      float hx, float hy, float hz) {
+    if (vehicleId >= kMaxVehicles) return false;
+    CVehicle *v = GetValidVehicle(g_vehicles[vehicleId]);
+    if (!v || v->m_nVehicleFlags.bTyresDontBurst) return false;
+    CVehicleModelInfo *mi = (CVehicleModelInfo *)CModelInfo::GetModelInfo(v->GetModelIndex());
+    if (!mi) return false;
+
+    uint8_t bestPiece = 0;
+    float bestDistSq = 1e9f;
+
+    if (IsAutomobileType(v)) {
+        static const uint8_t kCarWheelPieces[4] = {
+            COLPOINT_PIECETYPE_FRONTLEFTWHEEL,
+            COLPOINT_PIECETYPE_REARLEFTWHEEL,
+            COLPOINT_PIECETYPE_FRONTRIGHTWHEEL,
+            COLPOINT_PIECETYPE_REARRIGHTWHEEL
+        };
+        for (int w = 0; w < 4; ++w) {
+            CVector wp;
+            mi->GetWheelPosn(w, wp, false);
+            bool isFront = (w == 0 || w == 2);
+            float rad = mi->GetWheelScale(isFront) * 0.5f;
+            if (rad < 0.35f) rad = 0.35f;
+            if (rad > 0.85f) rad = 0.85f;
+            float thresh = rad + 0.35f;
+            float dx = ox - wp.x, dy = oy - wp.y, dz = oz - wp.z;
+            float dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq <= thresh * thresh && dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestPiece = kCarWheelPieces[w];
+            }
+        }
+    } else if (v->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+        static const uint8_t kBikeWheelPieces[2] = {
+            COLPOINT_PIECETYPE_FRONTLEFTWHEEL,
+            COLPOINT_PIECETYPE_REARLEFTWHEEL
+        };
+        for (int w = 0; w < 2; ++w) {
+            CVector wp;
+            mi->GetWheelPosn(w, wp, false);
+            float rad = mi->GetWheelScale(w == 0) * 0.5f;
+            if (rad < 0.30f) rad = 0.30f;
+            if (rad > 0.75f) rad = 0.75f;
+            float thresh = rad + 0.35f;
+            float dx = ox - wp.x, dy = oy - wp.y, dz = oz - wp.z;
+            float dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq <= thresh * thresh && dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestPiece = kBikeWheelPieces[w];
+            }
+        }
+    }
+
+    if (bestPiece != 0 && v->BurstTyre(bestPiece, true)) {
+        CVector hitPos(hx, hy, hz);
+        CVector normal(0.0f, 0.0f, 1.0f);
+        g_fx.AddTyreBurst(hitPos, normal);
+        return true;
+    }
+    return false;
 }
 
 void AttachTrailerToVehicle(uint16_t trailerId, uint16_t vehicleId) {

@@ -48,6 +48,7 @@ struct SampEngineHooks {
                              float hx, float hy, float hz) = nullptr;
     void (*on_ped_damage)(void *victimPed, void *inflictorEntity,
                           int weaponId, int hitZone, float damageFactor) = nullptr;
+    void (*on_vehicle_tire_burst)(void *vehicle) = nullptr;
 };
 
 // Returns mutable global hook table (SA-MP client registers its callbacks here).
@@ -79,6 +80,7 @@ void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
                              float hx, float hy, float hz);
 void SampHook_OnPedDamage(void *victimPed, void *inflictorEntity,
                           int weaponId, int hitZone, float damageFactor);
+void SampHook_OnVehicleTireBurst(void *vehicle);
 bool SampHook_UseCJWalk();
 void SampHook_SetUseCJWalk(bool useCJWalk);
 float SampHook_GetGravity();

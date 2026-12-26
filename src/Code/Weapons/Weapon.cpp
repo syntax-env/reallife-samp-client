@@ -1310,8 +1310,14 @@ void CWeapon::DoBulletImpact(CEntity *pEntity, CEntity *pHitEntity, CVector *pSh
                 if (pColPoint->GetPieceTypeB() >= COLPOINT_PIECETYPE_FRONTLEFTWHEEL &&
                     pColPoint->GetPieceTypeB() <= COLPOINT_PIECETYPE_REARRIGHTWHEEL)
                 {
-                    ((CVehicle *)pHitEntity)->BurstTyre(pColPoint->GetPieceTypeB(), true);
+                    bool tyreBurst = ((CVehicle *)pHitEntity)->BurstTyre(pColPoint->GetPieceTypeB(), true);
                     g_fx.AddTyreBurst(pColPoint->GetPosition(), pColPoint->GetNormal());
+#ifdef SAMP_BUILD
+                    if (tyreBurst && (pPlayerPed || (pEntity && pEntity->GetStatus() == STATUS_PLAYER)))
+                    {
+                        SampHook_OnVehicleTireBurst(pHitEntity);
+                    }
+#endif
 
                     if (pEntity && pEntity->GetType() == ENTITY_TYPE_PED)
                     {
