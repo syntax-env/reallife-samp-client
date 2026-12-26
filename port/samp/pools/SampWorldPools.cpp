@@ -100,6 +100,7 @@ struct RemotePlayerSlot {
     float surfOffsets[3] = {};
     uint8_t currentWeapon = 0;
     uint16_t lastKeys = 0;
+    bool hasMoveInput = false;
     uint8_t specialAction = 0;
     uint16_t lastAnimId = 0;
     uint16_t lastAnimFlags = 0;
@@ -534,6 +535,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.inVehicleId = 0xFFFF;
     slot.currentWeapon = 0;
     slot.lastKeys = 0;
+    slot.hasMoveInput = false;
     slot.specialAction = 0;
     slot.lastAnimId = 0;
     slot.lastAnimFlags = 0;
@@ -1129,6 +1131,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     }
 
     slot.lastKeys = sync.keys;
+    slot.hasMoveInput = (sync.lrAnalog != 0 || sync.udAnalog != 0);
     if (hasAnim) {
         slot.lastAnimId = sync.animId;
         slot.lastAnimFlags = sync.animFlags;
@@ -2841,39 +2844,35 @@ void UpdateAll(float dt) {
             }
         }
 
-        // Smooth horizontal speed with hysteresis -> native GTA:SA CPed::SetMoveState + SetMoveAnim
+        // Drive native GTA:SA locomotion directly from synced keys (KEY_WALK/KEY_SPRINT) + speed
+        // so players never flicker through WALK while starting/stopping a RUN or SPRINT.
         if (ped->m_pRwObject && ped->m_nHealth > 0.0f) {
             float rawSpd = hypotf(slot.moveSpeed[0], slot.moveSpeed[1]);
             slot.smoothSpeed = slot.smoothSpeed + (rawSpd - slot.smoothSpeed) * spdAlpha;
             float s = slot.smoothSpeed;
 
-            int desired = slot.lastMoveState;
-            switch (slot.lastMoveState) {
-                case PEDMOVE_STILL:
-                    if (s > 0.16f) desired = PEDMOVE_SPRINT;
-                    else if (s > 0.08f) desired = PEDMOVE_RUN;
-                    else if (s > 0.022f) desired = PEDMOVE_WALK;
-                    break;
-                case PEDMOVE_WALK:
-                    if (s < 0.012f) desired = PEDMOVE_STILL;
-                    else if (s > 0.16f) desired = PEDMOVE_SPRINT;
-                    else if (s > 0.085f) desired = PEDMOVE_RUN;
-                    break;
-                case PEDMOVE_RUN:
-                    if (s < 0.012f) desired = PEDMOVE_STILL;
-                    else if (s < 0.055f) desired = PEDMOVE_WALK;
-                    else if (s > 0.165f) desired = PEDMOVE_SPRINT;
-                    break;
-                case PEDMOVE_SPRINT:
-                    if (s < 0.012f) desired = PEDMOVE_STILL;
-                    else if (s < 0.055f) desired = PEDMOVE_WALK;
-                    else if (s < 0.125f) desired = PEDMOVE_RUN;
-                    break;
-                default:
-                    desired = PEDMOVE_STILL;
-                    break;
+            bool keyWalk = (slot.lastKeys & 1024) != 0;   // KEY_WALK (Alt)
+            bool keySprint = (slot.lastKeys & 8) != 0;    // KEY_SPRINT (Space)
+            bool isMoving = (slot.lastMoveState == PEDMOVE_STILL)
+                                ? (s > 0.018f || (slot.hasMoveInput && rawSpd > 0.008f))
+                                : (s > 0.010f || (slot.hasMoveInput && rawSpd > 0.005f));
+
+            int desired = PEDMOVE_STILL;
+            if (isMoving) {
+                if (keyWalk) {
+                    desired = PEDMOVE_WALK;
+                } else if (keySprint || s > 0.155f) {
+                    desired = PEDMOVE_SPRINT;
+                } else if (slot.lastMoveState == PEDMOVE_SPRINT && s > 0.125f) {
+                    desired = PEDMOVE_SPRINT;
+                } else if (!slot.hasMoveInput && s < 0.055f) {
+                    desired = PEDMOVE_WALK;
+                } else {
+                    desired = PEDMOVE_RUN;
+                }
             }
 
+            bool moveStateChanged = (desired != slot.lastMoveState);
             slot.lastMoveState = desired;
             // Don't stomp over an active synced/melee attack animation (e.g. Katana slash) with SetMoveAnim.
             // Auto-clear playingSyncedAnim once the non-looped named anim task finishes naturally.
@@ -2917,6 +2916,20 @@ void UpdateAll(float dt) {
             } else if (!inNamedAnim) {
                 ped->SetMoveState((eMoveState)desired);
                 ped->SetMoveAnim();
+                if (moveStateChanged) {
+                    // CPed::SetMoveAnim uses a slow 1.0f blend delta; speed it up to 6.0f so
+                    // walk/run/sprint never overlap into two simultaneous animations.
+                    AnimationId targetAid = ANIM_STD_IDLE;
+                    if (desired == PEDMOVE_WALK) targetAid = ANIM_STD_WALK;
+                    else if (desired == PEDMOVE_RUN) targetAid = ANIM_STD_RUN;
+                    else if (desired == PEDMOVE_SPRINT) targetAid = ANIM_STD_RUNFAST;
+                    if (CAnimBlendAssociation *a =
+                            RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, targetAid)) {
+                        if (a->GetBlendDelta() > 0.0f && a->GetBlendDelta() < 6.0f) {
+                            a->SetBlendDelta(6.0f);
+                        }
+                    }
+                }
             }
         }
     }
