@@ -352,7 +352,11 @@ void RQ_Command_rqTextureMipMode(char *&qData)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         break;
     case MM_NearestLinear:
+#ifdef SAMP_BUILD
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+#else
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+#endif
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         break;
     case MM_LinearLinear:
@@ -367,6 +371,21 @@ void RQ_Command_rqTextureAniso(char *&qData)
     ES2Texture *tex = RQ_PopFromQueue<ES2Texture *>(qData);
     RQAnisoMode anisoMode = (RQAnisoMode)RQ_PopFromQueue<unsigned int>(qData);
     ES2Texture::BindTexture(tex->texID, 5, true);
+#ifdef SAMP_BUILD
+    static float s_maxAniso = 0.0f;
+    if (s_maxAniso <= 0.0f)
+    {
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &s_maxAniso);
+        if (s_maxAniso < 1.0f) s_maxAniso = 1.0f;
+    }
+#ifdef GTASA_WINDOWS
+    float desired = (anisoMode == AM_High) ? 16.0f : 8.0f;
+#else
+    float desired = (anisoMode == AM_High) ? 8.0f : 4.0f;
+#endif
+    if (desired > s_maxAniso) desired = s_maxAniso;
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, desired);
+#else
     switch (anisoMode)
     {
     case AM_Normal:
@@ -376,6 +395,7 @@ void RQ_Command_rqTextureAniso(char *&qData)
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4.0f);
         break;
     }
+#endif
 }
 
 void RQ_Command_rqTextureWrap(char *&qData)

@@ -2477,7 +2477,11 @@ void CMirrors::RenderReflections()
 
     if (MobileSettings::Get(MS_CarReflections) >= 2 && FindPlayerPed(-1) && reflBuffer[0])
     {
+#ifdef GTASA_WINDOWS
+        float radius = MobileSettings::Get(MS_CarReflections) == 2 ? 48.0f : 80.0f;
+#else
         static float radius = MobileSettings::Get(MS_CarReflections) == 2 ? 40.0f : 60.0f;
+#endif
         TheCamera.SetToSphereMap(radius);
 
         Int32 lastType = TypeOfMirror;
@@ -2620,7 +2624,11 @@ void CMirrors::CreateBuffer()
     if (MobileSettings::Get(MS_CarReflections) == 2)
         needReflBuffer = 256;
     if (MobileSettings::Get(MS_CarReflections) == 3)
+#ifdef GTASA_WINDOWS
+        needReflBuffer = 1024;
+#else
         needReflBuffer = 512;
+#endif
 
     if (needReflBuffer && (reflBuffer[0] == NULL || RwRasterGetHeight(reflBuffer[0]) != needReflBuffer))
     {

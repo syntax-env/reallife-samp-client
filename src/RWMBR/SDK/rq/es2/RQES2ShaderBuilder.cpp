@@ -42,6 +42,9 @@ void BuildPixelSource(unsigned int flags)
     {
         PXL("uniform sampler2D EnvMap;");
         PXL("uniform lowp float EnvMapCoefficient;");
+#ifdef SAMP_BUILD
+        PXL("varying lowp float Out_Fresnel;");
+#endif
         if (flags & SHADERFLAG_ENVMAP)
             PXL("varying mediump vec2 Out_Tex1;")
         else
@@ -111,7 +114,7 @@ void BuildPixelSource(unsigned int flags)
             PXL("fcolor.a += Out_WaterAlphaBlend;");
         if (flags & SHADERFLAG_ENVMAP)
 #ifdef SAMP_BUILD
-            PXL("fcolor.xyz = mix(fcolor.xyz, max(texture2D(EnvMap, Out_Tex1).xyz, fcolor.xyz * 0.72), EnvMapCoefficient * 0.70);");
+            PXL("fcolor.xyz = mix(fcolor.xyz, max(texture2D(EnvMap, Out_Tex1).xyz, fcolor.xyz * 0.72), clamp(EnvMapCoefficient * Out_Fresnel * 1.15, 0.0, 0.72));");
 #else
             PXL("fcolor.xyz = mix(fcolor.xyz, texture2D(EnvMap, Out_Tex1).xyz, EnvMapCoefficient);");
 #endif
@@ -124,7 +127,7 @@ void BuildPixelSource(unsigned int flags)
             PXL("fcolor = 0.0;")
         if (flags & SHADERFLAG_ENVMAP)
 #ifdef SAMP_BUILD
-            PXL("fcolor.xyz = mix(fcolor.xyz, max(texture2D(EnvMap, Out_Tex1).xyz, fcolor.xyz * 0.72), EnvMapCoefficient * 0.70);");
+            PXL("fcolor.xyz = mix(fcolor.xyz, max(texture2D(EnvMap, Out_Tex1).xyz, fcolor.xyz * 0.72), clamp(EnvMapCoefficient * Out_Fresnel * 1.15, 0.0, 0.72));");
 #else
             PXL("fcolor.xyz = mix(fcolor.xyz, texture2D(EnvMap, Out_Tex1).xyz, EnvMapCoefficient);");
 #endif
@@ -135,7 +138,8 @@ void BuildPixelSource(unsigned int flags)
         PXL("vec2 ReflPos = (Out_Refl.xy / max(length(Out_Refl.xy), 0.0001)) * (Out_Refl.z * 0.5 + 0.5);");
         PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
         PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
-        PXL("fcolor.xyz = mix(fcolor.xyz, max(ReflTexture.xyz, fcolor.xyz * 0.72), EnvMapCoefficient * 0.70);");
+        PXL("lowp float reflAmt = clamp(EnvMapCoefficient * Out_Fresnel * 1.15, 0.0, 0.72);");
+        PXL("fcolor.xyz = mix(fcolor.xyz, max(ReflTexture.xyz, fcolor.xyz * 0.72), reflAmt);");
         PXL("fcolor.w += ReflTexture.b * 0.125;");
 #else
         PXL("vec2 ReflPos = normalize(Out_Refl.xy) * (Out_Refl.z * 0.5 + 0.5);");
@@ -152,6 +156,17 @@ void BuildPixelSource(unsigned int flags)
         PXL("fcolor.xyz = mix(fcolor.xyz, FogColor, Out_FogAmt);");
     if (flags & SHADERFLAG_GAMMA)
         PXL("fcolor.xyz += fcolor.xyz * 0.5;");
+#ifdef SAMP_BUILD
+    // Subtle filmic S-curve + vibrance lift on 3D lit world (never touches 2D HUD/ImGui/CEF)
+    if (flags & SHADERFLAG_LIGHTING)
+    {
+        PXL("lowp vec3 fc = clamp(fcolor.xyz, 0.0, 1.0);");
+        PXL("lowp float luma = dot(fc, vec3(0.299, 0.587, 0.114));");
+        PXL("fc = mix(vec3(luma), fc, 1.12);");
+        PXL("fc = mix(fc, fc * fc * (3.0 - 2.0 * fc), 0.20);");
+        PXL("fcolor.xyz = clamp(fc, 0.0, 1.0);");
+    }
+#endif
     PXL("gl_FragColor = fcolor;");
 
     if (flags & SHADERFLAG_ALPHATEST)
@@ -248,6 +263,9 @@ void BuildVertexSource(unsigned int flags)
             VTX("varying mediump vec2 Out_Tex1;")
         else
             VTX("varying mediump vec3 Out_Refl;")
+#ifdef SAMP_BUILD
+        VTX("varying lowp float Out_Fresnel;");
+#endif
         VTX("uniform lowp float EnvMapCoefficient;");
     }
     if (flags & (SHADERFLAG_ENVMAP | SHADERFLAG_SKIN | SHADERFLAG_CAMERANORMALS | SHADERFLAG_FOG | SHADERFLAG_WATER |
@@ -356,6 +374,9 @@ void BuildVertexSource(unsigned int flags)
         if (flags & (SHADERFLAG_ENVMAP | SHADERFLAG_REFLECTION))
         {
             VTX("vec3 reflVector = normalize(WorldPos.xyz - CameraPosition.xyz);");
+#ifdef SAMP_BUILD
+            VTX("Out_Fresnel = clamp(0.28 + 0.72 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 3.0), 0.25, 1.0);");
+#endif
             VTX("reflVector = reflVector - 2.0 * dot(reflVector, WorldNormal) * WorldNormal;");
             if (flags & SHADERFLAG_REFLECTION)
                 VTX("Out_Refl = reflVector;")
@@ -375,6 +396,19 @@ void BuildVertexSource(unsigned int flags)
         if (flags & SHADERFLAG_LIGHTING)
         {
             VTX("vec3 Out_LightingColor;");
+#ifdef SAMP_BUILD
+            // Sky-to-ground hemisphere ambient gradient for natural 3D depth on buildings, cars & peds
+            VTX("float hemi = mix(0.86, 1.12, clamp(WorldNormal.z * 0.5 + 0.5, 0.0, 1.0));");
+            if (flags & SHADERFLAG_COLORMATERIAL)
+            {
+                if (flags & SHADERFLAG_CAMERANORMALS)
+                    VTX("Out_LightingColor = AmbientLightColor * MaterialAmbient.xyz * 1.5 * hemi;")
+                else
+                    VTX("Out_LightingColor = AmbientLightColor * MaterialAmbient.xyz * hemi + %s.xyz;", colorSource)
+            }
+            else
+                VTX("Out_LightingColor = AmbientLightColor * MaterialAmbient.xyz * hemi + MaterialEmissive.xyz;")
+#else
             if (flags & SHADERFLAG_COLORMATERIAL)
             {
                 if (flags & SHADERFLAG_CAMERANORMALS)
@@ -384,6 +418,7 @@ void BuildVertexSource(unsigned int flags)
             }
             else
                 VTX("Out_LightingColor = AmbientLightColor * MaterialAmbient.xyz + MaterialEmissive.xyz;")
+#endif
             if (flags & SHADERFLAG_DIRLIGHTS)
             {
                 if (flags & SHADERFLAG_DIRLIGHT1)
@@ -432,10 +467,9 @@ void BuildVertexSource(unsigned int flags)
             {
                 float specPow = RQHasCap(RQC_IsMali) ? 9.0f : 10.0f;
 #ifdef SAMP_BUILD
-                // Clamp dot() >= 0 BEFORE pow(): pow(negative, 10.0) produces NaN on ANGLE/D3D11
-                // which propagates through Out_Spec and turns half of every vehicle pure black.
-                VTX("float specAmt = pow(max(dot(reflVector, DirLightDirection), 0.0), %.1f) * EnvMapCoefficient * 1.5;",
-                    specPow);
+                // Dual-lobe clearcoat sun specular (clamped >= 0 before pow to prevent D3D11 NaN)
+                VTX("float rDotL = max(dot(reflVector, DirLightDirection), 0.0);");
+                VTX("float specAmt = (pow(rDotL, 28.0) * 1.35 + pow(rDotL, 8.0) * 0.45) * EnvMapCoefficient;");
 #else
                 VTX("float specAmt = max(pow(dot(reflVector, DirLightDirection), %.1f), 0.0) * EnvMapCoefficient * 2.0;",
                     specPow);

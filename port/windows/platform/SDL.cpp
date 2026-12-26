@@ -58,6 +58,8 @@ bool NVEventEGLInit()
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
 
     SDL_Rect displayBounds{0, 0, windowSize[0], windowSize[1]};
     SDL_GetDisplayBounds(0, &displayBounds);
@@ -94,7 +96,21 @@ bool NVEventEGLInit()
                                   SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
         g_isBorderlessFullscreen = true;
     }
-    if (!Window || !(Context = SDL_GL_CreateContext(Window)))
+    if (Window && !(Context = SDL_GL_CreateContext(Window)))
+    {
+        // Fallback cleanly to non-MSAA if the GPU/driver rejects 4x MSAA on ANGLE GLES2
+        SDL_DestroyWindow(Window);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        Window = SDL_CreateWindow(title,
+                                  startWindowed ? SDL_WINDOWPOS_CENTERED : displayBounds.x,
+                                  startWindowed ? SDL_WINDOWPOS_CENTERED : displayBounds.y,
+                                  windowSize[0], windowSize[1],
+                                  startWindowed ? (SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE)
+                                                : (SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP));
+        if (Window) Context = SDL_GL_CreateContext(Window);
+    }
+    if (!Window || !Context)
     {
         fprintf(stderr, "couldn't create SDL/ANGLE window: %s\n", SDL_GetError());
         exit(1);
