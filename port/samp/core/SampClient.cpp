@@ -1187,10 +1187,10 @@ static void SendGiveTakeDamage(bool isTake, uint16_t playerId, float amount, uin
 static float GetWeaponSampDamage(uint8_t weaponId) {
     // Exact SA-MP 0.3.7 per-hit weapon damage values
     switch (weaponId) {
-        case 0:  return 1.32f;   // Fist
-        case 1:  return 2.64f;   // Brass Knuckles
-        case 2:  case 3:  case 5:  case 6:  case 7:  case 8:
-            return 4.62f;        // Golf club, Nightstick, Bat, Shovel, Pool cue, Katana
+        case 0:  return 2.64f;   // Fist (standard SA-MP punch)
+        case 1:  return 5.28f;   // Brass Knuckles
+        case 2:  case 3:  case 5:  case 6:  case 7:  case 8:  case 15:
+            return 4.62f;        // Golf club, Nightstick, Bat, Shovel, Pool cue, Katana, Cane
         case 4:  return 4.62f;   // Knife (non-FiveM fallback)
         case 9:  return 6.60f;   // Chainsaw
         case 22: return 8.25f;   // 9mm Colt 45
@@ -1354,6 +1354,7 @@ static void OnBulletImpact(void *hitEntityPtr, int weaponId,
 static bool g_prevKnifeAttackHeld = false;
 static uint32_t g_lastKnifeStabMs = 0;
 static uint8_t g_knifeComboToggle = 0;
+static uint32_t g_lastLocalMeleeGiveMs = 0;
 
 static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
                         int weaponId, int hitZone, float damageFactor) {
@@ -1406,6 +1407,7 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
     if (dmg < 1.0f) dmg = GetWeaponSampDamage((uint8_t)weaponId);
     if (dmg > 100.0f) dmg = 100.0f;
     uint32_t bp = (hitZone >= 3 && hitZone <= 9) ? (uint32_t)hitZone : 3;
+    if (weaponId <= 15) g_lastLocalMeleeGiveMs = nowMs;
     SendGiveTakeDamage(false, pid, dmg, (uint32_t)weaponId, bp);
     // Blood feedback on melee hit against remote player
     CVector vp = victim->GetPosition();
@@ -1546,6 +1548,58 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
 
     // 2-hit kill synced damage (55.0 HP per stab -> 2 hits kills a 100 HP player)
     SendGiveTakeDamage(false, targetId, 55.0f, WEAPONTYPE_KNIFE, 3);
+}
+
+// Reliable attacker-side melee GiveDamage fallback for all non-knife melee weapons (Fist, Katana,
+// Bat, Nightstick, Shovel, etc.) in case GTA's CPedScanner/FightStrike misses a moving remote ped.
+// Shares g_lastLocalMeleeGiveMs with OnPedDamage so hits are never double-reported.
+static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
+    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) return;
+    if ((nowMs - g_lastLocalMeleeGiveMs) < 380) return;
+
+    CPlayerPed *ped = GetLocalPed();
+    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle || ped->m_nPedFlags.bIsDucking) return;
+
+    CWeapon *wpn = ped->GetWeapon();
+    uint8_t wt = wpn ? (uint8_t)wpn->m_eWeaponType : 0;
+    if (wt > 15 || wt == WEAPONTYPE_KNIFE) return;
+
+    CPad *pad = CPad::GetPad(0);
+    bool attacking = false;
+    if (pad && !pad->DisablePlayerControls) {
+        bool heavyCombo = ((g_rawHeldKeys & 16) != 0) &&
+                          (TheCamera.IsTargetingActive() || pad->GetTarget(true));
+        attacking = (pad->MeleeAttackJustDown() != 0 ||
+                     pad->GetMeleeAttack() != 0 ||
+                     pad->GetWeapon(ped, true) > 0 ||
+                     (g_rawHeldKeys & 4) != 0 ||
+                     heavyCombo);
+    }
+    if (!attacking) return;
+
+    float fwdX = -sinf(ped->m_fCurrentHeading);
+    float fwdY = cosf(ped->m_fCurrentHeading);
+    float reach = (wt == 8 || wt == 2 || wt == 5 || wt == 6 || wt == 7 || wt == 9 || wt == 15)
+                      ? 2.55f
+                      : 1.95f;
+
+    CVector pos = ped->GetPosition();
+    CPed *targetPed = nullptr;
+    uint16_t targetId = SampWorldPools::FindNearestKnifeTarget(
+        pos.x, pos.y, pos.z, fwdX, fwdY, reach, 0.15f, &targetPed);
+    if (targetId == 0xFFFF || !targetPed) return;
+
+    g_lastLocalMeleeGiveMs = nowMs;
+    float dmg = GetWeaponSampDamage(wt);
+    SendGiveTakeDamage(false, targetId, dmg, wt, 3);
+
+    CVector tp = targetPed->GetPosition();
+    CVector dir(tp.x - pos.x, tp.y - pos.y, 0.15f);
+    float dLen = dir.Magnitude();
+    if (dLen > 0.01f) dir *= (0.3f / dLen);
+    CVector bPos(tp.x, tp.y, tp.z + 0.2f);
+    g_fx.AddBlood(bPos, dir, 10, targetPed->m_lightingFromCollision);
+    SAMP_LOGI("Melee fallback HIT pid=%u wpn=%u dmg=%.1f", targetId, wt, dmg);
 }
 
 static void HandleIncomingBulletSync(Packet *pkt) {
@@ -4003,6 +4057,7 @@ static void OnGameProcess() {
             SendAimSync();
         }
         CheckAndProcessFiveMKnife(nowMs);
+        CheckAndProcessLocalMeleeGive(nowMs);
         SendNearbyUnoccupiedSyncIfNeeded(nowMs);
         SendCameraTargetIfNeeded(nowMs);
         CheckPauseMapWaypoint();

@@ -969,13 +969,19 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         }
     }
 
-    // Fallback melee swing animation ONLY when remote player presses FIRE with melee/unarmed weapon
-    // and is NOT already playing a real synced animation (e.g. a real fight combo, block, or stagger).
-    bool hasActiveSyncedAnim = slot.playingSyncedAnim ||
-                               (hasAnim && sync.animId != 0 && sync.animId != 1189);
+    // Fallback melee swing animation ONLY when remote player presses melee attack with melee/unarmed
+    // weapon and is NOT already playing a real synced animation (ignore default locomotion animIds!).
+    bool meleeAttackKey = ((sync.keys & 4) != 0) || ((sync.keys & (128 | 16)) == (128 | 16));
+    bool isEffectiveMeleeAnim = false;
+    if (effectiveAnimId != 0) {
+        char eLib[64] = {}, eName[64] = {};
+        if (samp::LookupSampAnimById(effectiveAnimId, eLib, sizeof(eLib), eName, sizeof(eName))) {
+            isEffectiveMeleeAnim = isMeleeAttackAnim(eLib, eName);
+        }
+    }
     bool triggeredFallbackMelee = false;
-    if (!playedSyncedAttackAnim && !hasActiveSyncedAnim && slot.currentWeapon <= 15 &&
-        (sync.keys & 4) && !wantDuck && (g_worldAnimTime - slot.lastMeleeTime) >= 0.42f) {
+    if (!playedSyncedAttackAnim && !slot.playingSyncedAnim && slot.currentWeapon <= 15 &&
+        meleeAttackKey && !wantDuck && (g_worldAnimTime - slot.lastMeleeTime) >= 0.40f) {
         slot.lastMeleeTime = g_worldAnimTime;
         triggeredFallbackMelee = true;
         uint8_t idx = slot.meleeComboIdx++;
@@ -1057,15 +1063,19 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         ApplyPlayerAnimation(ped, lib, anim, 8.0f, false, false, false, false, 0);
     }
 
-    // Open a 0.32s active melee strike window on every remote melee swing so lunging/moving
-    // Katana, Bat, Knife, and Fist swings connect even if the attacker closes distance mid-swing.
-    if ((playedSyncedAttackAnim || triggeredFallbackMelee) && slot.currentWeapon <= 15) {
-        slot.meleeSwingUntil = g_worldAnimTime + 0.32f;
+    // Open a 0.34s active melee strike window on every remote melee swing — including continuous
+    // combos, heavy attacks (RMB+F), and packets where the server delta-omitted unchanged animId.
+    bool continuousMeleeSwing = (meleeAttackKey || isEffectiveMeleeAnim) && !wantDuck &&
+                                g_worldAnimTime > slot.meleeSwingUntil &&
+                                (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f;
+    if ((playedSyncedAttackAnim || triggeredFallbackMelee || continuousMeleeSwing) &&
+        slot.currentWeapon <= 15) {
+        slot.meleeSwingUntil = g_worldAnimTime + 0.34f;
         slot.meleeSwingHitConsumed = false;
     }
 
     // Immediate frame-0 victim-side melee hit check (UpdateWorldPools also checks every frame
-    // during the 0.32s active swing window).
+    // during the 0.34s active swing window).
     if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
         slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
         (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.34f) {
@@ -1077,16 +1087,22 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                 float dy = lp.y - ap.y;
                 float dz = lp.z - ap.z;
                 float dist2D = sqrtf(dx * dx + dy * dy);
+                float sdx = lp.x - slot.syncedPos[0];
+                float sdy = lp.y - slot.syncedPos[1];
+                float sDist2D = sqrtf(sdx * sdx + sdy * sdy);
+                if (sDist2D < dist2D) {
+                    dx = sdx; dy = sdy; dz = lp.z - slot.syncedPos[2]; dist2D = sDist2D;
+                }
                 float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
                                slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
                                slot.currentWeapon == 15)
-                                  ? 2.45f
-                                  : 1.85f;
-                if (dist2D <= reach && fabsf(dz) < 1.6f) {
+                                  ? 2.65f
+                                  : 2.10f;
+                if (dist2D <= reach && fabsf(dz) < 1.7f) {
                     float fwdX = -sinf(slot.targetHeading);
                     float fwdY = cosf(slot.targetHeading);
                     float dot = (dist2D > 0.05f) ? ((dx * fwdX + dy * fwdY) / dist2D) : 1.0f;
-                    if (dot >= 0.0f || dist2D < 1.05f) {
+                    if (dot >= -0.25f || dist2D < 1.35f) {
                         slot.meleeSwingHitConsumed = true;
                         slot.lastMeleeHitTime = g_worldAnimTime;
                         g_onRemoteMeleeHit(playerId, slot.currentWeapon);
@@ -2776,16 +2792,22 @@ void UpdateAll(float dt) {
                     float mdy = lp.y - ap.y;
                     float mdz = lp.z - ap.z;
                     float dist2D = sqrtf(mdx * mdx + mdy * mdy);
+                    float sdx = lp.x - slot.syncedPos[0];
+                    float sdy = lp.y - slot.syncedPos[1];
+                    float sDist2D = sqrtf(sdx * sdx + sdy * sdy);
+                    if (sDist2D < dist2D) {
+                        mdx = sdx; mdy = sdy; mdz = lp.z - slot.syncedPos[2]; dist2D = sDist2D;
+                    }
                     float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
                                    slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
                                    slot.currentWeapon == 15)
-                                      ? 2.45f
-                                      : 1.85f;
-                    if (dist2D <= reach && fabsf(mdz) < 1.6f) {
+                                      ? 2.65f
+                                      : 2.10f;
+                    if (dist2D <= reach && fabsf(mdz) < 1.7f) {
                         float fwdX = -sinf(slot.targetHeading);
                         float fwdY = cosf(slot.targetHeading);
                         float dot = (dist2D > 0.05f) ? ((mdx * fwdX + mdy * fwdY) / dist2D) : 1.0f;
-                        if (dot >= 0.0f || dist2D < 1.05f) {
+                        if (dot >= -0.25f || dist2D < 1.35f) {
                             slot.meleeSwingHitConsumed = true;
                             slot.lastMeleeHitTime = g_worldAnimTime;
                             g_onRemoteMeleeHit((uint16_t)i, slot.currentWeapon);
