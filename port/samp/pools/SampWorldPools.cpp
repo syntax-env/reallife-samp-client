@@ -2681,7 +2681,11 @@ void UpdateAll(float dt) {
                 CBike *bike = (CBike *)slot.veh;
                 bike->m_nBikeFlags.bOnSideStand = false;
                 bike->m_nBikeFlags.bGettingPickedUp = false;
-                float targetLean = -slot.steerAngle * 0.5f;
+                // Only lean the bike body when moving; when stopped, A/D only turns the front wheel/bars.
+                float bikeSpd = hypotf(slot.moveSpeed[0], slot.moveSpeed[1]);
+                float leanScale = (bikeSpd > 0.03f) ? ((bikeSpd - 0.03f) / 0.22f) : 0.0f;
+                if (leanScale > 1.0f) leanScale = 1.0f;
+                float targetLean = -slot.steerAngle * 0.45f * leanScale;
                 bike->RideAnimData.m_fDesiredLeanAngle = targetLean;
                 bike->RideAnimData.m_fLeanAngle += (targetLean - bike->RideAnimData.m_fLeanAngle) * rotAlpha;
                 bike->m_bLeanMatrix = false;
