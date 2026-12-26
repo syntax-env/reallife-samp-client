@@ -51,6 +51,7 @@
 #include "Code/Task/TaskJumpFall.h"
 #include "Code/Task/TaskSecondary.h"
 #include "Code/Vehicles/Automobile.h"
+#include "Code/Vehicles/Bike.h"
 #include "Code/Vehicles/Planes.h"
 #include "Code/Vehicles/Train.h"
 #include "Code/Vehicles/Vehicle.h"
@@ -1170,6 +1171,11 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
             if (vSlot.veh->GetStatus() == STATUS_ABANDONED) {
                 vSlot.veh->SetStatus(STATUS_PHYSICS);
             }
+        }
+        if (vSlot.veh->GetBaseVehicleType() == VEHICLE_TYPE_BIKE) {
+            CBike *bike = (CBike *)vSlot.veh;
+            bike->m_nBikeFlags.bOnSideStand = false;
+            bike->m_nBikeFlags.bGettingPickedUp = false;
         }
         if (vSlot.veh->GetVehicleType() == VEHICLE_TYPE_PLANE) {
             CPlane *plane = (CPlane *)vSlot.veh;
@@ -2664,9 +2670,19 @@ void UpdateAll(float dt) {
         slot.veh->m_fSteerAngle = slot.steerAngle;
         slot.veh->m_fGasPedal = slot.gasPedal;
         slot.veh->m_fBrakePedal = slot.brakePedal;
-        if (slot.veh->pDriver && slot.veh->pDriver != FindPlayerPed(-1) &&
-            slot.veh->GetStatus() == STATUS_ABANDONED) {
-            slot.veh->SetStatus(STATUS_PHYSICS);
+        if (slot.veh->pDriver && slot.veh->pDriver != FindPlayerPed(-1)) {
+            if (slot.veh->GetStatus() == STATUS_ABANDONED) {
+                slot.veh->SetStatus(STATUS_PHYSICS);
+            }
+            if (slot.veh->GetBaseVehicleType() == VEHICLE_TYPE_BIKE) {
+                CBike *bike = (CBike *)slot.veh;
+                bike->m_nBikeFlags.bOnSideStand = false;
+                bike->m_nBikeFlags.bGettingPickedUp = false;
+                float targetLean = -slot.steerAngle * 0.5f;
+                bike->RideAnimData.m_fDesiredLeanAngle = targetLean;
+                bike->RideAnimData.m_fLeanAngle += (targetLean - bike->RideAnimData.m_fLeanAngle) * rotAlpha;
+                bike->m_bLeanMatrix = false;
+            }
         }
         if (slot.hornOn) {
             slot.veh->m_nHornPattern = 0;
