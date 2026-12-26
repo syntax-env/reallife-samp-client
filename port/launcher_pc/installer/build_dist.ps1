@@ -46,7 +46,8 @@ try {
     }
 
     $dllNames = @(
-        "SDL2.dll", "libEGL.dll", "libGLESv2.dll", "libopenal-1.dll",
+        "SDL2.dll", "SDL3.dll", "libiconv-2.dll",
+        "libEGL.dll", "libGLESv2.dll", "libopenal-1.dll",
         "libwinpthread-1.dll", "libc++.dll", "zlib1.dll", "WebView2Loader.dll"
     )
     foreach ($dll in $dllNames) {
