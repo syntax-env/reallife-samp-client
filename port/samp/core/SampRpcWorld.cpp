@@ -112,7 +112,7 @@ void RPC_OnSetSpecialAction(RPCParameters *params) {
         case 22:
         case 23: SampWorldPools::ApplyPlayerAnimation(ped, "BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0); break;
         case 21: SampWorldPools::ApplyPlayerAnimation(ped, "SMOKING", "M_smk_in", 4.0f, true, false, false, false, 0); break;
-        case 24: SampWorldPools::ApplyPlayerAnimation(ped, "PED", "cower", 4.0f, false, false, false, true, 0); break;
+        case 24: SampWorldPools::ApplyPlayerAnimation(ped, "ROB_BANK", "shp_handsup_scr", 4.0f, false, false, false, true, 0); break;
         case 25: SampWorldPools::ApplyPlayerAnimation(ped, "CARRY", "crry_prtial", 4.1f, false, false, false, true, 0); break;
         case 0:
             if (prev != 0) SampWorldPools::ClearPlayerAnimations(ped);
@@ -470,10 +470,7 @@ void RPC_OnRemoteEnterVehicle(RPCParameters *params) {
     bs.Read(playerId);
     bs.Read(vehId);
     bs.Read(isPassenger);
-    // Do NOT warp the remote ped into the seat here: RPC_EnterVehicle fires when the player
-    // begins walking to the door; warping them causes the next OnFootSync to yank them back out.
-    // ApplyRemoteInCarSync / ApplyRemotePassengerSync seats them cleanly once inside.
-    (void)playerId; (void)vehId; (void)isPassenger;
+    SampWorldPools::StartRemoteEnterVehicle(playerId, vehId, isPassenger != 0);
 }
 
 void RPC_OnRemoteExitVehicle(RPCParameters *params) {
@@ -482,9 +479,7 @@ void RPC_OnRemoteExitVehicle(RPCParameters *params) {
     uint16_t playerId = 0, vehId = 0;
     bs.Read(playerId);
     bs.Read(vehId);
-    if (CPed *ped = SampWorldPools::GetRemotePlayerPed(playerId)) {
-        SampWorldPools::RemovePedFromVehicle(ped);
-    }
+    SampWorldPools::StartRemoteExitVehicle(playerId, vehId);
 }
 
 void RPC_OnVehicleParamsOld(RPCParameters *params) {

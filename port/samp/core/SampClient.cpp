@@ -1100,6 +1100,9 @@ static void SendLocalSync() {
                                               strncasecmp(name, "swim_", 5) == 0 ||
                                               strncasecmp(name, "KO_", 3) == 0 ||
                                               strncasecmp(name, "getup", 5) == 0 ||
+                                              strcasecmp(name, "fall_fall") == 0 ||
+                                              strcasecmp(name, "fall_glide") == 0 ||
+                                              strcasecmp(name, "fall_skydive") == 0 ||
                                               (wpnType != WEAPONTYPE_KNIFE && strncasecmp(name, "FightA_", 7) == 0));
                     // Only sync PED:* anims when climb/swim/KO/getup/FightA or an explicit scripted
                     // TASK_SIMPLE_NAMED_ANIM is running (never ambient duck_cower/idle/locomotion).
@@ -1650,6 +1653,7 @@ static void HandleIncomingBulletSync(Packet *pkt) {
     if (CPed *shooterPed = SampWorldPools::GetRemotePlayerPed(shooterId)) {
         if (bul.byteWeaponID >= 22 && bul.byteWeaponID <= 38) {
             AudioEngine.ReportWeaponEvent(AUDIO_EVENT_WEAPON_FIRE, (eWeaponType)bul.byteWeaponID, shooterPed);
+            SampWorldPools::NotifyRemoteGunShot(shooterId, bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2]);
         }
     }
 

@@ -124,6 +124,9 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
 void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync);
 void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sync);
 void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim);
+void NotifyRemoteGunShot(uint16_t playerId, float hx, float hy, float hz);
+void StartRemoteEnterVehicle(uint16_t playerId, uint16_t vehicleId, bool isPassenger);
+void StartRemoteExitVehicle(uint16_t playerId, uint16_t vehicleId);
 void SetPlayerMarker(uint16_t playerId, bool active, float x, float y, float z);
 const char *GetPlayerName(uint16_t playerId);
 uint32_t GetPlayerColor(uint16_t playerId);

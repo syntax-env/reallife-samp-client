@@ -47,11 +47,13 @@
 #include "Code/Renderer/Streaming.h"
 #include "Code/Task/TaskAnims.h"
 #include "Code/Task/TaskAttack.h"
+#include "Code/Task/TaskCar.h"
 #include "Code/Task/TaskCarAccessories.h"
 #include "Code/Task/TaskJumpFall.h"
 #include "Code/Task/TaskSecondary.h"
 #include "Code/Vehicles/Automobile.h"
 #include "Code/Vehicles/Bike.h"
+#include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
 #include "Code/Vehicles/Train.h"
 #include "Code/Vehicles/Vehicle.h"
@@ -117,6 +119,9 @@ struct RemotePlayerSlot {
     bool hasAim = false;
     SampAimSyncData aim{};
     int lastMoveState = PEDMOVE_STILL;
+    float enteringVehicleUntil = -10.0f;
+    float exitingVehicleUntil = -10.0f;
+    float lastGunFireTime = -10.0f;
     int32_t radarBlip = -1;
 };
 
@@ -132,8 +137,10 @@ struct VehicleSlot {
     float targetQuat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // w, x, y, z (SA-MP wire order)
     float moveSpeed[3] = {};
     float steerAngle = 0.0f;
+    float bikeLeanFwd = 0.0f;
     float gasPedal = 0.0f;
     float brakePedal = 0.0f;
+    bool nitroActive = false;
     float lastSyncTime = 0.0f;
     float lastSectorPos[3] = {};
     bool hornOn = false;
@@ -549,6 +556,9 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.meleeSwingUntil = -10.0f;
     slot.meleeSwingHitConsumed = true;
     slot.lastMoveState = PEDMOVE_STILL;
+    slot.enteringVehicleUntil = -10.0f;
+    slot.exitingVehicleUntil = -10.0f;
+    slot.lastGunFireTime = -10.0f;
     g_streamedPlayerCount++;
 
     POOL_LOGI("Streamed IN player %u ('%s') skin=%u at (%.1f, %.1f, %.1f) [total=%d]",
@@ -755,8 +765,10 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     }
 
     if (slot.inVehicleId != 0xFFFF || ped->m_nPedFlags.bInVehicle) {
-        RemovePedFromVehicle(ped);
-        slot.inVehicleId = 0xFFFF;
+        if (g_worldAnimTime > slot.exitingVehicleUntil) {
+            RemovePedFromVehicle(ped);
+            slot.inVehicleId = 0xFFFF;
+        }
     }
 
     slot.hasSync = true;
@@ -786,11 +798,21 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         EquipPedWeapon(ped, sync.currentWeapon);
     }
 
-    // Apply special actions (handsup, dance, cuffed, carry, drink/smoke, crouch)
+    // Apply special actions (jetpack, handsup, dance, cuffed, carry, drink/smoke, crouch)
     if (sync.specialAction != slot.specialAction) {
         uint8_t prevAct = slot.specialAction;
         slot.specialAction = sync.specialAction;
+        if (prevAct == 2 && sync.specialAction != 2) {
+            ClearPlayerAnimations(ped);
+        }
         switch (sync.specialAction) {
+            case 2: // SPECIAL_ACTION_USEJETPACK
+                if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+                    if (!intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_JETPACK)) {
+                        intel->AddTaskPrimary(new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), true);
+                    }
+                }
+                break;
             case 5:  ApplyPlayerAnimation(ped, "DANCING", "DAN_LOOP_A", 4.0f, true, false, false, false, 0); break;
             case 6:  ApplyPlayerAnimation(ped, "DANCING", "DAN_LEFT_A", 4.0f, true, false, false, false, 0); break;
             case 7:  ApplyPlayerAnimation(ped, "DANCING", "DAN_RIGHT_A", 4.0f, true, false, false, false, 0); break;
@@ -801,7 +823,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
             case 22:
             case 23: ApplyPlayerAnimation(ped, "BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0); break;
             case 21: ApplyPlayerAnimation(ped, "SMOKING", "M_smk_in", 4.0f, true, false, false, false, 0); break;
-            case 24: ApplyPlayerAnimation(ped, "PED", "cower", 4.0f, false, false, false, true, 0); break;
+            case 24: ApplyPlayerAnimation(ped, "ROB_BANK", "shp_handsup_scr", 4.0f, false, false, false, true, 0); break;
             case 25: ApplyPlayerAnimation(ped, "CARRY", "crry_prtial", 4.1f, false, false, false, true, 0); break;
             case 0:
                 if (prevAct >= 5) ClearPlayerAnimations(ped);
@@ -868,6 +890,9 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                strncasecmp(n, "swim_", 5) == 0 ||
                strncasecmp(n, "KO_", 3) == 0 ||
                strncasecmp(n, "getup", 5) == 0 ||
+               strcasecmp(n, "fall_fall") == 0 ||
+               strcasecmp(n, "fall_glide") == 0 ||
+               strcasecmp(n, "fall_skydive") == 0 ||
                strncasecmp(n, "FightA_", 7) == 0;
     };
     // Strictly match offensive melee attack swings — NEVER treat stagger (*_hit_*),
@@ -1158,9 +1183,18 @@ void ApplyRemoteInCarSync(uint16_t playerId, const SampInCarSyncData &sync) {
         vSlot.moveSpeed[1] = sync.moveSpeed[1];
         vSlot.moveSpeed[2] = sync.moveSpeed[2];
         int16_t lr = (int16_t)sync.lrAnalog;
+        int16_t ud = (int16_t)sync.udAnalog;
         vSlot.steerAngle = -(float)lr / 128.0f * 0.55f;
-        vSlot.gasPedal = (sync.keys & 8) ? 1.0f : 0.0f;
-        vSlot.brakePedal = (sync.keys & 32) ? 1.0f : 0.0f;
+        vSlot.bikeLeanFwd = -(float)ud / 128.0f;
+        // Detect reversing so reverse lights & backward wheel spin activate accurately
+        const CVector &vehFwd = vSlot.veh->GetMatrix().GetForward();
+        float fwdDot = sync.moveSpeed[0] * vehFwd.x + sync.moveSpeed[1] * vehFwd.y;
+        bool reversing = ((sync.keys & 32) != 0) && (fwdDot < -0.015f);
+        vSlot.gasPedal = reversing ? -1.0f : ((sync.keys & 8) ? 1.0f : 0.0f);
+        vSlot.brakePedal = (!reversing && (sync.keys & 32)) ? 1.0f : 0.0f;
+        vSlot.nitroActive = ((sync.keys & 4) != 0) && (vSlot.veh->m_nNitroBoosts != 0);
+        pSlot.enteringVehicleUntil = -10.0f;
+        pSlot.exitingVehicleUntil = -10.0f;
         if (sync.carHealth > 0.0f && sync.carHealth <= 10000.0f) {
             vSlot.veh->m_nHealth = sync.carHealth;
         }
@@ -1335,7 +1369,11 @@ void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
                 CVector aimTarget(pedPos.x + aim.vecAimf1[0] * 30.0f,
                                   pedPos.y + aim.vecAimf1[1] * 30.0f,
                                   pedPos.z + 0.5f + aim.vecAimf1[2] * 30.0f);
-                int8 cmd = (aim.byteWeaponState == 3) ? GCOMMAND_RELOAD : GCOMMAND_AIM;
+                int8 cmd = (aim.byteWeaponState == 3)
+                               ? GCOMMAND_RELOAD
+                               : (((slot.lastKeys & 4) != 0 || (g_worldAnimTime - slot.lastGunFireTime) < 0.14f)
+                                      ? GCOMMAND_FIRE
+                                      : GCOMMAND_AIM);
                 CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
                 if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_USE_GUN) {
                     static_cast<CTaskSimpleUseGun *>(sec)->Reset(ped, nullptr, aimTarget, cmd, 1);
@@ -1350,6 +1388,64 @@ void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
             AbortSecondaryTask(ped, CTaskManager::TASK_SECONDARY_ATTACK);
         }
     }
+}
+
+void NotifyRemoteGunShot(uint16_t playerId, float hx, float hy, float hz) {
+    if (playerId >= kMaxPlayers) return;
+    RemotePlayerSlot &slot = g_players[playerId];
+    CPed *ped = GetValidPed(slot);
+    if (!slot.streamedIn || !ped || slot.isDead || slot.inVehicleId != 0xFFFF) return;
+    if (slot.currentWeapon < 22 || slot.currentWeapon > 38) return;
+    slot.lastGunFireTime = g_worldAnimTime;
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        CTaskManager *tm = intel->GetTaskManager();
+        CVector target(hx, hy, hz);
+        CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
+        if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_USE_GUN) {
+            static_cast<CTaskSimpleUseGun *>(sec)->Reset(ped, nullptr, target, GCOMMAND_FIRE, 1);
+        } else {
+            tm->SetTaskSecondary(new CTaskSimpleUseGun(nullptr, target, GCOMMAND_FIRE, 1, true),
+                                 CTaskManager::TASK_SECONDARY_ATTACK);
+        }
+        slot.aimingGun = true;
+    }
+}
+
+void StartRemoteEnterVehicle(uint16_t playerId, uint16_t vehicleId, bool isPassenger) {
+    if (playerId >= kMaxPlayers || vehicleId >= kMaxVehicles) return;
+    RemotePlayerSlot &pSlot = g_players[playerId];
+    VehicleSlot &vSlot = g_vehicles[vehicleId];
+    CPed *ped = GetValidPed(pSlot);
+    CVehicle *veh = GetValidVehicle(vSlot);
+    if (!ped || !veh || pSlot.isDead || ped->m_nPedFlags.bInVehicle) return;
+
+    CVector d = veh->GetPosition() - ped->GetPosition();
+    if (d.MagnitudeSqr() > 64.0f) return; // Ignore if > 8m away
+
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        CTask *task = isPassenger
+                          ? (CTask *)new CTaskComplexEnterCarAsPassenger(veh, 1, false)
+                          : (CTask *)new CTaskComplexEnterCarAsDriver(veh);
+        intel->AddTaskPrimary(task, true);
+        pSlot.enteringVehicleUntil = g_worldAnimTime + 2.2f;
+    }
+}
+
+void StartRemoteExitVehicle(uint16_t playerId, uint16_t vehicleId) {
+    if (playerId >= kMaxPlayers) return;
+    RemotePlayerSlot &pSlot = g_players[playerId];
+    CPed *ped = GetValidPed(pSlot);
+    if (!ped) return;
+    CVehicle *veh = (vehicleId < kMaxVehicles) ? GetValidVehicle(g_vehicles[vehicleId]) : ped->m_pMyVehicle;
+    if (veh && ped->m_nPedFlags.bInVehicle) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+            intel->AddTaskPrimary(new CTaskComplexLeaveCar(veh, 0, 0, true, false), true);
+            pSlot.exitingVehicleUntil = g_worldAnimTime + 1.1f;
+            return;
+        }
+    }
+    RemovePedFromVehicle(ped);
+    pSlot.inVehicleId = 0xFFFF;
 }
 
 static char g_markerScriptName[8] = "SAMP";
@@ -2688,7 +2784,26 @@ void UpdateAll(float dt) {
                 float targetLean = -slot.steerAngle * 0.45f * leanScale;
                 bike->RideAnimData.m_fDesiredLeanAngle = targetLean;
                 bike->RideAnimData.m_fLeanAngle += (targetLean - bike->RideAnimData.m_fLeanAngle) * rotAlpha;
+                bike->RideAnimData.m_fLeanFwd += (slot.bikeLeanFwd - bike->RideAnimData.m_fLeanFwd) * rotAlpha;
                 bike->m_bLeanMatrix = false;
+            } else if (slot.veh->GetVehicleType() == VEHICLE_TYPE_HELI) {
+                CHeli *heli = (CHeli *)slot.veh;
+                if (slot.veh->m_nVehicleFlags.bEngineOn || hypotf(slot.moveSpeed[0], slot.moveSpeed[1]) > 0.01f) {
+                    heli->m_fMainRotorAngle += dt * 18.0f;
+                    heli->m_fRearRotorAngle += dt * 24.0f;
+                }
+            } else if (slot.veh->GetVehicleType() == VEHICLE_TYPE_PLANE) {
+                CPlane *plane = (CPlane *)slot.veh;
+                if (slot.veh->m_nVehicleFlags.bEngineOn || hypotf(slot.moveSpeed[0], slot.moveSpeed[1]) > 0.01f) {
+                    plane->m_fPropellerAngle += dt * 22.0f;
+                }
+            } else if (IsAutomobileType(slot.veh)) {
+                CAutomobile *car = (CAutomobile *)slot.veh;
+                if (slot.nitroActive && slot.veh->m_nNitroBoosts != 0) {
+                    car->DoNitroEffect(dt);
+                } else if (car->m_pFxSysNitro1 || car->m_pFxSysNitro2) {
+                    car->StopNitroEffect();
+                }
             }
         }
         if (slot.hornOn) {
@@ -2927,7 +3042,10 @@ void UpdateAll(float dt) {
                 (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
                 slot.playingSyncedAnim = false;
             }
-            bool inNamedAnim = hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.45f);
+            bool inNamedAnim = hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.45f) ||
+                               (g_worldAnimTime < slot.enteringVehicleUntil) ||
+                               (g_worldAnimTime < slot.exitingVehicleUntil) ||
+                               (slot.specialAction == 2);
             if (slot.isDucking) {
                 // Drive CTaskSimpleDuck forward/backward crouch-walk from synced horizontal velocity
                 if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
