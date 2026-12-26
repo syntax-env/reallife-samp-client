@@ -454,10 +454,15 @@ static void PerformLocalSpawn() {
         return;
     }
 
+    if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle) {
+        SampWorldPools::RemovePedFromVehicle(ped);
+    }
     if (ped->GetPedState() == PED_DEAD || ped->GetPedState() == PED_DIE || !ped->IsAlive()) {
         ped->SetInitialState(false);
         ped->SetUsesCollision(true);
     }
+    ped->m_nPedFlags.bIsDucking = 0;
+    ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
     CWorld::Players[0].PlayerState = CPlayerInfo::PLAYERSTATE_PLAYING;
     CGameLogic::GameState = CGameLogic::GAMESTATE_PLAYING;
     SampWorldPools::ClearPlayerAnimations(ped);
@@ -1020,14 +1025,20 @@ static void SendLocalSync() {
             uint16_t oid = SampWorldPools::FindObjectId((CObject *)standEnt);
             if (oid != 0xFFFF) surfId = (uint16_t)(SampWorldPools::kMaxVehicles + oid);
         }
-        if (surfId != 0) {
+        if (surfId >= 1 && surfId < SampWorldPools::kMaxVehicles + SampWorldPools::kMaxObjects) {
             const CMatrix &m = standEnt->GetMatrix();
             const CVector &ep = standEnt->GetPosition();
             float dx = pos.x - ep.x, dy = pos.y - ep.y, dz = pos.z - ep.z;
-            sync.wSurfInfo = surfId;
-            sync.vecSurfOffsets[0] = dx * m.xx + dy * m.yx + dz * m.zx;
-            sync.vecSurfOffsets[1] = dx * m.xy + dy * m.yy + dz * m.zy;
-            sync.vecSurfOffsets[2] = dx * m.xz + dy * m.yz + dz * m.zz;
+            float ox = dx * m.xx + dy * m.yx + dz * m.zx;
+            float oy = dx * m.xy + dy * m.yy + dz * m.zy;
+            float oz = dx * m.xz + dy * m.yz + dz * m.zz;
+            if (isfinite(ox) && isfinite(oy) && isfinite(oz) &&
+                fabsf(ox) <= 15.0f && fabsf(oy) <= 15.0f && fabsf(oz) <= 15.0f) {
+                sync.wSurfInfo = surfId;
+                sync.vecSurfOffsets[0] = ox;
+                sync.vecSurfOffsets[1] = oy;
+                sync.vecSurfOffsets[2] = oz;
+            }
         }
     }
 
@@ -1671,17 +1682,21 @@ static void HandleIncomingBulletSync(Packet *pkt) {
                 g_lastDamageReason = bul.byteWeaponID;
                 g_lastDamageMs = CTimer::m_snTimeInMillisecondsNonClipped;
                 SendGiveTakeDamage(true, shooterId, dmg, bul.byteWeaponID, bodyPart);
-                if (ped->m_nArmour > 0.0f) {
-                    float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
-                    ped->m_nArmour -= absorbed;
-                    dmg -= absorbed;
+                // On server-side health systems (weapon-config.inc sets HP to 8000000+HP),
+                // let the server authoritatively apply HP/armour via RPC_SetPlayerHealth.
+                if (ped->m_nHealth < 1000.0f) {
+                    if (ped->m_nArmour > 0.0f) {
+                        float absorbed = (ped->m_nArmour >= dmg) ? dmg : ped->m_nArmour;
+                        ped->m_nArmour -= absorbed;
+                        dmg -= absorbed;
+                    }
+                    if (dmg > 0.0f) {
+                        ped->m_nHealth -= dmg;
+                        if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
+                    }
+                    g_prevLocalHealth = ped->m_nHealth;
+                    g_prevLocalArmour = ped->m_nArmour;
                 }
-                if (dmg > 0.0f) {
-                    ped->m_nHealth -= dmg;
-                    if (ped->m_nHealth < 0.0f) ped->m_nHealth = 0.0f;
-                }
-                g_prevLocalHealth = ped->m_nHealth;
-                g_prevLocalArmour = ped->m_nArmour;
                 CVector hitPos(bul.vecHitPos[0], bul.vecHitPos[1], bul.vecHitPos[2]);
                 CVector bDir(bul.vecHitPos[0] - bul.vecOrigin[0], bul.vecHitPos[1] - bul.vecOrigin[1], 0.15f);
                 float dLen = bDir.Magnitude();
@@ -2017,11 +2032,19 @@ static void RPC_OnSetPlayerHealth(RPCParameters *params) {
     if (CPlayerPed *ped = GetLocalPed()) {
         ped->m_nHealth = hp;
         g_prevLocalHealth = hp;
+        g_envDmgAccum = 0.0f;
         // Support RP downed/revive systems: if server heals a dead/downed player back above 0 HP,
-        // cancel the local death-respawn timer and restore animations/controls cleanly.
+        // cancel the local death-respawn timer and restore ped state, animations, camera & controls cleanly.
         if (hp > 0.0f && g_wasDead) {
             g_wasDead = false;
+            if (ped->GetPedState() == PED_DEAD || ped->GetPedState() == PED_DIE || !ped->IsAlive()) {
+                ped->SetInitialState(false);
+                ped->SetUsesCollision(true);
+            }
+            CWorld::Players[0].PlayerState = CPlayerInfo::PLAYERSTATE_PLAYING;
+            CGameLogic::GameState = CGameLogic::GAMESTATE_PLAYING;
             SampWorldPools::ClearPlayerAnimations(ped);
+            TheCamera.RestoreWithJumpCut();
             if (g_serverControllable && !g_cefControlsLocked) {
                 UnlockGameControls();
             }
@@ -3977,7 +4000,7 @@ static void OnGameProcess() {
             float curHp = ped->m_nHealth;
             float curAr = ped->m_nArmour;
             float lostTotal = (g_prevLocalHealth - curHp) + (g_prevLocalArmour - curAr);
-            if (lostTotal > 0.001f && !g_wasDead) {
+            if (lostTotal > 0.001f && lostTotal <= 250.0f && !g_wasDead) {
                 // Accumulate fractional per-frame damage (fire/drowning at 120-300 FPS) so it never drops
                 g_envDmgAccum += lostTotal;
                 if (g_envDmgAccum >= 0.5f) {
@@ -3991,7 +4014,7 @@ static void OnGameProcess() {
                     SendGiveTakeDamage(true, issuer, g_envDmgAccum, envReason, 3);
                     g_envDmgAccum = 0.0f;
                 }
-            } else if (lostTotal < -0.5f) {
+            } else if (lostTotal < -0.5f || lostTotal > 250.0f) {
                 g_envDmgAccum = 0.0f;
             }
             g_prevLocalHealth = curHp;
@@ -4002,12 +4025,17 @@ static void OnGameProcess() {
                 g_deathFrame = g_frameCount;
                 g_deathMs = nowMs;
                 g_envDmgAccum = 0.0f;
+                g_rawLatchedKeys = 0;
+                g_rawHeldKeys = 0;
+                SampOverlay::ReleaseAllQuickKeys();
                 // Drop local player into death pose & lock controls so dead players cannot keep
                 // standing/attacking as "zombies" during the 3.5s respawn delay.
                 if (!ped->m_nPedFlags.bInVehicle) {
+                    ped->m_nPedFlags.bIsDucking = 0;
                     SampWorldPools::ApplyPlayerAnimation(ped, "PED", "KO_shot_front", 4.0f, false, false, false, true, 0);
                 }
                 if (CPad *pad = CPad::GetPad(0)) {
+                    pad->Clear(false, true);
                     pad->DisablePlayerControls = 1;
                 }
                 bool recentAttacker = (g_lastDamagerId != 0xFFFF && (nowMs - g_lastDamageMs) < 10000);

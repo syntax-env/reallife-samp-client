@@ -1216,6 +1216,9 @@ public:
         m_nFakeShootDirn = nShootDirn;
     }
     void FireGun(CPed *pPed);
+#ifdef SAMP_BUILD
+    void SetTargetCoords(const CVector &coords) { m_vecCoords = coords; }
+#endif
     virtual void Serialize()  // vtable 8
     {
         {

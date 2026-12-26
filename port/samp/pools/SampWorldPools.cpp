@@ -783,10 +783,18 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     slot.moveSpeed[1] = sync.moveSpeed[1];
     slot.moveSpeed[2] = sync.moveSpeed[2];
     slot.targetHeading = QuatToHeadingRad(sync.quat);
-    slot.surfVehicleId = sync.surfInfo;
-    slot.surfOffsets[0] = sync.surfOffsets[0];
-    slot.surfOffsets[1] = sync.surfOffsets[1];
-    slot.surfOffsets[2] = sync.surfOffsets[2];
+    bool validSurf = (sync.surfInfo >= 1 && sync.surfInfo < kMaxVehicles + kMaxObjects) &&
+                     isfinite(sync.surfOffsets[0]) && isfinite(sync.surfOffsets[1]) && isfinite(sync.surfOffsets[2]) &&
+                     fabsf(sync.surfOffsets[0]) <= 15.0f && fabsf(sync.surfOffsets[1]) <= 15.0f &&
+                     fabsf(sync.surfOffsets[2]) <= 15.0f;
+    slot.surfVehicleId = validSurf ? sync.surfInfo : 0xFFFF;
+    if (validSurf) {
+        slot.surfOffsets[0] = sync.surfOffsets[0];
+        slot.surfOffsets[1] = sync.surfOffsets[1];
+        slot.surfOffsets[2] = sync.surfOffsets[2];
+    } else {
+        slot.surfOffsets[0] = slot.surfOffsets[1] = slot.surfOffsets[2] = 0.0f;
+    }
 
     // Only RPC_WorldPlayerDeath (OnRemotePlayerDeath) should kill a remote ped;
     // avoid killing them locally if compressed health nibble rounds down to 0.
@@ -1293,6 +1301,7 @@ void ApplyRemotePassengerSync(uint16_t playerId, const SampPassengerSyncData &sy
 
     pSlot.inVehicleId = sync.vehicleId;
     pSlot.seatId = seat;
+    pSlot.lastKeys = sync.keys;
     pSlot.hasSync = true;
     pSlot.lastSyncTime = g_worldAnimTime;
     pSlot.syncedPos[0] = sync.pos[0];
@@ -1351,6 +1360,26 @@ void ApplyRemoteAimSync(uint16_t playerId, const SampAimSyncData &aim) {
         return;
     }
 
+    // Passenger drive-by live aim update & firing
+    if (slot.inVehicleId < kMaxVehicles && slot.isDriveBy && ped->m_nPedFlags.bInVehicle) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+            CTaskManager *tm = intel->GetTaskManager();
+            CVector pedPos = ped->GetPosition();
+            CVector aimTarget(pedPos.x + aim.vecAimf1[0] * 30.0f,
+                              pedPos.y + aim.vecAimf1[1] * 30.0f,
+                              pedPos.z + 0.5f + aim.vecAimf1[2] * 30.0f);
+            CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
+            if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) {
+                auto *db = static_cast<CTaskSimpleGangDriveBy *>(sec);
+                db->SetTargetCoords(aimTarget);
+                if ((slot.lastKeys & 4) != 0 || (g_worldAnimTime - slot.lastGunFireTime) < 0.14f) {
+                    db->FireGun(ped);
+                }
+            }
+        }
+        return;
+    }
+
     // On-foot aiming / reloading visual stance
     if (slot.inVehicleId == 0xFFFF) {
         bool isAimCam = (aim.byteCamMode == 7 || aim.byteCamMode == 8 || aim.byteCamMode == 51 ||
@@ -1394,9 +1423,30 @@ void NotifyRemoteGunShot(uint16_t playerId, float hx, float hy, float hz) {
     if (playerId >= kMaxPlayers) return;
     RemotePlayerSlot &slot = g_players[playerId];
     CPed *ped = GetValidPed(slot);
-    if (!slot.streamedIn || !ped || slot.isDead || slot.inVehicleId != 0xFFFF) return;
+    if (!slot.streamedIn || !ped || slot.isDead) return;
     if (slot.currentWeapon < 22 || slot.currentWeapon > 38) return;
     slot.lastGunFireTime = g_worldAnimTime;
+
+    // Passenger drive-by shot: aim & fire active CTaskSimpleGangDriveBy
+    if (slot.inVehicleId < kMaxVehicles && ped->m_nPedFlags.bInVehicle) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+            CTaskManager *tm = intel->GetTaskManager();
+            CVector target(hx, hy, hz);
+            CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
+            if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) {
+                auto *db = static_cast<CTaskSimpleGangDriveBy *>(sec);
+                db->SetTargetCoords(target);
+                db->FireGun(ped);
+            } else if (slot.isDriveBy) {
+                bool rhs = (slot.seatId == 1 || slot.seatId == 3);
+                auto *db = new CTaskSimpleGangDriveBy(nullptr, &target, 60.0f, 100, 8, rhs);
+                tm->SetTaskSecondary(db, CTaskManager::TASK_SECONDARY_ATTACK);
+            }
+        }
+        return;
+    }
+
+    if (slot.inVehicleId != 0xFFFF) return;
     if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
         CTaskManager *tm = intel->GetTaskManager();
         CVector target(hx, hy, hz);
@@ -2842,7 +2892,8 @@ void UpdateAll(float dt) {
         }
 
         // Vehicle or object surfing: track relative offset on top of moving vehicle/object
-        if (slot.surfVehicleId != 0xFFFF && slot.surfVehicleId < kMaxVehicles) {
+        bool isSurfing = false;
+        if (slot.surfVehicleId >= 1 && slot.surfVehicleId < kMaxVehicles) {
             if (CVehicle *surfVeh = GetValidVehicle(g_vehicles[slot.surfVehicleId])) {
                 const CMatrix &m = surfVeh->GetMatrix();
                 const CVector &vp = surfVeh->GetPosition();
@@ -2850,6 +2901,7 @@ void UpdateAll(float dt) {
                 slot.targetPos[0] = vp.x + m.xx * o[0] + m.xy * o[1] + m.xz * o[2];
                 slot.targetPos[1] = vp.y + m.yx * o[0] + m.yy * o[1] + m.yz * o[2];
                 slot.targetPos[2] = vp.z + m.zx * o[0] + m.zy * o[1] + m.zz * o[2];
+                isSurfing = true;
             }
         } else if (slot.surfVehicleId >= kMaxVehicles && slot.surfVehicleId < kMaxVehicles + kMaxObjects) {
             uint16_t oid = (uint16_t)(slot.surfVehicleId - kMaxVehicles);
@@ -2860,8 +2912,10 @@ void UpdateAll(float dt) {
                 slot.targetPos[0] = op.x + m.xx * o[0] + m.xy * o[1] + m.xz * o[2];
                 slot.targetPos[1] = op.y + m.yx * o[0] + m.yy * o[1] + m.yz * o[2];
                 slot.targetPos[2] = op.z + m.zx * o[0] + m.zy * o[1] + m.zz * o[2];
+                isSurfing = true;
             }
-        } else {
+        }
+        if (!isSurfing) {
             // Bounded dead-reckoning using GTA's 50Hz velocity units (m per 20ms tick),
             // capped to 120ms and 0.55m so melee hitboxes stay crisp without overshooting.
             float sinceSync = g_worldAnimTime - slot.lastSyncTime;
@@ -2888,14 +2942,24 @@ void UpdateAll(float dt) {
 
         CVector finalPos = cur;
         bool posChanged = false;
-        if (distSq > 25.0f) {
+        if (isSurfing) {
+            // Lock directly onto the moving vehicle/object surface with zero lerp lag
+            // and suppress gravity so the ped never sinks through the roof.
+            finalPos = CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
+            posChanged = true;
+            ped->m_nPhysicalFlags.bDoGravity = 0;
+            ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        } else {
+            ped->m_nPhysicalFlags.bDoGravity = 1;
+        }
+        if (!isSurfing && distSq > 25.0f) {
             finalPos = CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
             ped->Teleport(finalPos, false);
             slot.lastSectorPos[0] = finalPos.x;
             slot.lastSectorPos[1] = finalPos.y;
             slot.lastSectorPos[2] = finalPos.z;
         } else {
-            if (distSq > 0.0001f) {
+            if (!isSurfing && distSq > 0.0001f) {
                 // Smooth position update without Teleport() resetting tasks/ground state
                 finalPos = CVector(cur.x + dx * pedPosAlpha, cur.y + dy * pedPosAlpha, cur.z + dz * pedPosAlpha);
                 posChanged = true;
