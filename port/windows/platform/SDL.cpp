@@ -263,6 +263,41 @@ static uint32_t BuildCefModifiers(uint16_t sdlMod, uint32_t mouseMask)
     return m;
 }
 
+static bool g_gameKeyDown[KK_MAX] = {};
+
+static void ReleaseGameKey(OSKeyboardKey kk)
+{
+    if (kk >= 0 && kk < KK_MAX && g_gameKeyDown[kk])
+    {
+        g_gameKeyDown[kk] = false;
+        OS_KeyboardEventInfo info{};
+        info.key = kk;
+        info.keyChar = 0;
+        LIB_InputEvent(OSET_KeyboardUp, &info);
+    }
+}
+
+static void ReleaseAllGameKeys()
+{
+    for (int k = 0; k < KK_MAX; ++k)
+    {
+        if (g_gameKeyDown[k])
+        {
+            g_gameKeyDown[k] = false;
+            OS_KeyboardEventInfo info{};
+            info.key = (OSKeyboardKey)k;
+            info.keyChar = 0;
+            LIB_InputEvent(OSET_KeyboardUp, &info);
+        }
+    }
+#ifdef SAMP_BUILD
+    // Release any latched raw SA-MP keys (Ctrl/Space/Alt/Shift/C/F/Q/E/Tab)
+    static const int kRawVks[] = {0x09, 'C', 0x14, 0x11, 0x20, 'F', 0x0D, 'E', 'Q', '2', 0x6B, 0x12, 0x10, 0x68, 0x62, 0x64, 0x66};
+    for (int vk : kRawVks)
+        samp::OnRawKey(vk, false);
+#endif
+}
+
 static void SendKey(const SDL_KeyboardEvent &key)
 {
     if (key.repeat)
@@ -272,7 +307,16 @@ static void SendKey(const SDL_KeyboardEvent &key)
     if (info.key == KK_MAX)
         return;
     info.keyChar = key.keysym.sym < 128 ? key.keysym.sym : 0;
-    LIB_InputEvent(key.state == SDL_PRESSED ? OSET_KeyboardDown : OSET_KeyboardUp, &info);
+    if (key.state == SDL_PRESSED)
+    {
+        g_gameKeyDown[info.key] = true;
+        LIB_InputEvent(OSET_KeyboardDown, &info);
+    }
+    else
+    {
+        g_gameKeyDown[info.key] = false;
+        LIB_InputEvent(OSET_KeyboardUp, &info);
+    }
 }
 
 void OS_KeyboardRequest(int show) {}
@@ -486,6 +530,13 @@ static void UpdateInputMode()
         uiCaptured = true;
     prevCefInteractive = cefInteractive;
 #endif
+    static bool prevUiCaptured = false;
+    if (uiCaptured && !prevUiCaptured)
+    {
+        // Flush any held movement/driving keys when chat, dialog, pause menu, or CEF opens
+        ReleaseAllGameKeys();
+    }
+    prevUiCaptured = uiCaptured;
     if (uiCaptured)
     {
         wantRelative = false;
@@ -542,10 +593,8 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             {
                 if (CefOsrWin::IsActive()) CefOsrWin::OnWindowFocusChanged(false);
-                // Release latched modifier/movement keys on Alt+Tab so KEY_WALK / Alt never stick
-                samp::OnRawKey(0x12, false); // VK_MENU (Alt)
-                samp::OnRawKey(0x10, false); // VK_SHIFT
-                samp::OnRawKey(0x11, false); // VK_CONTROL
+                // Release all held game & modifier keys on Alt+Tab / focus loss so WASD never stick
+                ReleaseAllGameKeys();
             }
 #endif
             if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
@@ -588,12 +637,26 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
 #endif
                 break;
             }
+            // Always release a key from GTA:SA on KEYUP if it was previously pressed in-game,
+            // even if Alt, Chat, Pause Menu, or CEF became active while the key was held.
+            if (event.type == SDL_KEYUP)
+            {
+                OSKeyboardKey upKk = KeyFromScancode(event.key.keysym.scancode);
+                if (upKk < KK_MAX && g_gameKeyDown[upKk])
+                {
+                    ReleaseGameKey(upKk);
+                }
+            }
             // Let Alt+<key> system/overlay hotkeys (NVIDIA Alt+F9 Record, Alt+F10 Instant Replay,
-            // Alt+Z Overlay, Alt+R Perf HUD) pass through without triggering SA-MP F9/F10/F11/keys.
-            // Plain Alt press/release still reaches samp::OnRawKey (KEY_WALK).
-            if ((event.key.keysym.mod & KMOD_ALT) &&
+            // Alt+Z Overlay, Alt+R Perf HUD) pass through on KEYDOWN without triggering SA-MP keys.
+            // Plain Alt press/release still reaches samp::OnRawKey (KEY_WALK), and KEYUP always releases.
+            if (event.type == SDL_KEYDOWN && (event.key.keysym.mod & KMOD_ALT) &&
                 event.key.keysym.scancode != SDL_SCANCODE_LALT &&
-                event.key.keysym.scancode != SDL_SCANCODE_RALT)
+                event.key.keysym.scancode != SDL_SCANCODE_RALT &&
+                event.key.keysym.scancode != SDL_SCANCODE_W &&
+                event.key.keysym.scancode != SDL_SCANCODE_A &&
+                event.key.keysym.scancode != SDL_SCANCODE_S &&
+                event.key.keysym.scancode != SDL_SCANCODE_D)
             {
                 break;
             }
