@@ -1269,8 +1269,7 @@ static bool HandleQuickKeysTouch(int actionType, int pointerId, int x, int y) {
                 b.pressed = false;
                 g_chatInputOpen = true;
                 g_chatInputFocusNext = true;
-                g_chatInputBuf[0] = '/';
-                g_chatInputBuf[1] = '\0';
+                g_chatInputBuf[0] = '\0';
                 SyncSoftKeyboard(true);
             } else {
                 b.activePointer = pointerId;
@@ -1438,6 +1437,60 @@ static bool HandlePassengerBtnTouch(int actionType, int pointerId, int x, int y)
 }
 #endif
 
+// --- Chat / Command History (PC Up/Down arrows + Mobile Prev/Next buttons) ---
+static constexpr int kMaxChatHistory = 32;
+static char g_chatHistory[kMaxChatHistory][256] = {};
+static int g_chatHistoryCount = 0;
+static int g_chatHistoryIdx = -1; // -1 = typing fresh/draft, 0 = most recent, 1 = 2nd most recent, ...
+static char g_chatDraftBuf[256] = {};
+static bool g_chatMoveCursorEnd = false;
+static bool g_chatSubmitFromKey = false;
+
+static void PushChatHistory(const char *msg) {
+    if (!msg || !msg[0]) return;
+    if (g_chatHistoryCount > 0 && strcmp(g_chatHistory[0], msg) == 0) {
+        g_chatHistoryIdx = -1;
+        g_chatDraftBuf[0] = '\0';
+        return;
+    }
+    int shiftMax = (g_chatHistoryCount < kMaxChatHistory) ? g_chatHistoryCount : (kMaxChatHistory - 1);
+    for (int i = shiftMax; i > 0; --i) {
+        memcpy(g_chatHistory[i], g_chatHistory[i - 1], sizeof(g_chatHistory[0]));
+    }
+    strncpy(g_chatHistory[0], msg, sizeof(g_chatHistory[0]) - 1);
+    g_chatHistory[0][sizeof(g_chatHistory[0]) - 1] = '\0';
+    if (g_chatHistoryCount < kMaxChatHistory) g_chatHistoryCount++;
+    g_chatHistoryIdx = -1;
+    g_chatDraftBuf[0] = '\0';
+}
+
+static void StepChatHistory(int dir) {
+    // dir = +1 (Up / Prev -> older), dir = -1 (Down / Next -> newer / draft)
+    if (g_chatHistoryCount <= 0) return;
+    if (dir > 0) {
+        if (g_chatHistoryIdx == -1) {
+            strncpy(g_chatDraftBuf, g_chatInputBuf, sizeof(g_chatDraftBuf) - 1);
+            g_chatDraftBuf[sizeof(g_chatDraftBuf) - 1] = '\0';
+            g_chatHistoryIdx = 0;
+        } else if (g_chatHistoryIdx + 1 < g_chatHistoryCount) {
+            g_chatHistoryIdx++;
+        }
+        strncpy(g_chatInputBuf, g_chatHistory[g_chatHistoryIdx], sizeof(g_chatInputBuf) - 1);
+        g_chatInputBuf[sizeof(g_chatInputBuf) - 1] = '\0';
+        g_chatMoveCursorEnd = true;
+    } else if (dir < 0 && g_chatHistoryIdx >= 0) {
+        g_chatHistoryIdx--;
+        if (g_chatHistoryIdx < 0) {
+            strncpy(g_chatInputBuf, g_chatDraftBuf, sizeof(g_chatInputBuf) - 1);
+            g_chatInputBuf[sizeof(g_chatInputBuf) - 1] = '\0';
+        } else {
+            strncpy(g_chatInputBuf, g_chatHistory[g_chatHistoryIdx], sizeof(g_chatInputBuf) - 1);
+            g_chatInputBuf[sizeof(g_chatInputBuf) - 1] = '\0';
+        }
+        g_chatMoveCursorEnd = true;
+    }
+}
+
 static void DrawChatWindow(float sw, float sh) {
     const bool cefActive = OmpCefHandshake::IsResourcesReady();
     // When Aurora CEF UI is active, hide fallback ImGui chat unless chat/CMD input is open
@@ -1489,32 +1542,67 @@ static void DrawChatWindow(float sw, float sh) {
                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
 
         if (ImGui::Begin("##SampCefCmdBar", nullptr, flags)) {
-            static bool s_moveCursorEndCef = false;
             if (g_chatInputFocusNext) {
                 ImGui::SetKeyboardFocusHere();
                 g_chatInputFocusNext = false;
-                s_moveCursorEndCef = (g_chatInputBuf[0] != '\0');
+                g_chatHistoryIdx = -1;
+                g_chatDraftBuf[0] = '\0';
+                g_chatMoveCursorEnd = (g_chatInputBuf[0] != '\0');
             }
             auto cursorEndCb = [](ImGuiInputTextCallbackData *data) -> int {
-                bool *flag = (bool *)data->UserData;
-                if (flag && *flag) {
+                if (g_chatMoveCursorEnd) {
+                    int len = (int)strlen(g_chatInputBuf);
+                    if (data->BufTextLen != len || memcmp(data->Buf, g_chatInputBuf, (size_t)len) != 0) {
+                        data->DeleteChars(0, data->BufTextLen);
+                        data->InsertChars(0, g_chatInputBuf);
+                    }
                     data->CursorPos = data->BufTextLen;
                     data->SelectionStart = data->BufTextLen;
                     data->SelectionEnd = data->BufTextLen;
-                    *flag = false;
+                    g_chatMoveCursorEnd = false;
                 }
                 return 0;
             };
 
+#if defined(__ANDROID__) || defined(__APPLE__)
+            const float histW = 32.0f;
+            const float sendW = 64.0f;
+            const float closeW = 32.0f;
+            const float btnGap = 5.0f;
+            ImGui::SetNextItemWidth(-(histW * 2.0f + sendW + closeW + btnGap * 4.0f));
+#else
             const float sendW = 68.0f;
             const float closeW = 34.0f;
             const float btnGap = 6.0f;
             ImGui::SetNextItemWidth(-(sendW + closeW + btnGap * 2.0f));
-            bool submitted = ImGui::InputTextWithHint("##ChatInput", "Type /cmd or message...",
+#endif
+            bool submitted = ImGui::InputTextWithHint("##ChatInput", "Type message or /cmd...",
                                                       g_chatInputBuf, sizeof(g_chatInputBuf),
                                                       ImGuiInputTextFlags_EnterReturnsTrue |
                                                           ImGuiInputTextFlags_CallbackAlways,
-                                                      cursorEndCb, &s_moveCursorEndCef);
+                                                      cursorEndCb);
+            if (g_chatSubmitFromKey) {
+                g_chatSubmitFromKey = false;
+                submitted = true;
+            }
+
+#if defined(__ANDROID__) || defined(__APPLE__)
+            ImGui::SameLine(0.0f, btnGap);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.17f, 0.23f, 0.94f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.26f, 0.34f, 0.98f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.23f, 0.51f, 0.96f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.90f, 0.93f, 0.98f, 1.0f));
+            if (ImGui::Button("<##HistPrev", ImVec2(histW, 0.0f))) {
+                StepChatHistory(1);
+                ImGui::SetKeyboardFocusHere(-1);
+            }
+            ImGui::SameLine(0.0f, btnGap);
+            if (ImGui::Button(">##HistNext", ImVec2(histW, 0.0f))) {
+                StepChatHistory(-1);
+                ImGui::SetKeyboardFocusHere(-1);
+            }
+            ImGui::PopStyleColor(4);
+#endif
 
             ImGui::SameLine(0.0f, btnGap);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.96f, 0.98f, 0.96f));
@@ -1533,12 +1621,16 @@ static void DrawChatWindow(float sw, float sh) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.88f, 0.92f, 1.0f));
             if (ImGui::Button("X", ImVec2(closeW, 0.0f))) {
                 g_chatInputBuf[0] = '\0';
+                g_chatHistoryIdx = -1;
                 g_chatInputOpen = false;
                 submitted = false;
             }
             ImGui::PopStyleColor(4);
 
             if (submitted) {
+                if (g_chatInputBuf[0] != '\0') {
+                    PushChatHistory(g_chatInputBuf);
+                }
                 if (strcmp(g_chatInputBuf, "/micedit") == 0 || strcmp(g_chatInputBuf, "/michud") == 0) {
                     g_voiceMicHud.editMode = !g_voiceMicHud.editMode;
                     if (!g_voiceMicHud.editMode) {
@@ -1548,6 +1640,7 @@ static void DrawChatWindow(float sw, float sh) {
                     g_onChatSubmit(g_chatInputBuf);
                 }
                 g_chatInputBuf[0] = '\0';
+                g_chatHistoryIdx = -1;
                 g_chatInputOpen = false;
                 ImGui::GetIO().KeysDown[SAMP_KEY_ENTER] = false;
             }
@@ -1646,32 +1739,60 @@ static void DrawChatWindow(float sw, float sh) {
         ImGui::EndChild();
 
         if (g_chatInputOpen) {
-            static bool s_moveCursorEnd = false;
             if (g_chatInputFocusNext) {
                 ImGui::SetKeyboardFocusHere();
                 g_chatInputFocusNext = false;
-                s_moveCursorEnd = (g_chatInputBuf[0] != '\0');
+                g_chatHistoryIdx = -1;
+                g_chatDraftBuf[0] = '\0';
+                g_chatMoveCursorEnd = (g_chatInputBuf[0] != '\0');
             }
             auto cursorEndCb = [](ImGuiInputTextCallbackData *data) -> int {
-                bool *flag = (bool *)data->UserData;
-                if (flag && *flag) {
+                if (g_chatMoveCursorEnd) {
+                    int len = (int)strlen(g_chatInputBuf);
+                    if (data->BufTextLen != len || memcmp(data->Buf, g_chatInputBuf, (size_t)len) != 0) {
+                        data->DeleteChars(0, data->BufTextLen);
+                        data->InsertChars(0, g_chatInputBuf);
+                    }
                     data->CursorPos = data->BufTextLen;
                     data->SelectionStart = data->BufTextLen;
                     data->SelectionEnd = data->BufTextLen;
-                    *flag = false;
+                    g_chatMoveCursorEnd = false;
                 }
                 return 0;
             };
+#if defined(__ANDROID__) || defined(__APPLE__)
+            ImGui::SetNextItemWidth(-128.0f);
+#else
             ImGui::SetNextItemWidth(-64.0f);
+#endif
             bool submitted = ImGui::InputText("##ChatInput", g_chatInputBuf, sizeof(g_chatInputBuf),
                                               ImGuiInputTextFlags_EnterReturnsTrue |
                                                   ImGuiInputTextFlags_CallbackAlways,
-                                              cursorEndCb, &s_moveCursorEnd);
+                                              cursorEndCb);
+            if (g_chatSubmitFromKey) {
+                g_chatSubmitFromKey = false;
+                submitted = true;
+            }
+#if defined(__ANDROID__) || defined(__APPLE__)
+            ImGui::SameLine();
+            if (ImGui::Button("<##HistPrev2", ImVec2(28.0f, 0.0f))) {
+                StepChatHistory(1);
+                ImGui::SetKeyboardFocusHere(-1);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(">##HistNext2", ImVec2(28.0f, 0.0f))) {
+                StepChatHistory(-1);
+                ImGui::SetKeyboardFocusHere(-1);
+            }
+#endif
             ImGui::SameLine();
             if (ImGui::Button("Send", ImVec2(56.0f, 0.0f))) {
                 submitted = true;
             }
             if (submitted) {
+                if (g_chatInputBuf[0] != '\0') {
+                    PushChatHistory(g_chatInputBuf);
+                }
                 if (strcmp(g_chatInputBuf, "/micedit") == 0 || strcmp(g_chatInputBuf, "/michud") == 0) {
                     g_voiceMicHud.editMode = !g_voiceMicHud.editMode;
                     if (!g_voiceMicHud.editMode) {
@@ -2974,7 +3095,15 @@ void Render(int screenWidth, int screenHeight) {
                     if (k == SAMP_KEY_ESCAPE || k == SAMP_KEY_F6) {
                         g_chatInputOpen = false;
                         g_chatInputBuf[0] = '\0';
+                        g_chatHistoryIdx = -1;
                         io.KeysDown[SAMP_KEY_ESCAPE] = false;
+                    } else if (k == SAMP_KEY_UP) {
+                        StepChatHistory(1);
+                    } else if (k == SAMP_KEY_DOWN) {
+                        StepChatHistory(-1);
+                    } else if (k == SAMP_KEY_ENTER) {
+                        g_chatSubmitFromKey = true;
+                        io.KeysDown[SAMP_KEY_ENTER] = false;
                     }
                 }
             }

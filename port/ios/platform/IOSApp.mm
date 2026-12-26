@@ -212,6 +212,8 @@ static constexpr int kIOSMaxTouchSlots = 10;
 - (void)deleteBackward {
     [super deleteBackward];
     IOS_DispatchSpecialKey(1); // Backspace
+    // Always keep a single space in the hidden UITextField so subsequent Backspace taps still fire deleteBackward
+    self.text = @" ";
 }
 @end
 
@@ -415,6 +417,9 @@ static void *GameThreadMain(void *arg)
     BOOL wantKb = SampOverlay::NeedsSoftKeyboard() ? YES : NO;
     if (wantKb && !self.softKeyboardVisible) {
         self.softKeyboardVisible = YES;
+        self.keyboardField.returnKeyType = UIReturnKeySend;
+        self.keyboardField.autocorrectionType = UITextAutocorrectionTypeNo;
+        self.keyboardField.autocapitalizationType = UITextAutocapitalizationTypeNone;
         self.keyboardField.text = @" ";
         [self.keyboardField becomeFirstResponder];
     } else if (!wantKb && self.softKeyboardVisible) {
