@@ -988,6 +988,8 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         ImDrawList *ldl = ImGui::GetWindowDrawList();
         float rowW = leftW - 14.0f * uiScale;
         float rowH = 50.0f * uiScale;
+        const float clipTop = bodyY;
+        const float clipBot = bodyY + bodyH;
 
         for (int i = 0; i < itemCount; ++i) {
             const SettingItem &it = items[i];
@@ -995,7 +997,9 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                 if (i > 0) ImGui::Dummy(ImVec2(1.0f, 8.0f * uiScale));
                 ImVec2 sp = ImGui::GetCursorScreenPos();
                 ImVec2 ssz = SampShapedText::CalcSize(font, secSz, it.label, 0.0f, true);
-                SampShapedText::Draw(ldl, font, secSz, ImVec2(sp.x + 2.0f, sp.y + 2.0f), colBlue, it.label, 0.0f, true);
+                if (sp.y >= clipTop - 1.0f && (sp.y + ssz.y) <= clipBot + 1.0f) {
+                    SampShapedText::Draw(ldl, font, secSz, ImVec2(sp.x + 2.0f, sp.y + 2.0f), colBlue, it.label, 0.0f, true);
+                }
                 ImGui::Dummy(ImVec2(rowW, ssz.y + 8.0f * uiScale));
                 continue;
             }
@@ -1005,6 +1009,14 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             if (g_scrollToSelected && g_settingSel == i) {
                 ImGui::SetScrollHereY(0.5f);
                 g_scrollToSelected = false;
+            }
+
+            // Pure RenderWare RwIm2D has no hardware scissor: cull rows outside the scroll viewport
+            // so scrolled items never bleed over the header or bottom key-hint bar.
+            if (rMin.y < clipTop - 2.0f || rMax.y > clipBot + 2.0f) {
+                ImGui::Dummy(ImVec2(rowW, rowH));
+                ImGui::Dummy(ImVec2(1.0f, 6.0f * uiScale));
+                continue;
             }
 
             char rid[32];
