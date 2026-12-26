@@ -179,6 +179,7 @@ target_link_libraries(RealLifeSA PRIVATE
   "-framework AudioToolbox"
   "-framework AVFoundation"
   "-framework CoreGraphics"
+  "-framework CoreText"
   "-framework GameController"
   "-framework Security"
   pthread
