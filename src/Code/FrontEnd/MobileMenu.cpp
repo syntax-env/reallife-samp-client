@@ -45,6 +45,7 @@
 #include "../Text/messages.h"
 #ifdef SAMP_BUILD
 #include "samp_engine_hooks.h"
+static bool g_sampDirectMapMode = false;
 #endif
 #include "../Text/text.h"
 #include "../../OSWrapper/OS_BASE/LIB/LIBArray.h"
@@ -4161,6 +4162,16 @@ void MobileMenu::Update()
             if (CHID::IsReleased(HID_MAPPING_MENU_MAP) || CHID::IsReleasedPositive(HID_MAPPING_MENU_MAP) ||
                 BackPressed())
             {
+#ifdef SAMP_BUILD
+                if (g_sampDirectMapMode)
+                {
+                    g_sampDirectMapMode = false;
+                    PlayBackSound();
+                    Exit();
+                    SampHook_OnPauseMenuRequest();
+                    return;
+                }
+#endif
                 isMapMode = false;
                 PlayBackSound();
             }
@@ -4327,20 +4338,23 @@ void MobileMenu::InitForPause()
 void MobileMenu::InitForPauseMap()
 {
     InitializedForSignOut = false;
+    g_sampDirectMapMode = true;
     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
     AudioEngine.Service();
     Menu_SwitchOnFromGame();
     Menu_MapInitPause();
     Load();
-    AddScreen(new MainMenuScreen(true), false);
+    AddScreen(new MainMenuScreen(true), true);
+    if (screenStack.n() > 0)
+        screenStack.Last()->opacity = 0.0f;
     isMapMode = true;
-    if (pendingScreen)
-        pendingScreen->opacity = 1.0f;
+    mapModeOpacity = 1.0f;
 }
 
 void MobileMenu::InitForClassicPause()
 {
     InitializedForSignOut = false;
+    g_sampDirectMapMode = false;
     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
     AudioEngine.Service();
     Menu_SwitchOnFromGame();

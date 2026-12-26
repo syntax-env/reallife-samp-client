@@ -1199,6 +1199,63 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 
 @end
 
+extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSizePx,
+                                               int maxWidthPx, bool bold,
+                                               int *outW, int *outH) {
+    if (!utf8Text || !utf8Text[0] || fontSizePx <= 0 || !outW || !outH) return nullptr;
+    @autoreleasepool {
+        NSString *str = [NSString stringWithUTF8String:utf8Text];
+        if (!str || str.length == 0) return nullptr;
+        UIFont *font = bold ? [UIFont boldSystemFontOfSize:(CGFloat)fontSizePx]
+                            : [UIFont systemFontOfSize:(CGFloat)fontSizePx];
+        NSDictionary *attrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: [UIColor whiteColor],
+        };
+        CGSize constraint = CGSizeMake(maxWidthPx > 0 ? (CGFloat)maxWidthPx : 2048.0, 1024.0);
+        CGRect bounds = [str boundingRectWithSize:constraint
+                                          options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading)
+                                       attributes:attrs
+                                          context:nil];
+        int w = ((int)ceil(bounds.size.width) + 6 + 3) & ~3;
+        int h = (int)ceil(bounds.size.height) + 4;
+        if (w < 4) w = 4;
+        if (h < 4) h = 4;
+        if (w > 2048) w = 2048;
+        if (h > 1024) h = 1024;
+
+        uint8_t *rgba = (uint8_t *)calloc((size_t)w * (size_t)h, 4);
+        if (!rgba) return nullptr;
+
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)w, (size_t)h, 8, (size_t)w * 4, cs,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(cs);
+        if (!ctx) {
+            free(rgba);
+            return nullptr;
+        }
+        UIGraphicsPushContext(ctx);
+        CGContextTranslateCTM(ctx, 0.0, (CGFloat)h);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        [str drawInRect:CGRectMake(2.0, 1.0, (CGFloat)(w - 4), (CGFloat)(h - 2)) withAttributes:attrs];
+        UIGraphicsPopContext();
+        CGContextRelease(ctx);
+
+        int total = w * h;
+        for (int i = 0; i < total; ++i) {
+            uint8_t a = rgba[i * 4 + 3];
+            rgba[i * 4 + 0] = 255;
+            rgba[i * 4 + 1] = 255;
+            rgba[i * 4 + 2] = 255;
+            rgba[i * 4 + 3] = a;
+        }
+        *outW = w;
+        *outH = h;
+        return rgba;
+    }
+}
+
 int main(int argc, char *argv[])
 {
     @autoreleasepool {

@@ -98,6 +98,7 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   "${ROOT}/port/samp/pools/SampWorldPools.cpp"
   "${ROOT}/port/samp/ui/SampOverlay.cpp"
   "${ROOT}/port/samp/ui/SampPauseMenu.cpp"
+  "${ROOT}/port/samp/ui/SampShapedText.cpp"
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"

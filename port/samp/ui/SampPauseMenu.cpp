@@ -1,5 +1,6 @@
 #include "SampPauseMenu.h"
 #include "SampOverlay.h"
+#include "SampShapedText.h"
 #include "Minimap3D.h"
 
 #include "imgui.h"
@@ -390,6 +391,29 @@ static float DrawKeycap(ImDrawList *dl, ImFont *font, float fontSize, ImVec2 pos
     return w;
 }
 
+static float DrawArrowKeycap(ImDrawList *dl, ImVec2 pos, int dir, float alpha) {
+    // dir: 0 = Up, 1 = Down, 2 = Left, 3 = Right
+    float w = 28.0f;
+    float h = 26.0f;
+    ImU32 bg = IM_COL32(20, 25, 34, (int)(225 * alpha));
+    ImU32 bd = IM_COL32(255, 255, 255, (int)(45 * alpha));
+    ImU32 fg = IM_COL32(226, 232, 240, (int)(245 * alpha));
+    dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), bg, 5.0f);
+    dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), bd, 5.0f, 0, 1.0f);
+    ImVec2 c(pos.x + w * 0.5f, pos.y + h * 0.5f);
+    float r = 4.5f;
+    if (dir == 0) {
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - r), ImVec2(c.x - r, c.y + r * 0.7f), ImVec2(c.x + r, c.y + r * 0.7f), fg);
+    } else if (dir == 1) {
+        dl->AddTriangleFilled(ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y - r * 0.7f), ImVec2(c.x + r, c.y - r * 0.7f), fg);
+    } else if (dir == 2) {
+        dl->AddTriangleFilled(ImVec2(c.x - r, c.y), ImVec2(c.x + r * 0.7f, c.y - r), ImVec2(c.x + r * 0.7f, c.y + r), fg);
+    } else {
+        dl->AddTriangleFilled(ImVec2(c.x + r, c.y), ImVec2(c.x - r * 0.7f, c.y - r), ImVec2(c.x - r * 0.7f, c.y + r), fg);
+    }
+    return w;
+}
+
 } // namespace
 
 bool IsOpen() {
@@ -574,14 +598,14 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
 
     if (g_page == Page::Main) {
         // --- Header ---
-        dl->AddText(font, titleSz, ImVec2(padX, padY), colTextWhite, "ផ្អាកហ្គេមបណ្ដោះអាសន្ន");
-        dl->AddText(font, subSz, ImVec2(padX, padY + titleSz + 6.0f * uiScale), colTextMuted,
-                    "ជ្រើសរើសម៉ឺនុយ ឬចុច ESC ដើម្បីត្រឡប់ចូលហ្គេម");
+        SampShapedText::Draw(dl, font, titleSz, ImVec2(padX, padY), colTextWhite, "ផ្អាកហ្គេមបណ្ដោះអាសន្ន", 0.0f, true);
+        SampShapedText::Draw(dl, font, subSz, ImVec2(padX, padY + titleSz + 10.0f * uiScale), colTextMuted,
+                             "ជ្រើសរើសម៉ឺនុយ ឬចុច ESC ដើម្បីត្រឡប់ចូលហ្គេម");
 
         // Top-right server & player badge
         char infoBuf[192];
         const char *srv = (serverName && serverName[0]) ? serverName : "Real Life Roleplay";
-        snprintf(infoBuf, sizeof(infoBuf), "%s  ·  ID %u", srv, (unsigned)localPlayerId);
+        snprintf(infoBuf, sizeof(infoBuf), "%s  |  ID %u", srv, (unsigned)localPlayerId);
         ImVec2 infoSz = font->CalcTextSizeA(subSz, FLT_MAX, 0.0f, infoBuf);
         ImVec2 pillMin(screenW - padX - infoSz.x - 24.0f * uiScale, padY + 6.0f * uiScale);
         ImVec2 pillMax(screenW - padX, pillMin.y + infoSz.y + 14.0f * uiScale);
@@ -590,7 +614,7 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         dl->AddText(font, subSz, ImVec2(pillMin.x + 12.0f * uiScale, pillMin.y + 7.0f * uiScale), colTextMuted, infoBuf);
 
         // Full-width divider with cobalt-blue left accent bar
-        float divY = padY + titleSz + subSz + 22.0f * uiScale;
+        float divY = padY + titleSz + subSz + 30.0f * uiScale;
         dl->AddLine(ImVec2(padX, divY), ImVec2(screenW - padX, divY), IM_COL32(255, 255, 255, (int)(32 * a)), 1.0f);
         dl->AddRectFilled(ImVec2(padX, divY - 1.5f), ImVec2(padX + 68.0f * uiScale, divY + 2.0f), colBlue, 1.5f);
 
@@ -609,9 +633,9 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         float cardW = screenW * 0.34f;
         if (cardW < 340.0f * uiScale) cardW = 340.0f * uiScale;
         if (cardW > contentW) cardW = contentW;
-        float cardH = 74.0f * uiScale;
+        float cardH = 78.0f * uiScale;
         float cardGap = 12.0f * uiScale;
-        float curY = divY + 34.0f * uiScale;
+        float curY = divY + 32.0f * uiScale;
 
         for (int i = 0; i < 4; ++i) {
             ImVec2 pMin(padX, curY);
@@ -642,12 +666,16 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             else if (i == 2) DrawGearIcon(dl, iconCenter, iconR, iconCol, holeCol);
             else DrawPowerIcon(dl, iconCenter, iconR, iconCol);
 
-            // Title + Subtitle
+            // Title + Subtitle (OpenType-shaped Khmer)
             float tx = pMin.x + 58.0f * uiScale;
-            float titleY = pMin.y + (cardH - (itemTitleSz + itemSubSz + 4.0f * uiScale)) * 0.5f;
-            dl->AddText(font, itemTitleSz, ImVec2(tx, titleY), selected ? colTextDark : colTextWhite, kCards[i].title);
-            dl->AddText(font, itemSubSz, ImVec2(tx, titleY + itemTitleSz + 4.0f * uiScale),
-                        selected ? colTextDarkSub : colTextMuted, kCards[i].subtitle);
+            ImVec2 tSz = SampShapedText::CalcSize(font, itemTitleSz, kCards[i].title, 0.0f, true);
+            ImVec2 sSz = SampShapedText::CalcSize(font, itemSubSz, kCards[i].subtitle, 0.0f, false);
+            float blockH = tSz.y + sSz.y + 2.0f * uiScale;
+            float titleY = pMin.y + (cardH - blockH) * 0.5f;
+            SampShapedText::Draw(dl, font, itemTitleSz, ImVec2(tx, titleY),
+                                 selected ? colTextDark : colTextWhite, kCards[i].title, 0.0f, true);
+            SampShapedText::Draw(dl, font, itemSubSz, ImVec2(tx, titleY + tSz.y + 2.0f * uiScale),
+                                 selected ? colTextDarkSub : colTextMuted, kCards[i].subtitle, 0.0f, false);
 
             // Right chevron
             DrawChevronRight(dl, ImVec2(pMax.x - 22.0f * uiScale, (pMin.y + pMax.y) * 0.5f),
@@ -664,17 +692,20 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
 #if !defined(__ANDROID__) && !defined(__APPLE__)
         float hintY = screenH - padY - 26.0f;
         float hx = padX;
-        hx += DrawKeycap(dl, font, subSz * 0.88f, ImVec2(hx, hintY), "▲", a) + 4.0f;
-        hx += DrawKeycap(dl, font, subSz * 0.88f, ImVec2(hx, hintY), "▼", a) + 8.0f;
-        dl->AddText(font, subSz, ImVec2(hx, hintY + 4.0f), colTextMuted, "ជ្រើសរើស");
-        hx += font->CalcTextSizeA(subSz, FLT_MAX, 0.0f, "ជ្រើសរើស").x + 22.0f;
+        hx += DrawArrowKeycap(dl, ImVec2(hx, hintY), 0, a) + 4.0f;
+        hx += DrawArrowKeycap(dl, ImVec2(hx, hintY), 1, a) + 8.0f;
+        ImVec2 selLblSz = SampShapedText::CalcSize(font, subSz, "ជ្រើសរើស");
+        SampShapedText::Draw(dl, font, subSz, ImVec2(hx, hintY + (26.0f - selLblSz.y) * 0.5f), colTextMuted, "ជ្រើសរើស");
+        hx += selLblSz.x + 22.0f;
 
         hx += DrawKeycap(dl, font, subSz * 0.88f, ImVec2(hx, hintY), "Enter", a) + 8.0f;
-        dl->AddText(font, subSz, ImVec2(hx, hintY + 4.0f), colTextMuted, "បញ្ជាក់");
-        hx += font->CalcTextSizeA(subSz, FLT_MAX, 0.0f, "បញ្ជាក់").x + 22.0f;
+        ImVec2 okLblSz = SampShapedText::CalcSize(font, subSz, "បញ្ជាក់");
+        SampShapedText::Draw(dl, font, subSz, ImVec2(hx, hintY + (26.0f - okLblSz.y) * 0.5f), colTextMuted, "បញ្ជាក់");
+        hx += okLblSz.x + 22.0f;
 
         hx += DrawKeycap(dl, font, subSz * 0.88f, ImVec2(hx, hintY), "Esc", a) + 8.0f;
-        dl->AddText(font, subSz, ImVec2(hx, hintY + 4.0f), colTextMuted, "ត្រឡប់ចូលហ្គេម");
+        ImVec2 escLblSz = SampShapedText::CalcSize(font, subSz, "ត្រឡប់ចូលហ្គេម");
+        SampShapedText::Draw(dl, font, subSz, ImVec2(hx, hintY + (26.0f - escLblSz.y) * 0.5f), colTextMuted, "ត្រឡប់ចូលហ្គេម");
 #endif
     } else if (g_page == Page::Settings) {
         // --- Top Bar: Circular Back Button + "ការកំណត់" + Auto-Save Checkmark ---
@@ -692,19 +723,20 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
         }
 
-        dl->AddText(font, titleSz * 0.92f, ImVec2(padX + backSz + 14.0f * uiScale, padY), colTextWhite, "ការកំណត់");
+        SampShapedText::Draw(dl, font, titleSz * 0.92f, ImVec2(padX + backSz + 14.0f * uiScale, padY),
+                             colTextWhite, "ការកំណត់", 0.0f, true);
 
         // Top-right auto-save indicator
         const char *savedTxt = "ការកំណត់ត្រូវបានរក្សាទុកស្វ័យប្រវត្តិ";
-        ImVec2 savedSz = font->CalcTextSizeA(subSz, FLT_MAX, 0.0f, savedTxt);
+        ImVec2 savedSz = SampShapedText::CalcSize(font, subSz, savedTxt);
         float savedX = screenW - padX - savedSz.x;
         float savedY = padY + 10.0f * uiScale;
         DrawCheckmark(dl, ImVec2(savedX - 14.0f * uiScale, savedY + savedSz.y * 0.5f), 8.0f * uiScale, colBlue);
-        dl->AddText(font, subSz, ImVec2(savedX, savedY), colTextMuted, savedTxt);
+        SampShapedText::Draw(dl, font, subSz, ImVec2(savedX, savedY), colTextMuted, savedTxt);
 
         // --- Tab Bar: [Q] អេក្រង់  ក្រាហ្វិក  សំឡេង  ការគ្រប់គ្រង [E] ---
-        float tabY = padY + titleSz + 16.0f * uiScale;
-        float tabH = 38.0f * uiScale;
+        float tabY = padY + titleSz + 20.0f * uiScale;
+        float tabH = 40.0f * uiScale;
         float tx = padX;
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
@@ -712,7 +744,7 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
 #endif
 
         for (int t = 0; t < 4; ++t) {
-            ImVec2 tsz = font->CalcTextSizeA(itemTitleSz * 0.95f, FLT_MAX, 0.0f, kTabNames[t]);
+            ImVec2 tsz = SampShapedText::CalcSize(font, itemTitleSz * 0.95f, kTabNames[t], 0.0f, true);
             float tw = tsz.x + 28.0f * uiScale;
             ImGui::SetCursorScreenPos(ImVec2(tx, tabY));
             char tid[32];
@@ -722,8 +754,9 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             bool tAct = (g_settingsTab == t);
 
             ImU32 tCol = tAct ? colTextWhite : (tHov ? IM_COL32(215, 224, 236, (int)(255 * a)) : colTextMuted);
-            dl->AddText(font, itemTitleSz * 0.95f,
-                        ImVec2(tx + 14.0f * uiScale, tabY + (tabH - tsz.y) * 0.5f), tCol, kTabNames[t]);
+            SampShapedText::Draw(dl, font, itemTitleSz * 0.95f,
+                                 ImVec2(tx + 14.0f * uiScale, tabY + (tabH - tsz.y) * 0.5f),
+                                 tCol, kTabNames[t], 0.0f, tAct);
             if (tAct) {
                 dl->AddRectFilled(ImVec2(tx + 8.0f * uiScale, tabY + tabH - 3.0f),
                                   ImVec2(tx + tw - 8.0f * uiScale, tabY + tabH), colBlue, 1.5f);
@@ -772,15 +805,16 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
 
         ImDrawList *ldl = ImGui::GetWindowDrawList();
         float rowW = leftW - 18.0f * uiScale;
-        float rowH = 52.0f * uiScale;
+        float rowH = 54.0f * uiScale;
 
         for (int i = 0; i < itemCount; ++i) {
             const SettingItem &it = items[i];
             if (it.kind == SettingKind::Section) {
                 if (i > 0) ImGui::Dummy(ImVec2(1.0f, 8.0f * uiScale));
                 ImVec2 sp = ImGui::GetCursorScreenPos();
-                ldl->AddText(font, secSz, ImVec2(sp.x + 2.0f, sp.y + 2.0f), colBlue, it.label);
-                ImGui::Dummy(ImVec2(rowW, secSz + 10.0f * uiScale));
+                ImVec2 ssz = SampShapedText::CalcSize(font, secSz, it.label, 0.0f, true);
+                SampShapedText::Draw(ldl, font, secSz, ImVec2(sp.x + 2.0f, sp.y + 2.0f), colBlue, it.label, 0.0f, true);
+                ImGui::Dummy(ImVec2(rowW, ssz.y + 8.0f * uiScale));
                 continue;
             }
 
@@ -814,10 +848,11 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             ImU32 lblCol = sel ? colTextDark : colTextWhite;
             ImU32 subCol = sel ? colTextDarkSub : colTextMuted;
 
-            // Left label
-            ImVec2 lsz = font->CalcTextSizeA(itemTitleSz * 0.90f, FLT_MAX, 0.0f, it.label);
-            ldl->AddText(font, itemTitleSz * 0.90f,
-                         ImVec2(rMin.x + 16.0f * uiScale, rMin.y + (rowH - lsz.y) * 0.5f), lblCol, it.label);
+            // Left label (shaped Khmer)
+            ImVec2 lsz = SampShapedText::CalcSize(font, itemTitleSz * 0.90f, it.label, 0.0f, sel);
+            SampShapedText::Draw(ldl, font, itemTitleSz * 0.90f,
+                                 ImVec2(rMin.x + 16.0f * uiScale, rMin.y + (rowH - lsz.y) * 0.5f),
+                                 lblCol, it.label, 0.0f, sel);
 
             // Right control widget
             float ctrlW = rowW * 0.44f;
@@ -839,7 +874,6 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                 float barX = ctrlX;
                 float barW = ctrlW - numW - 8.0f * uiScale;
 
-                // Direct mouse/touch click & drag on the 16-segment slider bar
                 if ((clicked || activeDrag) && io.MousePos.x >= barX - 8.0f && io.MousePos.x <= barX + barW + 8.0f) {
                     float t = (io.MousePos.x - barX) / barW;
                     if (t < 0.0f) t = 0.0f;
@@ -854,7 +888,6 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                     }
                 }
 
-                // 16 discrete vertical segments (exact @newthingscity style)
                 const int segs = 16;
                 float segGap = 3.0f * uiScale;
                 float segW = (barW - segGap * (segs - 1)) / (float)segs;
@@ -881,7 +914,6 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                 if (idx >= it.optionCount) idx = it.optionCount - 1;
                 const char *optTxt = it.options[idx];
 
-                // Click left half of control -> prev, right half -> next
                 if (clicked) {
                     float ctrlMid = ctrlX + ctrlW * 0.5f;
                     if (io.MousePos.x >= ctrlX && io.MousePos.x < ctrlMid) {
@@ -899,12 +931,11 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                 DrawChevronLeft(ldl, ImVec2(ctrlX + 8.0f * uiScale, midY - 2.0f * uiScale), 5.5f * uiScale, subCol);
                 DrawChevronRight(ldl, ImVec2(ctrlX + ctrlW - 8.0f * uiScale, midY - 2.0f * uiScale), 5.5f * uiScale, subCol);
 
-                ImVec2 osz = font->CalcTextSizeA(subSz * 0.96f, FLT_MAX, 0.0f, optTxt);
-                ldl->AddText(font, subSz * 0.96f,
-                             ImVec2(ctrlX + (ctrlW - osz.x) * 0.5f, midY - osz.y * 0.5f - 3.0f * uiScale),
-                             lblCol, optTxt);
+                ImVec2 osz = SampShapedText::CalcSize(font, subSz * 0.96f, optTxt, 0.0f, sel);
+                SampShapedText::Draw(ldl, font, subSz * 0.96f,
+                                     ImVec2(ctrlX + (ctrlW - osz.x) * 0.5f, midY - osz.y * 0.5f - 3.0f * uiScale),
+                                     lblCol, optTxt, 0.0f, sel);
 
-                // Mini horizontal dash indicators underneath value
                 float dashW = 14.0f * uiScale;
                 float dashGap = 4.0f * uiScale;
                 float totalDashW = it.optionCount * dashW + (it.optionCount - 1) * dashGap;
@@ -932,7 +963,7 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
 
         // --- Right Column: Contextual Info & GPU Load Card ---
         const SettingItem &selItem = items[g_settingSel];
-        float cardH = (selItem.gpuLoad > 0) ? (290.0f * uiScale) : (210.0f * uiScale);
+        float cardH = (selItem.gpuLoad > 0) ? (300.0f * uiScale) : (220.0f * uiScale);
         if (cardH > bodyH) cardH = bodyH;
         ImVec2 cMin(rightX, bodyY + 14.0f * uiScale);
         ImVec2 cMax(rightX + rightW, cMin.y + cardH);
@@ -940,42 +971,44 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         dl->AddRectFilled(cMin, cMax, colCardDark, 6.0f);
         dl->AddRect(cMin, cMax, colBorderSubtle, 6.0f, 0, 1.0f);
 
-        // Short blue top-left accent bar
         dl->AddRectFilled(ImVec2(cMin.x + 22.0f * uiScale, cMin.y),
                           ImVec2(cMin.x + 76.0f * uiScale, cMin.y + 3.0f), colBlue, 1.5f);
 
-        // Faint outline watermark icon in top-right corner
         DrawTabWatermark(dl, g_settingsTab,
                          ImVec2(cMax.x - 42.0f * uiScale, cMin.y + 44.0f * uiScale),
                          22.0f * uiScale, IM_COL32(255, 255, 255, (int)(22 * a)));
 
         float ix = cMin.x + 22.0f * uiScale;
         float iy = cMin.y + 22.0f * uiScale;
-        dl->AddText(font, secSz, ImVec2(ix, iy), colBlue, kTabNames[g_settingsTab]);
-        iy += secSz + 8.0f * uiScale;
+        ImVec2 catSz = SampShapedText::CalcSize(font, secSz, kTabNames[g_settingsTab], 0.0f, true);
+        SampShapedText::Draw(dl, font, secSz, ImVec2(ix, iy), colBlue, kTabNames[g_settingsTab], 0.0f, true);
+        iy += catSz.y + 8.0f * uiScale;
 
-        dl->AddText(font, itemTitleSz * 1.15f, ImVec2(ix, iy), colTextWhite, selItem.label);
-        iy += itemTitleSz * 1.15f + 12.0f * uiScale;
+        ImVec2 hdrSz = SampShapedText::CalcSize(font, itemTitleSz * 1.15f, selItem.label, rightW - 88.0f * uiScale, true);
+        SampShapedText::Draw(dl, font, itemTitleSz * 1.15f, ImVec2(ix, iy), colTextWhite,
+                             selItem.label, rightW - 88.0f * uiScale, true);
+        iy += hdrSz.y + 10.0f * uiScale;
 
         if (selItem.desc) {
-            dl->AddText(font, subSz, ImVec2(ix, iy), colTextMuted, selItem.desc, nullptr, rightW - 44.0f * uiScale);
+            SampShapedText::Draw(dl, font, subSz, ImVec2(ix, iy), colTextMuted,
+                                 selItem.desc, rightW - 44.0f * uiScale, false);
         }
 
-        // GPU / System Load Meter for Graphics options
         if (selItem.gpuLoad > 0) {
             float meterY = cMax.y - 72.0f * uiScale;
             dl->AddLine(ImVec2(ix, meterY - 12.0f * uiScale), ImVec2(cMax.x - 22.0f * uiScale, meterY - 12.0f * uiScale),
                         IM_COL32(255, 255, 255, (int)(22 * a)), 1.0f);
-            dl->AddText(font, secSz, ImVec2(ix, meterY), colTextMuted, "ការប្រើប្រាស់ម៉ាស៊ីន");
+            SampShapedText::Draw(dl, font, secSz, ImVec2(ix, meterY), colTextMuted, "ការប្រើប្រាស់ម៉ាស៊ីន");
 
             const char *loadLbl = (selItem.gpuLoad >= 3) ? "ខ្ពស់" : ((selItem.gpuLoad == 2) ? "មធ្យម" : "ទាប");
             ImU32 loadCol = (selItem.gpuLoad >= 3) ? IM_COL32(245, 158, 11, (int)(255 * a))
                                                    : ((selItem.gpuLoad == 2) ? colBlue
                                                                              : IM_COL32(34, 197, 94, (int)(255 * a)));
-            ImVec2 llsz = font->CalcTextSizeA(secSz, FLT_MAX, 0.0f, loadLbl);
-            dl->AddText(font, secSz, ImVec2(cMax.x - 22.0f * uiScale - llsz.x, meterY), loadCol, loadLbl);
+            ImVec2 llsz = SampShapedText::CalcSize(font, secSz, loadLbl, 0.0f, true);
+            SampShapedText::Draw(dl, font, secSz, ImVec2(cMax.x - 22.0f * uiScale - llsz.x, meterY),
+                                 loadCol, loadLbl, 0.0f, true);
 
-            float barY = meterY + secSz + 8.0f * uiScale;
+            float barY = meterY + llsz.y + 8.0f * uiScale;
             float totalW = rightW - 44.0f * uiScale;
             float gap = 6.0f * uiScale;
             float bw = (totalW - gap * 2.0f) / 3.0f;
@@ -990,43 +1023,47 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         float botY = screenH - padY - 28.0f;
 #if !defined(__ANDROID__) && !defined(__APPLE__)
         float hx = padX;
-        hx += DrawKeycap(dl, font, subSz * 0.85f, ImVec2(hx, botY), "▲", a) + 4.0f;
-        hx += DrawKeycap(dl, font, subSz * 0.85f, ImVec2(hx, botY), "▼", a) + 7.0f;
-        dl->AddText(font, subSz * 0.92f, ImVec2(hx, botY + 4.0f), colTextMuted, "ជ្រើសរើស");
-        hx += font->CalcTextSizeA(subSz * 0.92f, FLT_MAX, 0.0f, "ជ្រើសរើស").x + 18.0f;
+        hx += DrawArrowKeycap(dl, ImVec2(hx, botY), 0, a) + 4.0f;
+        hx += DrawArrowKeycap(dl, ImVec2(hx, botY), 1, a) + 7.0f;
+        ImVec2 l1 = SampShapedText::CalcSize(font, subSz * 0.92f, "ជ្រើសរើស");
+        SampShapedText::Draw(dl, font, subSz * 0.92f, ImVec2(hx, botY + (26.0f - l1.y) * 0.5f), colTextMuted, "ជ្រើសរើស");
+        hx += l1.x + 18.0f;
 
-        hx += DrawKeycap(dl, font, subSz * 0.85f, ImVec2(hx, botY), "<", a) + 4.0f;
-        hx += DrawKeycap(dl, font, subSz * 0.85f, ImVec2(hx, botY), ">", a) + 7.0f;
-        dl->AddText(font, subSz * 0.92f, ImVec2(hx, botY + 4.0f), colTextMuted, "កែសម្រួល");
-        hx += font->CalcTextSizeA(subSz * 0.92f, FLT_MAX, 0.0f, "កែសម្រួល").x + 18.0f;
+        hx += DrawArrowKeycap(dl, ImVec2(hx, botY), 2, a) + 4.0f;
+        hx += DrawArrowKeycap(dl, ImVec2(hx, botY), 3, a) + 7.0f;
+        ImVec2 l2 = SampShapedText::CalcSize(font, subSz * 0.92f, "កែសម្រួល");
+        SampShapedText::Draw(dl, font, subSz * 0.92f, ImVec2(hx, botY + (26.0f - l2.y) * 0.5f), colTextMuted, "កែសម្រួល");
+        hx += l2.x + 18.0f;
 
         hx += DrawKeycap(dl, font, subSz * 0.85f, ImVec2(hx, botY), "Q", a) + 4.0f;
         hx += DrawKeycap(dl, font, subSz * 0.85f, ImVec2(hx, botY), "E", a) + 7.0f;
-        dl->AddText(font, subSz * 0.92f, ImVec2(hx, botY + 4.0f), colTextMuted, "ប្ដូរផ្ទាំង");
+        ImVec2 l3 = SampShapedText::CalcSize(font, subSz * 0.92f, "ប្ដូរផ្ទាំង");
+        SampShapedText::Draw(dl, font, subSz * 0.92f, ImVec2(hx, botY + (26.0f - l3.y) * 0.5f), colTextMuted, "ប្ដូរផ្ទាំង");
 #endif
 
         const char *classicTxt = "ម៉ឺនុយកំណត់បែបដើម  >";
-        ImVec2 csz = font->CalcTextSizeA(subSz * 0.92f, FLT_MAX, 0.0f, classicTxt);
+        ImVec2 csz = SampShapedText::CalcSize(font, subSz * 0.92f, classicTxt);
         float cbtnW = csz.x + 24.0f * uiScale;
-        float cbtnH = 30.0f * uiScale;
-        ImVec2 cbMin(screenW - padX - cbtnW, botY - 2.0f);
+        float cbtnH = 32.0f * uiScale;
+        ImVec2 cbMin(screenW - padX - cbtnW, botY - 3.0f);
         ImVec2 cbMax(cbMin.x + cbtnW, cbMin.y + cbtnH);
         ImGui::SetCursorScreenPos(cbMin);
         bool cClick = ImGui::InvisibleButton("##ClassicMenuBtn", ImVec2(cbtnW, cbtnH));
         bool cHov = ImGui::IsItemHovered();
         dl->AddRectFilled(cbMin, cbMax, cHov ? colCardHover : colCardDark, 5.0f);
         dl->AddRect(cbMin, cbMax, cHov ? colBorderHover : colBorderSubtle, 5.0f, 0, 1.0f);
-        dl->AddText(font, subSz * 0.92f, ImVec2(cbMin.x + 12.0f * uiScale, cbMin.y + (cbtnH - csz.y) * 0.5f),
-                    cHov ? colTextWhite : colTextMuted, classicTxt);
+        SampShapedText::Draw(dl, font, subSz * 0.92f,
+                             ImVec2(cbMin.x + 12.0f * uiScale, cbMin.y + (cbtnH - csz.y) * 0.5f),
+                             cHov ? colTextWhite : colTextMuted, classicTxt);
         if (cClick) {
             Close();
             gMobileMenu.InitForClassicPause();
         }
     } else if (g_page == Page::ConfirmQuit) {
         // --- Centered Quit Confirmation Modal ---
-        float mw = 430.0f * uiScale;
+        float mw = 440.0f * uiScale;
         if (mw > screenW - 40.0f) mw = screenW - 40.0f;
-        float mh = 195.0f * uiScale;
+        float mh = 205.0f * uiScale;
         ImVec2 mMin((screenW - mw) * 0.5f, (screenH - mh) * 0.5f);
         ImVec2 mMax(mMin.x + mw, mMin.y + mh);
 
@@ -1035,11 +1072,11 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         dl->AddRectFilled(ImVec2(mMin.x + 24.0f * uiScale, mMin.y),
                           ImVec2(mMin.x + 88.0f * uiScale, mMin.y + 3.0f), colBlue, 1.5f);
 
-        dl->AddText(font, itemTitleSz * 1.25f, ImVec2(mMin.x + 24.0f * uiScale, mMin.y + 24.0f * uiScale),
-                    colTextWhite, "ចាកចេញពីហ្គេម");
-        dl->AddText(font, subSz, ImVec2(mMin.x + 24.0f * uiScale, mMin.y + 68.0f * uiScale),
-                    colTextMuted, "តើអ្នកពិតជាចង់ចាកចេញពី Real Life Roleplay មែនទេ?",
-                    nullptr, mw - 48.0f * uiScale);
+        SampShapedText::Draw(dl, font, itemTitleSz * 1.25f, ImVec2(mMin.x + 24.0f * uiScale, mMin.y + 24.0f * uiScale),
+                             colTextWhite, "ចាកចេញពីហ្គេម", 0.0f, true);
+        SampShapedText::Draw(dl, font, subSz, ImVec2(mMin.x + 24.0f * uiScale, mMin.y + 70.0f * uiScale),
+                             colTextMuted, "តើអ្នកពិតជាចង់ចាកចេញពី Real Life Roleplay មែនទេ?",
+                             mw - 48.0f * uiScale, false);
 
         float btnW = (mw - 60.0f * uiScale) * 0.5f;
         float btnH = 44.0f * uiScale;
@@ -1060,10 +1097,10 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
             bool sel = (g_quitSel == b);
             dl->AddRectFilled(bMin, bMax, sel ? colCardActive : (bHov ? colCardHover : colCardDark), 6.0f);
             dl->AddRect(bMin, bMax, sel ? colCardActive : (bHov ? colBorderHover : colBorderSubtle), 6.0f, 0, 1.0f);
-            ImVec2 bsz = font->CalcTextSizeA(itemTitleSz * 0.92f, FLT_MAX, 0.0f, btnLabels[b]);
-            dl->AddText(font, itemTitleSz * 0.92f,
-                        ImVec2(bMin.x + (btnW - bsz.x) * 0.5f, bMin.y + (btnH - bsz.y) * 0.5f),
-                        sel ? colTextDark : colTextWhite, btnLabels[b]);
+            ImVec2 bsz = SampShapedText::CalcSize(font, itemTitleSz * 0.92f, btnLabels[b], 0.0f, sel);
+            SampShapedText::Draw(dl, font, itemTitleSz * 0.92f,
+                                 ImVec2(bMin.x + (btnW - bsz.x) * 0.5f, bMin.y + (btnH - bsz.y) * 0.5f),
+                                 sel ? colTextDark : colTextWhite, btnLabels[b], 0.0f, sel);
             if (bClick) {
                 if (b == 0) RsGlobal.quit = true;
                 else g_page = Page::Main;

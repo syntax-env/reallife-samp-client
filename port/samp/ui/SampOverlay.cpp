@@ -1,5 +1,6 @@
 #include "SampOverlay.h"
 #include "SampPauseMenu.h"
+#include "SampShapedText.h"
 #include "MicIconsData.h"
 #include "Minimap3D.h"
 #include "pools/SampWorldPools.h"
@@ -2376,6 +2377,7 @@ void Init() {
 
 void Shutdown() {
     SampHook_OnRenderCef2D(-1, -1);
+    SampShapedText::Shutdown();
     if (g_rw.initialized) {
         if (g_rw.fontRaster) {
             RwRasterDestroy(g_rw.fontRaster);
@@ -2961,11 +2963,13 @@ void Render(int screenWidth, int screenHeight) {
             }
         }
     }
-    DrawChatWindow((float)screenWidth, (float)screenHeight);
-    if (!g_hideHudHeld) {
-        DrawStatusPill((float)screenWidth);
-        if (g_killFeedVisible) {
-            DrawKillFeed((float)screenWidth);
+    if (!SampPauseMenu::IsOpen()) {
+        DrawChatWindow((float)screenWidth, (float)screenHeight);
+        if (!g_hideHudHeld) {
+            DrawStatusPill((float)screenWidth);
+            if (g_killFeedVisible) {
+                DrawKillFeed((float)screenWidth);
+            }
         }
     }
     DrawScoreboard((float)screenWidth, (float)screenHeight);
