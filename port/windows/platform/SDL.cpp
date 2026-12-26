@@ -25,6 +25,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #include "../../../port/samp/core/SampClient.h"
 #include "../../../port/samp/reallife/OmpCefHandshake.h"
 #include "../../../port/samp/ui/SampOverlay.h"
+#include "../../../port/samp/ui/SampPauseMenu.h"
 #endif
 #include "../../../src/Code/Core/fileMgr.h"
 
@@ -611,6 +612,13 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
 #endif
 #ifdef SAMP_BUILD
         {
+            bool pressed = (event.type == SDL_KEYDOWN);
+            if (SampPauseMenu::IsWaitingForKeybind())
+            {
+                OSKeyboardKey kk = KeyFromScancode(event.key.keysym.scancode);
+                if (SampPauseMenu::OnRawOSKey((int)kk, pressed))
+                    break;
+            }
             int sk = SAMP_KEY_NONE;
             switch (event.key.keysym.scancode)
             {
@@ -638,7 +646,6 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             case SDL_SCANCODE_E: sk = SAMP_KEY_E; break;
             default: break;
             }
-            bool pressed = (event.type == SDL_KEYDOWN);
             if (SampOverlay::OnKeyEvent(sk, pressed) || SampOverlay::IsInputCaptured())
                 break;
             if (!event.key.repeat)
@@ -685,6 +692,15 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP:
 #if defined(_WIN32) && defined(SAMP_BUILD)
+            if (event.type == SDL_MOUSEBUTTONDOWN && SampPauseMenu::IsWaitingForKeybind())
+            {
+                int mb = -1;
+                if (event.button.button == SDL_BUTTON_LEFT) mb = 0;       // LEFT_MOUSE_BUTTON
+                else if (event.button.button == SDL_BUTTON_RIGHT) mb = 1; // RIGHT_MOUSE_BUTTON
+                else if (event.button.button == SDL_BUTTON_MIDDLE) mb = 2;// MIDDLE_MOUSE_BUTTON
+                if (mb >= 0 && SampPauseMenu::OnRawMouseBind(mb))
+                    break;
+            }
             if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
             {
                 MouseX = event.button.x;
@@ -704,6 +720,12 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             break;
         case SDL_MOUSEWHEEL:
 #if defined(_WIN32) && defined(SAMP_BUILD)
+            if (SampPauseMenu::IsWaitingForKeybind() && event.wheel.y != 0)
+            {
+                int mb = (event.wheel.y > 0) ? 3 : 4; // MOUSE_WHEEL_FORWARD / MOUSE_WHEEL_BACKWARD
+                if (SampPauseMenu::OnRawMouseBind(mb))
+                    break;
+            }
             if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
             {
                 uint32_t mods = BuildCefModifiers(SDL_GetModState(), SDL_GetMouseState(NULL, NULL));

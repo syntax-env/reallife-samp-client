@@ -15,6 +15,11 @@ void Toggle();
 // Returns true if the pause menu consumed the key event.
 bool OnKeyEvent(int sampKey, bool pressed);
 
+// Live keybind capture (PC keyboard + mouse buttons/wheel)
+bool IsWaitingForKeybind();
+bool OnRawOSKey(int osKey, bool pressed);
+bool OnRawMouseBind(int mouseBtn);
+
 // Render inside SampOverlay::Render() (between ImGui::NewFrame and ImGui::Render).
 void Render(float screenW, float screenH, const char *serverName, uint16_t localPlayerId);
 

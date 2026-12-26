@@ -4,6 +4,8 @@
 #include "Minimap3D.h"
 
 #include "imgui.h"
+#include "Code/FrontEnd/HID.h"
+#include "Code/FrontEnd/HIDKeyboard.h"
 #include "Code/FrontEnd/MobileMenu.h"
 #include "Code/FrontEnd/MobileSettings.h"
 #include "Code/Audio/AudioEngine.h"
@@ -31,6 +33,8 @@ enum class SettingKind : int {
     Slider,
     Cycle,
     ActionReset,
+    Keybind,
+    ActionResetKeybinds,
 };
 
 struct SettingItem {
@@ -44,6 +48,8 @@ struct SettingItem {
     int maxVal;
     int step;
     int gpuLoad; // 0 = none, 1 = low, 2 = medium, 3 = high
+    HIDMapping hidMapping = HID_MAPPING_UNKNOWN;
+    bool hidNegate = false;
 };
 
 // --- Khmer Option Labels ---
@@ -56,11 +62,18 @@ static const char *const kTargeting[] = { "ចាក់សោគោលដៅ", "
 static const char *const kSteerTypes[] = { "អាណាឡូក", "ប៊ូតុង", "អូស" };
 static const char *const kTouchLayout[] = { "បុរាណ", "ទំនើប" };
 
-static const char *const kTabNames[4] = {
+#if !defined(__ANDROID__) && !defined(__APPLE__)
+static constexpr int kTabCount = 5;
+#else
+static constexpr int kTabCount = 4;
+#endif
+
+static const char *const kTabNames[5] = {
     "អេក្រង់",
     "ក្រាហ្វិក",
     "សំឡេង",
     "ការគ្រប់គ្រង",
+    "ប៊ូតុងក្តារចុច",
 };
 
 // Tab 0: អេក្រង់ (Display)
@@ -172,12 +185,96 @@ static const SettingItem kControlsItems[] = {
       nullptr, 0, 0, 0, 0, 0 },
 };
 
+// Tab 4: ប៊ូតុងក្តារចុច (Keybinds - PC Keyboard & Mouse)
+static const SettingItem kKeybindItems[] = {
+    { SettingKind::Section, MS_MAX, "ចលនាថ្មើរជើង", nullptr, nullptr, 0, 0, 0, 0, 0 },
+    { SettingKind::Keybind, MS_MAX, "ដើរទៅមុខ", "ចុច Enter ឬចុចលើជួរនេះ ដើម្បីផ្លាស់ប្ដូរប៊ូតុងដើរទៅមុខ។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PED_MOVE_Y, false },
+    { SettingKind::Keybind, MS_MAX, "ដើរថយក្រោយ", "ចុច Enter ឬចុចលើជួរនេះ ដើម្បីផ្លាស់ប្ដូរប៊ូតុងដើរថយក្រោយ។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PED_MOVE_Y, true },
+    { SettingKind::Keybind, MS_MAX, "ដើរទៅឆ្វេង", "ចុច Enter ឬចុចលើជួរនេះ ដើម្បីផ្លាស់ប្ដូរប៊ូតុងដើរទៅឆ្វេង។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PED_MOVE_X, true },
+    { SettingKind::Keybind, MS_MAX, "ដើរទៅស្ដាំ", "ចុច Enter ឬចុចលើជួរនេះ ដើម្បីផ្លាស់ប្ដូរប៊ូតុងដើរទៅស្ដាំ។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PED_MOVE_X, false },
+    { SettingKind::Keybind, MS_MAX, "រត់លឿន", "ប៊ូតុងសម្រាប់រត់លឿន (Sprint)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_SPRINT, false },
+    { SettingKind::Keybind, MS_MAX, "លោត", "ប៊ូតុងសម្រាប់លោត និងតោងឡើងជញ្ជាំង (Jump)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_JUMP, false },
+    { SettingKind::Keybind, MS_MAX, "អង្គុយ / ឱន", "ប៊ូតុងសម្រាប់អង្គុយ ឬឱនខ្លួន (Crouch)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_CROUCH, false },
+
+    { SettingKind::Section, MS_MAX, "ប្រយុទ្ធ និងអាវុធ", nullptr, nullptr, 0, 0, 0, 0, 0 },
+    { SettingKind::Keybind, MS_MAX, "វាយ / បាញ់", "ប៊ូតុងសម្រាប់វាយ ឬបាញ់អាវុធ (Attack / Fire)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_ATTACK, false },
+    { SettingKind::Keybind, MS_MAX, "តម្រង់បាញ់", "ប៊ូតុងសម្រាប់តម្រង់គោលដៅ (Aim / Target)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_ENTER_AND_EXIT_TARGETING, false },
+    { SettingKind::Keybind, MS_MAX, "អាវុធបន្ទាប់", "ប្ដូរទៅអាវុធបន្ទាប់ (Next Weapon)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_NEXT_WEAPON, false },
+    { SettingKind::Keybind, MS_MAX, "អាវុធមុន", "ប្ដូរទៅអាវុធមុន (Previous Weapon)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PREV_WEAPON, false },
+    { SettingKind::Keybind, MS_MAX, "មើលទៅក្រោយ", "ប៊ូតុងសម្រាប់ងាកមើលទៅក្រោយពេលដើរ។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PED_LOOK_BACK, false },
+
+    { SettingKind::Section, MS_MAX, "រថយន្ត", nullptr, nullptr, 0, 0, 0, 0, 0 },
+    { SettingKind::Keybind, MS_MAX, "ចូល / ចេញរថយន្ត", "ប៊ូតុងសម្រាប់ឡើង ឬចុះពីរថយន្ត (Enter / Exit)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_ENTER_CAR, false },
+    { SettingKind::Keybind, MS_MAX, "បង្កើនល្បឿន", "ប៊ូតុងជាន់ហ្គាសរថយន្ត (Accelerate)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_ACCELERATE, false },
+    { SettingKind::Keybind, MS_MAX, "ហ្វ្រាំង / ថយក្រោយ", "ប៊ូតុងជាន់ហ្វ្រាំង ឬបើកថយក្រោយ (Brake / Reverse)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_BRAKE, false },
+    { SettingKind::Keybind, MS_MAX, "បត់ឆ្វេង", "ប៊ូតុងបត់រថយន្តទៅឆ្វេង (Steer Left)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_VEHICLE_STEER_X, true },
+    { SettingKind::Keybind, MS_MAX, "បត់ស្ដាំ", "ប៊ូតុងបត់រថយន្តទៅស្ដាំ (Steer Right)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_VEHICLE_STEER_X, false },
+    { SettingKind::Keybind, MS_MAX, "ហ្វ្រាំងដៃ", "ប៊ូតុងទាញហ្វ្រាំងដៃ (Handbrake)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_HANDBRAKE, false },
+    { SettingKind::Keybind, MS_MAX, "ស៊ីផ្លេ", "ប៊ូតុងចុចស៊ីផ្លេរថយន្ត (Horn)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_HORN, false },
+    { SettingKind::Keybind, MS_MAX, "នីត្រូ (Nitro)", "ប៊ូតុងបើកល្បឿននីត្រូរថយន្ត។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_NITRO, false },
+    { SettingKind::Keybind, MS_MAX, "វិទ្យុបន្ទាប់", "ប្ដូរប៉ុស្តិ៍វិទ្យុបន្ទាប់ក្នុងរថយន្ត។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_RADIO_NEXT_STATION, false },
+    { SettingKind::Keybind, MS_MAX, "វិទ្យុមុន", "ប្ដូរប៉ុស្តិ៍វិទ្យុមុនក្នុងរថយន្ត។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_RADIO_PREV_STATION, false },
+
+    { SettingKind::Section, MS_MAX, "កាមេរ៉ា និងទូទៅ", nullptr, nullptr, 0, 0, 0, 0, 0 },
+    { SettingKind::Keybind, MS_MAX, "ប្ដូរមុំកាមេរ៉ា", "ប្ដូរចម្ងាយ ឬមុំកាមេរ៉ា (Change Camera)។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_CAMERA_CLOSER, false },
+    { SettingKind::Keybind, MS_MAX, "សកម្មភាព / ទូរស័ព្ទ", "ប៊ូតុងប្រើប្រាស់សកម្មភាពទូទៅ ឬទូរស័ព្ទ។", nullptr, 0, 0, 0, 0, 0, HID_MAPPING_PHONE, false },
+
+    { SettingKind::Section, MS_MAX, "លំនាំដើម", nullptr, nullptr, 0, 0, 0, 0, 0 },
+    { SettingKind::ActionResetKeybinds, MS_MAX, "កំណត់ប៊ូតុងក្តារចុចទៅលំនាំដើម",
+      "ត្រឡប់ការកំណត់ប៊ូតុងក្តារចុច និងកណ្ដុរទាំងអស់ទៅជាលំនាំដើមវិញ។",
+      nullptr, 0, 0, 0, 0, 0 },
+};
+
 static const SettingItem *GetTabItems(int tab, int &outCount) {
     switch (tab) {
         case 0: outCount = (int)(sizeof(kDisplayItems) / sizeof(kDisplayItems[0])); return kDisplayItems;
         case 1: outCount = (int)(sizeof(kGraphicsItems) / sizeof(kGraphicsItems[0])); return kGraphicsItems;
         case 2: outCount = (int)(sizeof(kAudioItems) / sizeof(kAudioItems[0])); return kAudioItems;
-        default: outCount = (int)(sizeof(kControlsItems) / sizeof(kControlsItems[0])); return kControlsItems;
+        case 3: outCount = (int)(sizeof(kControlsItems) / sizeof(kControlsItems[0])); return kControlsItems;
+        default: outCount = (int)(sizeof(kKeybindItems) / sizeof(kKeybindItems[0])); return kKeybindItems;
+    }
+}
+
+static void GetKeybindLabel(HIDMapping mapping, bool negate, char *outBuf, size_t outCap) {
+    if (!outBuf || outCap == 0) return;
+    outBuf[0] = '\0';
+    if (CHID::GetInstance() && CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD) {
+        CHIDKeyboard *kb = (CHIDKeyboard *)CHID::GetInstance();
+        GxtChar *gxt = kb->GetMappingString(mapping, negate);
+        if (gxt) {
+            size_t j = 0;
+            for (size_t i = 0; gxt[i] != 0 && j + 1 < outCap; ++i) {
+                uint16_t ch = (uint16_t)gxt[i];
+                if (ch >= 32 && ch < 127) {
+                    outBuf[j++] = (char)ch;
+                }
+            }
+            outBuf[j] = '\0';
+        }
+    }
+    if (!outBuf[0]) {
+        snprintf(outBuf, outCap, "---");
+    }
+}
+
+static void ApplyKeybindReplacement(HIDMapping mapping, bool negate, OSKeyboardKey key, MouseButtons mouseBtn) {
+    if (!CHID::GetInstance() || CHID::GetInputType() != HID_INPUT_TYPE_KEYBOARD) return;
+    CHIDKeyboard *kb = (CHIDKeyboard *)CHID::GetInstance();
+    kb->ReplaceMapping(mapping, key, negate, mouseBtn);
+    if (mapping == HID_MAPPING_PHONE) {
+        kb->ReplaceMapping(HID_MAPPING_SWAP_WEAPONS_AND_PURCHASE, key, false, mouseBtn);
+        kb->ReplaceMapping(HID_MAPPING_DROP_ITEM, key, false, mouseBtn);
+    } else if (mapping == HID_MAPPING_VEHICLE_STEER_X) {
+        kb->ReplaceMapping(negate ? HID_MAPPING_VEHICLE_STEER_LEFT : HID_MAPPING_VEHICLE_STEER_RIGHT,
+                           key, false, mouseBtn);
+    }
+    kb->SaveMappingsToDisk();
+}
+
+static void ResetAllKeybinds() {
+    CHIDKeyboard::RestoreDefaultMappings();
+    if (CHID::GetInstance() && CHID::GetInputType() == HID_INPUT_TYPE_KEYBOARD) {
+        ((CHIDKeyboard *)CHID::GetInstance())->SaveMappingsToDisk();
     }
 }
 
@@ -190,6 +287,9 @@ static int g_settingSel = 1;   // index into current tab items (non-section)
 static int g_quitSel = 1;      // 0 = Quit, 1 = Cancel (safe default)
 static float g_fadeAlpha = 0.0f;
 static bool g_scrollToSelected = false;
+static bool g_rebindActive = false;
+static int g_rebindItemIdx = -1;
+static int g_rebindArmFrames = 0; // ignore the opening click frame so LMB click doesn't bind immediately
 
 static int FirstSelectableIndex(int tab) {
     int count = 0;
@@ -434,7 +534,58 @@ void Close() {
     g_open = false;
     g_page = Page::Main;
     g_fadeAlpha = 0.0f;
+    g_rebindActive = false;
+    g_rebindItemIdx = -1;
     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
+}
+
+bool IsWaitingForKeybind() {
+    return g_open && g_page == Page::Settings && g_rebindActive && g_rebindArmFrames <= 0;
+}
+
+bool OnRawOSKey(int osKey, bool pressed) {
+    if (!IsWaitingForKeybind()) return false;
+    if (!pressed) return true;
+    if (osKey == KK_ESCAPE) {
+        g_rebindActive = false;
+        g_rebindItemIdx = -1;
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
+        return true;
+    }
+    if (osKey >= 0 && osKey < KK_MAX) {
+        int count = 0;
+        const SettingItem *items = GetTabItems(g_settingsTab, count);
+        if (g_rebindItemIdx >= 0 && g_rebindItemIdx < count &&
+            items[g_rebindItemIdx].kind == SettingKind::Keybind) {
+            ApplyKeybindReplacement(items[g_rebindItemIdx].hidMapping,
+                                    items[g_rebindItemIdx].hidNegate,
+                                    (OSKeyboardKey)osKey, NUM_MOUSE_BUTTON_MAPPINGS);
+            AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        }
+        g_rebindActive = false;
+        g_rebindItemIdx = -1;
+        return true;
+    }
+    return true;
+}
+
+bool OnRawMouseBind(int mouseBtn) {
+    if (!IsWaitingForKeybind()) return false;
+    if (mouseBtn >= 0 && mouseBtn < NUM_MOUSE_BUTTON_MAPPINGS) {
+        int count = 0;
+        const SettingItem *items = GetTabItems(g_settingsTab, count);
+        if (g_rebindItemIdx >= 0 && g_rebindItemIdx < count &&
+            items[g_rebindItemIdx].kind == SettingKind::Keybind) {
+            ApplyKeybindReplacement(items[g_rebindItemIdx].hidMapping,
+                                    items[g_rebindItemIdx].hidNegate,
+                                    KK_MAX, (MouseButtons)mouseBtn);
+            AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        }
+        g_rebindActive = false;
+        g_rebindItemIdx = -1;
+        return true;
+    }
+    return true;
 }
 
 void Toggle() {
@@ -464,6 +615,14 @@ bool OnKeyEvent(int sampKey, bool pressed) {
                 return true;
         }
     } else if (g_page == Page::Settings) {
+        if (g_rebindActive) {
+            if (sampKey == SAMP_KEY_ESCAPE) {
+                g_rebindActive = false;
+                g_rebindItemIdx = -1;
+                AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
+            }
+            return true;
+        }
         int count = 0;
         const SettingItem *items = GetTabItems(g_settingsTab, count);
         switch (sampKey) {
@@ -473,12 +632,12 @@ bool OnKeyEvent(int sampKey, bool pressed) {
                 AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
                 return true;
             case SAMP_KEY_Q:
-                g_settingsTab = (g_settingsTab + 3) % 4;
+                g_settingsTab = (g_settingsTab + kTabCount - 1) % kTabCount;
                 g_settingSel = FirstSelectableIndex(g_settingsTab);
                 g_scrollToSelected = true;
                 return true;
             case SAMP_KEY_E:
-                g_settingsTab = (g_settingsTab + 1) % 4;
+                g_settingsTab = (g_settingsTab + 1) % kTabCount;
                 g_settingSel = FirstSelectableIndex(g_settingsTab);
                 g_scrollToSelected = true;
                 return true;
@@ -500,6 +659,13 @@ bool OnKeyEvent(int sampKey, bool pressed) {
                 if (g_settingSel >= 0 && g_settingSel < count) {
                     if (items[g_settingSel].kind == SettingKind::ActionReset) {
                         ResetTabDefaults(g_settingsTab);
+                    } else if (items[g_settingSel].kind == SettingKind::ActionResetKeybinds) {
+                        ResetAllKeybinds();
+                        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+                    } else if (items[g_settingSel].kind == SettingKind::Keybind) {
+                        g_rebindActive = true;
+                        g_rebindItemIdx = g_settingSel;
+                        g_rebindArmFrames = 2;
                     } else if (items[g_settingSel].kind == SettingKind::Cycle) {
                         AdjustSetting(items[g_settingSel], 1);
                     }
@@ -534,6 +700,8 @@ bool OnKeyEvent(int sampKey, bool pressed) {
 
 void Render(float screenW, float screenH, const char *serverName, uint16_t localPlayerId) {
     if (!g_open || screenW <= 0.0f || screenH <= 0.0f) return;
+
+    if (g_rebindArmFrames > 0) g_rebindArmFrames--;
 
     ImGuiIO &io = ImGui::GetIO();
     float dt = (io.DeltaTime > 0.0f && io.DeltaTime < 0.25f) ? io.DeltaTime : 0.016f;
@@ -755,7 +923,7 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         tx += DrawKeycap(dl, font, subSz * 0.88f, ImVec2(tx, tabY + (tabH - 26.0f) * 0.5f), "Q", a) + 14.0f * uiScale;
 #endif
 
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < kTabCount; ++t) {
             ImVec2 tsz = SampShapedText::CalcSize(font, itemTitleSz * 0.95f, kTabNames[t], 0.0f, true);
             float tw = tsz.x + 28.0f * uiScale;
             ImGui::SetCursorScreenPos(ImVec2(tx, tabY));
@@ -774,6 +942,8 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                                   ImVec2(tx + tw - 8.0f * uiScale, tabY + tabH), colBlue, 1.5f);
             }
             if (tClick) {
+                g_rebindActive = false;
+                g_rebindItemIdx = -1;
                 g_settingsTab = t;
                 g_settingSel = FirstSelectableIndex(g_settingsTab);
                 g_scrollToSelected = true;
@@ -960,10 +1130,55 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                     ldl->AddRectFilled(ImVec2(dx, dy), ImVec2(dx + dashW, dy + 2.5f * uiScale), dcol, 1.0f);
                     dx += dashW + dashGap;
                 }
+            } else if (it.kind == SettingKind::Keybind) {
+                bool waitingThis = (g_rebindActive && g_rebindItemIdx == i);
+                char keyTxt[64] = {};
+                if (waitingThis) {
+                    snprintf(keyTxt, sizeof(keyTxt), "ចុចប៊ូតុង...");
+                } else {
+                    GetKeybindLabel(it.hidMapping, it.hidNegate, keyTxt, sizeof(keyTxt));
+                }
+                ImVec2 ksz = waitingThis ? SampShapedText::CalcSize(font, subSz * 0.92f, keyTxt, 0.0f, true)
+                                         : font->CalcTextSizeA(subSz * 0.95f, FLT_MAX, 0.0f, keyTxt);
+                float pillW = ksz.x + 28.0f * uiScale;
+                if (pillW < 76.0f * uiScale) pillW = 76.0f * uiScale;
+                float pillH = 30.0f * uiScale;
+                ImVec2 kpMin(rMax.x - 16.0f * uiScale - pillW, midY - pillH * 0.5f);
+                ImVec2 kpMax(rMax.x - 16.0f * uiScale, midY + pillH * 0.5f);
+
+                ImU32 kpBg = waitingThis ? colBlueBright
+                                         : (sel ? IM_COL32(226, 232, 240, (int)(255 * a))
+                                                : IM_COL32(24, 31, 44, (int)(235 * a)));
+                ImU32 kpBd = waitingThis ? IM_COL32(147, 197, 253, (int)(255 * a))
+                                         : (sel ? IM_COL32(148, 163, 184, (int)(200 * a))
+                                                : IM_COL32(255, 255, 255, (int)(45 * a)));
+                ImU32 kpFg = waitingThis ? colTextWhite : (sel ? colTextDark : colTextWhite);
+                ldl->AddRectFilled(kpMin, kpMax, kpBg, 5.0f);
+                ldl->AddRect(kpMin, kpMax, kpBd, 5.0f, 0, 1.2f);
+                if (waitingThis) {
+                    SampShapedText::Draw(ldl, font, subSz * 0.92f,
+                                         ImVec2(kpMin.x + (pillW - ksz.x) * 0.5f, kpMin.y + (pillH - ksz.y) * 0.5f),
+                                         kpFg, keyTxt, 0.0f, true);
+                } else {
+                    ldl->AddText(font, subSz * 0.95f,
+                                 ImVec2(kpMin.x + (pillW - ksz.x) * 0.5f, kpMin.y + (pillH - ksz.y) * 0.5f),
+                                 kpFg, keyTxt);
+                }
+                if (clicked && !g_rebindActive) {
+                    g_rebindActive = true;
+                    g_rebindItemIdx = i;
+                    g_rebindArmFrames = 2;
+                }
             } else if (it.kind == SettingKind::ActionReset) {
                 DrawChevronRight(ldl, ImVec2(rMax.x - 20.0f * uiScale, midY), 6.5f * uiScale, subCol);
                 if (clicked) {
                     ResetTabDefaults(g_settingsTab);
+                }
+            } else if (it.kind == SettingKind::ActionResetKeybinds) {
+                DrawChevronRight(ldl, ImVec2(rMax.x - 20.0f * uiScale, midY), 6.5f * uiScale, subCol);
+                if (clicked) {
+                    ResetAllKeybinds();
+                    AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
                 }
             }
 
@@ -1001,7 +1216,11 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                              selItem.label, rightW - 88.0f * uiScale, true);
         iy += hdrSz.y + 10.0f * uiScale;
 
-        if (selItem.desc) {
+        if (g_rebindActive && g_rebindItemIdx == g_settingSel) {
+            SampShapedText::Draw(dl, font, subSz, ImVec2(ix, iy), colBlue,
+                                 "ចុចប៊ូតុងក្តារចុច ឬប៊ូតុងកណ្ដុរណាមួយដើម្បីកំណត់ថ្មី។\nចុច ESC ដើម្បីបោះបង់។",
+                                 rightW - 44.0f * uiScale, false);
+        } else if (selItem.desc) {
             SampShapedText::Draw(dl, font, subSz, ImVec2(ix, iy), colTextMuted,
                                  selItem.desc, rightW - 44.0f * uiScale, false);
         }
