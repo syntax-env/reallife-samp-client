@@ -32,6 +32,9 @@
 #include "../Renderer/occlusion.h"
 #include "../Renderer/pointlights.h"
 #include "../Renderer/specialfx.h"
+#ifdef SAMP_BUILD
+#include "../Renderer/weather.h"
+#endif
 #include "../Renderer/zonecull.h"
 #include "../RwStuff/VisibilityPlugins.h"
 #include "../RwStuff/handy.h"
@@ -282,13 +285,17 @@ void CRenderer::RenderRoads()
     SetAmbientColours();
 
 #ifdef SAMP_BUILD
-    // Ultra Graphics (MS_Visuals == 3): bind live 360° world reflection buffer onto roads
-    // for real-time wet-asphalt Fresnel reflections of buildings, trees, neon & sky at 60 FPS.
-    bool ultraWetRoads = (!CMirrors::bRenderingReflection && MobileSettings::Get(MS_Visuals) == 3 &&
-                          CMirrors::reflBuffer[0] != NULL);
+    // Rain water & Ultra wet-road reflections:
+    // - On Ultra (MS_Visuals == 3): always active (0.24 dry sheen -> 0.36 mirror-wet in rain)
+    // - On High (MS_Visuals == 2): active automatically whenever roads are wet from rain
+    int visLvl = MobileSettings::Get(MS_Visuals);
+    float rainWet = CWeather::WetRoads;
+    bool ultraWetRoads = (!CMirrors::bRenderingReflection && CMirrors::reflBuffer[0] != NULL &&
+                          (visLvl == 3 || (visLvl == 2 && rainWet > 0.05f)));
     if (ultraWetRoads)
     {
-        SetReflMap(0.32f);
+        float roadShininess = (visLvl == 3) ? (0.24f + 0.12f * rainWet) : (0.30f * rainWet);
+        SetReflMap(roadShininess);
     }
 #endif
 

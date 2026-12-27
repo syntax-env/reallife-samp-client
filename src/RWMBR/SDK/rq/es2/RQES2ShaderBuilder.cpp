@@ -140,10 +140,18 @@ void BuildPixelSource(unsigned int flags)
         PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
         if (!(flags & SHADERFLAG_LIGHTING))
         {
-            // Wet-road planar Fresnel reflection (roads are unlit vertex-colored buildings):
-            // dark wet asphalt sheen + crisp grazing-angle reflections of buildings, neon & sky.
-            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 1.25, 0.0, 0.58);");
-            PXL("fcolor.xyz = mix(fcolor.xyz * 0.86, max(ReflTexture.xyz * 1.15, fcolor.xyz * 0.80), roadRefl);");
+            // Rain water / wet-asphalt Fresnel reflection (roads are unlit vertex-colored buildings):
+            // Steep viewing angles near feet stay dark wet asphalt; grazing angles down the street
+            // mirror buildings, neon & sky with subtle organic rain-puddle pooling.
+            PXL("lowp float roadLuma = dot(fcolor.xyz, vec3(0.299, 0.587, 0.114));");
+            if (flags & SHADERFLAG_TEXTURE)
+                PXL("lowp float puddleWave = 0.78 + 0.22 * sin(Out_Tex0.x * 18.0) * cos(Out_Tex0.y * 18.0);")
+            else
+                PXL("lowp float puddleWave = 1.0;")
+            PXL("lowp float asphaltMask = clamp(1.15 - roadLuma * 0.75, 0.35, 1.0) * puddleWave;");
+            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 1.45 * asphaltMask, 0.0, 0.65);");
+            PXL("lowp vec3 wetBase = fcolor.xyz * (0.76 + 0.16 * (1.0 - roadRefl));");
+            PXL("fcolor.xyz = mix(wetBase, ReflTexture.xyz * 0.95, roadRefl);");
         }
         else
         {
@@ -389,7 +397,10 @@ void BuildVertexSource(unsigned int flags)
         {
             VTX("vec3 reflVector = normalize(WorldPos.xyz - CameraPosition.xyz);");
 #ifdef SAMP_BUILD
-            VTX("Out_Fresnel = clamp(0.28 + 0.72 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 3.0), 0.25, 1.0);");
+            if (!(flags & SHADERFLAG_LIGHTING))
+                VTX("Out_Fresnel = clamp(0.05 + 0.95 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 4.0), 0.05, 1.0);")
+            else
+                VTX("Out_Fresnel = clamp(0.28 + 0.72 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 3.0), 0.25, 1.0);")
 #endif
             VTX("reflVector = reflVector - 2.0 * dot(reflVector, WorldNormal) * WorldNormal;");
             if (flags & SHADERFLAG_REFLECTION)
