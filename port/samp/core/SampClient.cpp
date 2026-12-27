@@ -1496,6 +1496,10 @@ static bool g_prevKnifeAttackHeld = false;
 static uint32_t g_lastKnifeStabMs = 0;
 static uint8_t g_knifeComboToggle = 0;
 static uint32_t g_lastLocalMeleeGiveMs = 0;
+static uint32_t g_pendingMeleeApexMs = 0;
+static uint8_t g_pendingMeleeWeapon = 0;
+static uint32_t g_lastMeleeSwingActionMs = 0;
+static uint8_t g_localMeleeHitCombo = 0;
 
 static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
                         int weaponId, int hitZone, float damageFactor) {
@@ -1549,7 +1553,12 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
     if (dmg < 1.0f) dmg = GetWeaponSampDamage((uint8_t)weaponId);
     if (dmg > 100.0f) dmg = 100.0f;
     uint32_t bp = (hitZone >= 3 && hitZone <= 9) ? (uint32_t)hitZone : 3;
-    if (weaponId <= 15) g_lastLocalMeleeGiveMs = nowMs;
+    if (weaponId <= 15) {
+        g_lastLocalMeleeGiveMs = nowMs;
+        g_pendingMeleeApexMs = 0;
+        g_localMeleeHitCombo = (uint8_t)((g_localMeleeHitCombo + 1) % 3);
+        SampOverlay::TriggerHitmarker(g_localMeleeHitCombo == 0);
+    }
     SendGiveTakeDamage(false, pid, dmg, (uint32_t)weaponId, bp);
     // Blood feedback on melee hit against remote player
     CVector vp = victim->GetPosition();
@@ -1663,6 +1672,10 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
 
     g_lastKnifeStabMs = nowMs;
     g_lastLocalMeleeGiveMs = nowMs;
+    g_lastMeleeSwingActionMs = nowMs;
+    g_pendingMeleeApexMs = 0;
+    g_localMeleeHitCombo = (uint8_t)((g_localMeleeHitCombo + 1) % 3);
+    SampOverlay::TriggerHitmarker(g_localMeleeHitCombo == 0);
 
     CVector tpos = targetPed->GetPosition();
     float dx = tpos.x - pos.x;
@@ -1708,21 +1721,28 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
 }
 
 // Reliable attacker-side melee GiveDamage fallback for all non-knife melee weapons (Fist, Katana,
-// Bat, Nightstick, Shovel, etc.) in case GTA's CPedScanner/FightStrike misses a moving remote ped.
+// Bat, Nightstick, Shovel, etc.) with ~120ms apex hit-frame delay so damage, blood, hitmarker,
+// and server stagger align with visual blade/fist contact instead of firing at keypress frame 0.
 // Shares g_lastLocalMeleeGiveMs with OnPedDamage so hits are never double-reported.
 static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
-    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) return;
-    if ((nowMs - g_lastLocalMeleeGiveMs) < 550) return;
+    if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) {
+        g_pendingMeleeApexMs = 0;
+        return;
+    }
 
     CPlayerPed *ped = GetLocalPed();
     if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle ||
         ped->m_nPedFlags.bIsDucking || !ped->m_nPedFlags.bIsStanding) {
+        g_pendingMeleeApexMs = 0;
         return;
     }
 
     CWeapon *wpn = ped->GetWeapon();
     uint8_t wt = wpn ? (uint8_t)wpn->m_eWeaponType : 0;
-    if (wt > 15 || wt == WEAPONTYPE_KNIFE) return;
+    if (wt > 15 || wt == WEAPONTYPE_KNIFE) {
+        g_pendingMeleeApexMs = 0;
+        return;
+    }
 
     CPad *pad = CPad::GetPad(0);
     bool attacking = false;
@@ -1735,7 +1755,21 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
                      (g_rawHeldKeys & 4) != 0 ||
                      heavyCombo);
     }
-    if (!attacking) return;
+
+    // Arm a 120ms apex-frame check when a melee swing starts (and no native hit already fired)
+    if (attacking) {
+        g_lastMeleeSwingActionMs = nowMs;
+        if (g_pendingMeleeApexMs == 0 && (nowMs - g_lastLocalMeleeGiveMs) >= 550) {
+            g_pendingMeleeApexMs = nowMs + 120;
+            g_pendingMeleeWeapon = wt;
+        }
+    }
+
+    if (g_pendingMeleeApexMs == 0 || nowMs < g_pendingMeleeApexMs) return;
+    g_pendingMeleeApexMs = 0;
+
+    // If weapon changed mid-swing or GTA's native OnPedDamage already landed, skip fallback
+    if (wt != g_pendingMeleeWeapon || (nowMs - g_lastLocalMeleeGiveMs) < 550) return;
 
     float fwdX = -sinf(ped->m_fCurrentHeading);
     float fwdY = cosf(ped->m_fCurrentHeading);
@@ -1750,6 +1784,8 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
     if (targetId == 0xFFFF || !targetPed) return;
 
     g_lastLocalMeleeGiveMs = nowMs;
+    g_localMeleeHitCombo = (uint8_t)((g_localMeleeHitCombo + 1) % 3);
+    SampOverlay::TriggerHitmarker(g_localMeleeHitCombo == 0);
     float dmg = GetWeaponSampDamage(wt);
     SendGiveTakeDamage(false, targetId, dmg, wt, 3);
 
@@ -1759,7 +1795,7 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
     if (dLen > 0.01f) dir *= (0.3f / dLen);
     CVector bPos(tp.x, tp.y, tp.z + 0.2f);
     g_fx.AddBlood(bPos, dir, 10, targetPed->m_lightingFromCollision);
-    SAMP_LOGI("Melee fallback HIT pid=%u wpn=%u dmg=%.1f", targetId, wt, dmg);
+    SAMP_LOGI("Melee apex HIT pid=%u wpn=%u dmg=%.1f", targetId, wt, dmg);
 }
 
 static void HandleIncomingBulletSync(Packet *pkt) {
@@ -4246,6 +4282,10 @@ static void OnGameProcess() {
         CheckAndProcessLocalMeleeGive(nowMs);
 
         uint32_t rateMs = inVeh ? g_inCarSendRateMs : g_onFootSendRateMs;
+        // Boost OnFootSync to 40Hz (25ms) during active melee PvP for razor-sharp spacing & sidesteps
+        if (!inVeh && (meleeDownNow || (nowMs - g_lastMeleeSwingActionMs) < 900) && rateMs > 25) {
+            rateMs = 25;
+        }
         if ((nowMs - g_lastSyncSentMs) >= rateMs || g_rawLatchedKeys != 0 || g_pendingExKey != 0) {
             g_lastSyncSentMs = nowMs;
             SendLocalSync();

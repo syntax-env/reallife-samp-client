@@ -3015,6 +3015,47 @@ static void DrawCefDownloadCard(float screenW, float screenH) {
     dl->AddText(font, smallSz * 0.94f, ImVec2(x0 + pad, curY), IM_COL32(155, 155, 166, 255), speedBuf);
 }
 
+static float g_hitmarkerTimer = 0.0f;
+static bool g_hitmarkerHeavy = false;
+
+void TriggerHitmarker(bool heavy) {
+    g_hitmarkerTimer = heavy ? 0.22f : 0.16f;
+    g_hitmarkerHeavy = heavy;
+}
+
+static void DrawHitmarker(float sw, float sh, float dt) {
+    if (g_hitmarkerTimer <= 0.0f) return;
+    g_hitmarkerTimer -= dt;
+    if (g_hitmarkerTimer <= 0.0f) {
+        g_hitmarkerTimer = 0.0f;
+        return;
+    }
+    float maxT = g_hitmarkerHeavy ? 0.22f : 0.16f;
+    float alpha = g_hitmarkerTimer / maxT;
+    if (alpha > 1.0f) alpha = 1.0f;
+    uint8_t a = (uint8_t)(alpha * 235.0f);
+    uint8_t sa = (uint8_t)(alpha * 165.0f);
+
+    float scale = sh / 1080.0f;
+    if (scale < 0.7f) scale = 0.7f;
+    float cx = sw * 0.5f;
+    float cy = sh * 0.5f;
+    float inner = (g_hitmarkerHeavy ? 6.0f : 5.0f) * scale;
+    float outer = (g_hitmarkerHeavy ? 15.0f : 12.0f) * scale;
+    float thick = (g_hitmarkerHeavy ? 2.6f : 2.0f) * scale;
+
+    ImU32 col = g_hitmarkerHeavy ? IM_COL32(255, 200, 64, a) : IM_COL32(255, 255, 255, a);
+    ImU32 shadow = IM_COL32(0, 0, 0, sa);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const float dirs[4][2] = {{-1.0f, -1.0f}, {1.0f, -1.0f}, {-1.0f, 1.0f}, {1.0f, 1.0f}};
+    for (int i = 0; i < 4; ++i) {
+        ImVec2 p0(cx + dirs[i][0] * inner, cy + dirs[i][1] * inner);
+        ImVec2 p1(cx + dirs[i][0] * outer, cy + dirs[i][1] * outer);
+        dl->AddLine(ImVec2(p0.x + 1.0f, p0.y + 1.0f), ImVec2(p1.x + 1.0f, p1.y + 1.0f), shadow, thick + 1.0f);
+        dl->AddLine(p0, p1, col, thick);
+    }
+}
+
 void Render(int screenWidth, int screenHeight) {
     if (screenWidth <= 0 || screenHeight <= 0) return;
     if (!g_imguiCreated) Init();
@@ -3145,6 +3186,7 @@ void Render(int screenWidth, int screenHeight) {
         DrawTextLabels3D();
         DrawTextDraws((float)screenWidth, (float)screenHeight);
         DrawGameText((float)screenWidth, (float)screenHeight);
+        DrawHitmarker((float)screenWidth, (float)screenHeight, io.DeltaTime);
     }
     {
         KillFxHudBanner kb = RealLifeProtocols::GetKillFxBanner();
