@@ -1536,10 +1536,10 @@ static void OnPedDamage(void *victimPedPtr, void *inflictorEntityPtr,
     }
     if (!isLocalInflictor) return;
 
-    // Guns are already reported by OnBulletImpact; avoid double-reporting melee/knife within cooldown
+    // Guns are already reported by OnBulletImpact; avoid double-reporting melee/knife within full swing window
     if ((weaponId >= 22 && weaponId <= 34) || weaponId == 38) return;
-    if (weaponId == WEAPONTYPE_KNIFE && (nowMs - g_lastKnifeStabMs) < 350) return;
-    if (weaponId <= 15 && (nowMs - g_lastLocalMeleeGiveMs) < 350) return;
+    if (weaponId == WEAPONTYPE_KNIFE && (nowMs - g_lastKnifeStabMs) < 650) return;
+    if (weaponId <= 15 && (nowMs - g_lastLocalMeleeGiveMs) < 650) return;
 
     uint16_t pid = SampWorldPools::FindPlayerId(victim);
     if (pid == 0xFFFF) return;
@@ -1662,6 +1662,7 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     if (targetId == 0xFFFF || !targetPed) return;
 
     g_lastKnifeStabMs = nowMs;
+    g_lastLocalMeleeGiveMs = nowMs;
 
     CVector tpos = targetPed->GetPosition();
     float dx = tpos.x - pos.x;
@@ -1711,7 +1712,7 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
 // Shares g_lastLocalMeleeGiveMs with OnPedDamage so hits are never double-reported.
 static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
     if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) return;
-    if ((nowMs - g_lastLocalMeleeGiveMs) < 380) return;
+    if ((nowMs - g_lastLocalMeleeGiveMs) < 550) return;
 
     CPlayerPed *ped = GetLocalPed();
     if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle || ped->m_nPedFlags.bIsDucking) return;

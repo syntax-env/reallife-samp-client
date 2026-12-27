@@ -1189,11 +1189,12 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         slot.playingPartialAnim = IsPartialAnimation(lib, anim);
     }
 
-    // Open a 0.34s active melee strike window on every remote melee swing — including continuous
-    // combos, heavy attacks (RMB+F), and packets where the server delta-omitted unchanged animId.
-    bool continuousMeleeSwing = (meleeAttackKey || isEffectiveMeleeAnim) && !wantDuck &&
+    // Open a 0.34s active melee strike window on every remote melee swing.
+    // Never re-open from a lingering melee animation (isEffectiveMeleeAnim) after a swing
+    // already connected — only from a fresh swing or a held attack key past full combo cooldown.
+    bool continuousMeleeSwing = meleeAttackKey && !wantDuck &&
                                 g_worldAnimTime > slot.meleeSwingUntil &&
-                                (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.42f;
+                                (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.55f;
     if ((playedSyncedAttackAnim || triggeredFallbackMelee || continuousMeleeSwing) &&
         slot.currentWeapon <= 15) {
         slot.meleeSwingUntil = g_worldAnimTime + 0.34f;
@@ -1204,7 +1205,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
     // during the 0.34s active swing window).
     if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
         slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
-        (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.42f) {
+        (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.52f) {
         if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
             if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
                 CVector ap = ped->GetPosition();
@@ -3223,7 +3224,7 @@ void UpdateAll(float dt) {
         // Per-frame active melee strike window check (handles mid-swing lunges & moving targets)
         if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
             !slot.isDead && slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
-            (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.42f) {
+            (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.52f) {
             if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
                 if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
                     CVector ap = ped->GetPosition();
