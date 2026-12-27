@@ -147,7 +147,7 @@ static void NavigateIfReady() {
     printf("[GTASA-Win] Embedded WebView2 navigating to %s\n", url.c_str());
 }
 
-class ControllerCompletedHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+class ControllerCompletedHandler final : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
     ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -210,7 +210,7 @@ private:
     LONG ref_ = 1;
 };
 
-class EnvCompletedHandler : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
+class EnvCompletedHandler final : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
 public:
     ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
     ULONG STDMETHODCALLTYPE Release() override {

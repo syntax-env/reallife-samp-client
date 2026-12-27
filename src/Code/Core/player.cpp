@@ -1251,6 +1251,11 @@ void CPlayerInfo::ArrestPlayer()
 
 void CPlayerInfo::WorkOutEnergyFromHunger()
 {
+#ifdef SAMP_BUILD
+    // SA-MP servers manage hunger/thirst themselves; disable GTA:SA single-player starvation
+    // so standing still never triggers stomach rumbles or -1.6 HP phantom collision damage.
+    return;
+#endif
     if (CCheat::IsCheatActive(CCheat::NOFOOD_CHEAT))
         return;
 

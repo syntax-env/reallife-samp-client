@@ -28,7 +28,7 @@
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
 
-#include "Code/Renderer/Sprite2d.h"
+#include "Code/Renderer/sprite2d.h"
 #include "RWMBR/SDK/driver/mbr/baintogl.h"
 #include "RWMBR/SDK/src/baimras.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"

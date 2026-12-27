@@ -14,7 +14,7 @@
 #include "Code/FrontEnd/loadingscreen.h"
 #include "Code/Animation/CutsceneMgr.h"
 #include "Code/Objects/CutsceneObject.h"
-#include "Code/Peds/CopPed.h"
+#include "Code/Peds/copped.h"
 #include "Code/Peds/PlayerPed.h"
 #include "Code/Renderer/sprite2d.h"
 #include "Code/Vehicles/Heli.h"

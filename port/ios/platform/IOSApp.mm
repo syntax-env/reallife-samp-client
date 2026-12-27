@@ -206,13 +206,18 @@ static constexpr int kIOSMaxTouchSlots = 10;
 
 // Hidden UITextField for iOS soft keyboard input into SampOverlay chat/dialogs
 @interface GTASAKeyboardField : UITextField
+@property (nonatomic, assign) BOOL backspaceHandledByDelegate;
 @end
 
 @implementation GTASAKeyboardField
 - (void)deleteBackward {
+    self.backspaceHandledByDelegate = NO;
     [super deleteBackward];
-    IOS_DispatchSpecialKey(1); // Backspace
-    // Always keep a single space in the hidden UITextField so subsequent Backspace taps still fire deleteBackward
+    if (!self.backspaceHandledByDelegate) {
+        IOS_DispatchSpecialKey(1); // Backspace fallback when text was empty
+    }
+    self.backspaceHandledByDelegate = NO;
+    // Always keep a single space in the hidden UITextField so subsequent Backspace taps fire reliably
     self.text = @" ";
 }
 @end
@@ -430,12 +435,17 @@ static void *GameThreadMain(void *arg)
 }
 
 - (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
-    // Backspace is already delivered cleanly by GTASAKeyboardField::deleteBackward;
-    // do not fire a second backspace here when string is empty.
-    if (string.length > 0) {
+    // On iOS 14+, tapping Backspace on a non-empty UITextField (our sentinel @" ") routes directly
+    // here with range.length > 0 && string.length == 0 without calling -[UITextField deleteBackward].
+    if (string.length == 0 && range.length > 0) {
+        if ([textField isKindOfClass:[GTASAKeyboardField class]]) {
+            ((GTASAKeyboardField *)textField).backspaceHandledByDelegate = YES;
+        }
+        IOS_DispatchSpecialKey(1); // Backspace
+    } else if (string.length > 0) {
         IOS_DispatchTextUtf8(string.UTF8String);
     }
-    textField.text = @" "; // Keep non-empty so deleteBackward always fires
+    textField.text = @" "; // Keep non-empty so subsequent Backspace taps always fire
     return NO;
 }
 

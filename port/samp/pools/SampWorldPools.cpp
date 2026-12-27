@@ -25,7 +25,7 @@
 
 #include "Code/Animation/AnimManager.h"
 #include "Code/Animation/RpAnimBlend.h"
-#include "Code/Control/CarCtrl.h"
+#include "Code/Control/carctrl.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/Pools.h"
 #include "Code/Core/World.h"
@@ -56,7 +56,7 @@
 #include "Code/Vehicles/Bike.h"
 #include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
-#include "Code/Vehicles/Train.h"
+#include "Code/Vehicles/train.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
 #include "RWMBR/SDK/src/pipe/p2/baim3d.h"

@@ -25,7 +25,7 @@
 #include "Code/FrontEnd/Widget.h"
 #include "Code/Peds/PlayerPed.h"
 #endif
-#include "Code/Renderer/Sprite2d.h"
+#include "Code/Renderer/sprite2d.h"
 #include "OSWrapper/OS_BASE/OS/OSKeyboard.h"
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"

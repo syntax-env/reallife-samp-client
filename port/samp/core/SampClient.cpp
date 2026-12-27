@@ -58,13 +58,13 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "Code/Peds/PedIntelligence.h"
 #include "Code/Peds/PlayerPed.h"
 #include "Code/Renderer/Streaming.h"
-#include "Code/Renderer/Weather.h"
+#include "Code/Renderer/weather.h"
 #include "Code/Renderer/mblur.h"
 #include "Code/Task/TaskAttack.h"
 #include "Code/Task/TaskCar.h"
 #include "Code/Vehicles/Heli.h"
 #include "Code/Vehicles/Planes.h"
-#include "Code/Vehicles/Train.h"
+#include "Code/Vehicles/train.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/WeaponInfo.h"
 #include "Code/skeleton/skeleton.h"
@@ -313,14 +313,17 @@ static void LoadSettingsIni() {
         }
     }
 
-    if (const char *envHost = getenv("SAMP_HOST"); envHost && envHost[0]) {
+    const char *envHost = getenv("SAMP_HOST");
+    if (envHost && envHost[0]) {
         snprintf(g_cfg.host, sizeof(g_cfg.host), "%s", envHost);
     }
-    if (const char *envPort = getenv("SAMP_PORT"); envPort && envPort[0]) {
+    const char *envPort = getenv("SAMP_PORT");
+    if (envPort && envPort[0]) {
         int p = atoi(envPort);
         if (p > 0 && p <= 65535) g_cfg.port = p;
     }
-    if (const char *envName = getenv("SAMP_NAME"); envName && envName[0]) {
+    const char *envName = getenv("SAMP_NAME");
+    if (envName && envName[0]) {
         snprintf(g_cfg.name, sizeof(g_cfg.name), "%s", envName);
     }
 
@@ -4114,11 +4117,13 @@ static void OnGameProcess() {
             float curHp = ped->m_nHealth;
             float curAr = ped->m_nArmour;
             float lostTotal = (g_prevLocalHealth - curHp) + (g_prevLocalArmour - curAr);
-            if (lostTotal > 0.001f && lostTotal <= 250.0f && !g_wasDead) {
+            bool hasRecentEnvDamage = ((nowMs - g_lastEnvDamageMs) < 1500);
+            if (lostTotal > 0.001f && lostTotal <= 250.0f && !g_wasDead &&
+                (hasRecentEnvDamage || ped->m_nPhysicalFlags.bIsInWater)) {
                 // Accumulate fractional per-frame damage (fire/drowning at 120-300 FPS) so it never drops
                 g_envDmgAccum += lostTotal;
                 if (g_envDmgAccum >= 0.5f) {
-                    uint8_t envReason = ((nowMs - g_lastEnvDamageMs) < 1500) ? g_lastEnvDamageWeapon : 54;
+                    uint8_t envReason = hasRecentEnvDamage ? g_lastEnvDamageWeapon : 53;
                     if (ped->m_nPhysicalFlags.bIsInWater && envReason == 54) envReason = 53;
                     uint16_t issuer = 0xFFFF;
                     if (envReason != 53 && envReason != 54 && envReason != 37 &&

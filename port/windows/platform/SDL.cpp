@@ -79,10 +79,14 @@ bool NVEventEGLInit()
         int wy = SDL_WINDOWPOS_CENTERED;
         int ww = 940;
         int wh = 540;
-        if (const char *s = getenv("GTASA_WIN_X"); s && s[0]) wx = atoi(s);
-        if (const char *s = getenv("GTASA_WIN_Y"); s && s[0]) wy = atoi(s);
-        if (const char *s = getenv("GTASA_WIN_W"); s && s[0]) ww = atoi(s);
-        if (const char *s = getenv("GTASA_WIN_H"); s && s[0]) wh = atoi(s);
+        const char *sx = getenv("GTASA_WIN_X");
+        const char *sy = getenv("GTASA_WIN_Y");
+        const char *sw = getenv("GTASA_WIN_W");
+        const char *sh = getenv("GTASA_WIN_H");
+        if (sx && sx[0]) wx = atoi(sx);
+        if (sy && sy[0]) wy = atoi(sy);
+        if (sw && sw[0]) ww = atoi(sw);
+        if (sh && sh[0]) wh = atoi(sh);
         windowSize[0] = ww;
         windowSize[1] = wh;
         Window = SDL_CreateWindow(title, wx, wy, ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
