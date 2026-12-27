@@ -138,9 +138,19 @@ void BuildPixelSource(unsigned int flags)
         PXL("vec2 ReflPos = (Out_Refl.xy / max(length(Out_Refl.xy), 0.0001)) * (Out_Refl.z * 0.5 + 0.5);");
         PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
         PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
-        PXL("lowp float reflAmt = clamp(EnvMapCoefficient * Out_Fresnel * 1.15, 0.0, 0.72);");
-        PXL("fcolor.xyz = mix(fcolor.xyz, max(ReflTexture.xyz, fcolor.xyz * 0.72), reflAmt);");
-        PXL("fcolor.w += ReflTexture.b * 0.125;");
+        if (!(flags & SHADERFLAG_LIGHTING))
+        {
+            // Wet-road planar Fresnel reflection (roads are unlit vertex-colored buildings):
+            // dark wet asphalt sheen + crisp grazing-angle reflections of buildings, neon & sky.
+            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 1.25, 0.0, 0.58);");
+            PXL("fcolor.xyz = mix(fcolor.xyz * 0.86, max(ReflTexture.xyz * 1.15, fcolor.xyz * 0.80), roadRefl);");
+        }
+        else
+        {
+            PXL("lowp float reflAmt = clamp(EnvMapCoefficient * Out_Fresnel * 1.15, 0.0, 0.72);");
+            PXL("fcolor.xyz = mix(fcolor.xyz, max(ReflTexture.xyz, fcolor.xyz * 0.72), reflAmt);");
+            PXL("fcolor.w += ReflTexture.b * 0.125;");
+        }
 #else
         PXL("vec2 ReflPos = normalize(Out_Refl.xy) * (Out_Refl.z * 0.5 + 0.5);");
         PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
@@ -162,8 +172,8 @@ void BuildPixelSource(unsigned int flags)
     {
         PXL("lowp vec3 fc = clamp(fcolor.xyz, 0.0, 1.0);");
         PXL("lowp float luma = dot(fc, vec3(0.299, 0.587, 0.114));");
-        PXL("fc = mix(vec3(luma), fc, 1.12);");
-        PXL("fc = mix(fc, fc * fc * (3.0 - 2.0 * fc), 0.20);");
+        PXL("fc = mix(vec3(luma), fc, 1.18);");
+        PXL("fc = mix(fc, fc * fc * (3.0 - 2.0 * fc), 0.24);");
         PXL("fcolor.xyz = clamp(fc, 0.0, 1.0);");
     }
 #endif
@@ -350,7 +360,11 @@ void BuildVertexSource(unsigned int flags)
                 VTX("vec3 WorldNormal = (ObjMatrix * vec4(Normal,0.0)).xyz;")
         }
         else if (flags & (SHADERFLAG_ENVMAP | SHADERFLAG_REFLECTION))
+#ifdef SAMP_BUILD
+            VTX("vec3 WorldNormal = vec3(0.0, 0.0, 1.0);")
+#else
             VTX("vec3 WorldNormal = vec3(0.0, 0.0, 0.0);")
+#endif
 
         if (!RQHasCap(RQC_LowMemory) && (flags & SHADERFLAG_FOG))
             VTX("Out_FogAmt = clamp((length(WorldPos.xyz - CameraPosition.xyz) - FogDistances.x) * FogDistances.z, 0.0, "

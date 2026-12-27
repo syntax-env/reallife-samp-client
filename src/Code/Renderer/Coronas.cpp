@@ -7,6 +7,9 @@
 #include "Sprite.h"
 #include "pointlights.h"
 #include "specialfx.h"
+#ifdef SAMP_BUILD
+#include "../FrontEnd/MobileSettings.h"
+#endif
 #include "weather.h"
 #include "../Collision/ColPoint.h"
 #include "../Control/bridge.h"
@@ -390,7 +393,13 @@ void CCoronas::RenderReflections()
     CEntity *TestEntity;
     float RangeDist;
 
+#ifdef SAMP_BUILD
+    bool ultraWet = (MobileSettings::Get(MS_Visuals) == 3);
+    float wetFactor = ultraWet ? MAX(CWeather::WetRoads, 0.85f) : CWeather::WetRoads;
+    if (wetFactor <= 0.0f)
+#else
     if (CWeather::WetRoads <= 0.0f)
+#endif
     {
         for (int32 Index = 0; Index < MAX_NUM_CORONAS; Index++)
         {
@@ -474,6 +483,21 @@ void CCoronas::RenderReflections()
                                         Intensity = MAX(Intensity, 0.0f);
                                     }
 
+#ifdef SAMP_BUILD
+                                    Intensity *= wetFactor;
+
+                                    ReflBrightness =
+                                        Intensity * (ultraWet ? 250.0f : 230.0f) * (20.0f - HeightAboveRoad) / 20.0f;
+
+                                    CSprite::RenderBufferedOneXLUSprite(
+                                        ShinyDudeScreenR.x, ShinyDudeScreenR.y, RwIm2DGetNearScreenZ(),
+                                        aCoronas[Index].Size * ScaleRX * 0.75f,
+                                        aCoronas[Index].Size * (ultraWet ? 2.35f : 2.0f) * ScaleRY,
+                                        (aCoronas[Index].Red * ReflBrightness) >> 8,
+                                        (aCoronas[Index].Green * ReflBrightness) >> 8,
+                                        (aCoronas[Index].Blue * ReflBrightness) >> 8, 128,
+                                        1.0f / RwCameraGetNearClipPlane(Scene.camera), 255);
+#else
                                     Intensity *= CWeather::WetRoads;
 
                                     ReflBrightness = Intensity * 230.0f * (20.0f - HeightAboveRoad) / 20.0f;
@@ -485,6 +509,7 @@ void CCoronas::RenderReflections()
                                         (aCoronas[Index].Green * ReflBrightness) >> 8,
                                         (aCoronas[Index].Blue * ReflBrightness) >> 8, 128,
                                         1.0f / RwCameraGetNearClipPlane(Scene.camera), 255);
+#endif
                                 }
                             }
                         }

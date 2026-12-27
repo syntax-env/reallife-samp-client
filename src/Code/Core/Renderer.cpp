@@ -266,6 +266,11 @@ void CRenderer::PreRender()
         CShadows::RenderExtraPlayerShadows();
 }
 
+#ifdef SAMP_BUILD
+extern void SetReflMap(float shininess);
+extern void ResetEnvMap();
+#endif
+
 // The roads are the buildings whose model has the wet road reflection flag; RenderEverythingBarRoads leaves them out.
 void CRenderer::RenderRoads()
 {
@@ -276,6 +281,17 @@ void CRenderer::RenderRoads()
     DeActivateDirectional();
     SetAmbientColours();
 
+#ifdef SAMP_BUILD
+    // Ultra Graphics (MS_Visuals == 3): bind live 360° world reflection buffer onto roads
+    // for real-time wet-asphalt Fresnel reflections of buildings, trees, neon & sky at 60 FPS.
+    bool ultraWetRoads = (!CMirrors::bRenderingReflection && MobileSettings::Get(MS_Visuals) == 3 &&
+                          CMirrors::reflBuffer[0] != NULL);
+    if (ultraWetRoads)
+    {
+        SetReflMap(0.32f);
+    }
+#endif
+
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
     {
         CEntity *pEntity = (CEntity *)ms_aVisibleEntityPtrs[i];
@@ -283,6 +299,13 @@ void CRenderer::RenderRoads()
             ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection())
             RenderOneRoad(pEntity);
     }
+
+#ifdef SAMP_BUILD
+    if (ultraWetRoads)
+    {
+        ResetEnvMap();
+    }
+#endif
 }
 
 void CRenderer::RenderFadingInEntities()

@@ -706,6 +706,19 @@ void CPostEffects::Render()
         Grain(m_InfraredVisionGrainStrength, true);
     }
 
+#ifdef SAMP_BUILD
+    if ((m_bRadiosity || MobileSettings::Get(MS_Visuals) == 3) && !m_bDarknessFilter)
+    {
+        if (!m_bRadiosity)
+            Radiosity(180, 2, 1, 36);
+        else if (m_bRadiosityBypassTimeCycleIntensityLimit)
+            Radiosity(m_RadiosityIntensityLimit, m_RadiosityFilterPasses, m_RadiosityRenderPasses,
+                      m_RadiosityIntensity);
+        else
+            Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
+                      m_RadiosityIntensity);
+    }
+#else
     if (m_bRadiosity && !m_bDarknessFilter)
     {
         if (m_bRadiosityBypassTimeCycleIntensityLimit)
@@ -715,6 +728,7 @@ void CPostEffects::Render()
             Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
                       m_RadiosityIntensity);
     }
+#endif
 
     if (m_bRainEnable || currentStrength)
     {
