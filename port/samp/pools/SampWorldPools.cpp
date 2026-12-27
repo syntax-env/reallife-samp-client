@@ -109,6 +109,7 @@ struct RemotePlayerSlot {
     uint16_t lastAnimId = 0;
     uint16_t lastAnimFlags = 0;
     bool playingSyncedAnim = false;
+    bool playingPartialAnim = false;
     bool isDucking = false;
     bool isDriveBy = false;
     bool aimingGun = false;
@@ -549,6 +550,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.lastAnimId = 0;
     slot.lastAnimFlags = 0;
     slot.playingSyncedAnim = false;
+    slot.playingPartialAnim = false;
     slot.isDucking = false;
     slot.isDriveBy = false;
     slot.aimingGun = false;
@@ -724,6 +726,32 @@ void SetRemotePlayerShowNameTag(uint16_t playerId, bool show) {
     g_players[playerId].showNameTag = show;
 }
 
+static bool IsPartialAnimation(const char *lib, const char *name) {
+    if (!name || !name[0]) return false;
+    size_t nlen = strlen(name);
+    if ((nlen >= 5 && strcasecmp(name + nlen - 5, "_part") == 0) ||
+        (nlen >= 7 && strcasecmp(name + nlen - 7, "_prtial") == 0)) {
+        return true;
+    }
+    if (strcasecmp(name, "fighta_m") == 0 ||
+        strcasecmp(name, "fightb_m") == 0 ||
+        strcasecmp(name, "fightc_m") == 0 ||
+        strcasecmp(name, "fightd_m") == 0 ||
+        strcasecmp(name, "handsup") == 0 ||
+        strcasecmp(name, "phone_in") == 0 ||
+        strcasecmp(name, "phone_out") == 0 ||
+        strcasecmp(name, "phone_talk") == 0 ||
+        strcasecmp(name, "shp_handsup_scr") == 0 ||
+        strcasecmp(name, "dnk_stndM_loop") == 0 ||
+        strncasecmp(name, "M_smk_", 6) == 0 ||
+        strcasecmp(name, "fucku") == 0 ||
+        strcasecmp(name, "xpressscratch") == 0) {
+        return true;
+    }
+    (void)lib;
+    return false;
+}
+
 static void AbortSecondaryTask(CPed *ped, int slotIdx) {
     if (!ped || !ped->GetPedIntelligence()) return;
     CTaskManager *tm = ped->GetPedIntelligence()->GetTaskManager();
@@ -742,6 +770,7 @@ void OnRemotePlayerDeath(uint16_t playerId) {
     slot.isDucking = false;
     slot.isDriveBy = false;
     slot.playingSyncedAnim = false;
+    slot.playingPartialAnim = false;
     CPed *ped = GetValidPed(slot);
     if (ped) {
         if (ped->m_nPedFlags.bInVehicle) {
@@ -981,9 +1010,16 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                strcasecmp(n, "fightidle") == 0;
     };
 
+    bool meleeAttackKey = ((sync.keys & 4) != 0) || ((sync.keys & (128 | 16)) == (128 | 16));
+    bool hasActiveNamedAnimPre = false;
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        hasActiveNamedAnimPre = (intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+    }
+
     bool sameAnimFireRetrigger = false;
-    if (hasAnim && fireJustPressed && sync.animId != 0 &&
-        (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
+    if (hasAnim && sync.animId != 0 && meleeAttackKey &&
+        ((fireJustPressed && (g_worldAnimTime - slot.lastMeleeTime) >= 0.36f) ||
+         (!hasActiveNamedAnimPre && (g_worldAnimTime - slot.lastMeleeTime) >= 0.48f))) {
         char rLib[64] = {}, rName[64] = {};
         if (samp::LookupSampAnimById(sync.animId, rLib, sizeof(rLib), rName, sizeof(rName))) {
             sameAnimFireRetrigger = isMeleeAttackAnim(rLib, rName);
@@ -1019,6 +1055,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                                              : ((rawDelta >= 1 && rawDelta <= 12) ? (float)rawDelta : 4.0f);
                     ApplyPlayerAnimation(ped, lib, name, delta, loop, lockX, lockY, freeze, 0);
                     slot.playingSyncedAnim = true;
+                    slot.playingPartialAnim = IsPartialAnimation(lib, name);
                     POOL_LOGI("Remote pid=%u synced anim %u -> %s:%s (flags=0x%04X)",
                               playerId, sync.animId, lib, name, sync.animFlags);
                     if (isMeleeAtk) {
@@ -1027,19 +1064,29 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                         slot.lastSyncedMeleeAnimTime = g_worldAnimTime;
                     }
                 } else if (slot.playingSyncedAnim && slot.specialAction < 5) {
-                    ClearPlayerAnimations(ped);
-                    slot.playingSyncedAnim = false;
+                    // Don't prematurely chop off a non-looped melee swing's follow-through when a
+                    // brief idle/stance packet arrives between combo swings; let it finish naturally.
+                    bool recentMeleeSwing = (g_worldAnimTime - slot.lastMeleeTime) < 0.30f;
+                    bool jumped = (sync.keys & 32) != 0;
+                    if (!recentMeleeSwing || jumped) {
+                        ClearPlayerAnimations(ped);
+                        slot.playingSyncedAnim = false;
+                        slot.playingPartialAnim = false;
+                    }
                 }
             }
         } else if (slot.playingSyncedAnim && slot.specialAction < 5) {
-            ClearPlayerAnimations(ped);
-            slot.playingSyncedAnim = false;
+            bool recentMeleeSwing = (g_worldAnimTime - slot.lastMeleeTime) < 0.30f;
+            if (!recentMeleeSwing) {
+                ClearPlayerAnimations(ped);
+                slot.playingSyncedAnim = false;
+                slot.playingPartialAnim = false;
+            }
         }
     }
 
     // Fallback melee swing animation ONLY when remote player presses melee attack with melee/unarmed
     // weapon and is NOT already playing a real synced animation (ignore default locomotion animIds!).
-    bool meleeAttackKey = ((sync.keys & 4) != 0) || ((sync.keys & (128 | 16)) == (128 | 16));
     bool isEffectiveMeleeAnim = false;
     if (effectiveAnimId != 0) {
         char eLib[64] = {}, eName[64] = {};
@@ -1139,6 +1186,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
             }
         }
         ApplyPlayerAnimation(ped, lib, anim, 8.0f, false, false, false, false, 0);
+        slot.playingPartialAnim = IsPartialAnimation(lib, anim);
     }
 
     // Open a 0.34s active melee strike window on every remote melee swing — including continuous
@@ -3031,22 +3079,50 @@ void UpdateAll(float dt) {
             }
         }
         if (!isSurfing) {
-            // Bounded dead-reckoning using GTA's 50Hz velocity units (m per 20ms tick),
-            // capped to 120ms and 0.55m so melee hitboxes stay crisp without overshooting.
+            // Bounded dead-reckoning using GTA's 50Hz velocity units (m per 20ms tick).
+            // During close-quarters melee PvP, tighten extrapolation so a remote fighter
+            // never overshoots past the local player and flips sides when separated.
             float sinceSync = g_worldAnimTime - slot.lastSyncTime;
             if (sinceSync < 0.0f) sinceSync = 0.0f;
-            float extrapTicks = (sinceSync < 0.12f ? sinceSync : 0.12f) * 50.0f;
+            bool inMeleeClose = (g_worldAnimTime <= slot.meleeSwingUntil) ||
+                                ((g_worldAnimTime - slot.lastMeleeTime) < 0.35f);
+            CPlayerPed *localPedCheck = CWorld::Players[0].pPed;
+            bool nearLocal = false;
+            CVector lpCheck(0.0f, 0.0f, 0.0f);
+            if (localPedCheck && !localPedCheck->m_nPedFlags.bInVehicle && localPedCheck->m_nHealth > 0.0f) {
+                lpCheck = localPedCheck->GetPosition();
+                float ldx = slot.syncedPos[0] - lpCheck.x;
+                float ldy = slot.syncedPos[1] - lpCheck.y;
+                if (fabsf(slot.syncedPos[2] - lpCheck.z) < 1.5f && (ldx * ldx + ldy * ldy) < 2.2f * 2.2f) {
+                    nearLocal = true;
+                }
+            }
+            float maxExtrapSec = (inMeleeClose || nearLocal) ? 0.04f : 0.10f;
+            float maxExtrapDist = (inMeleeClose || nearLocal) ? 0.14f : 0.45f;
+            float extrapTicks = (sinceSync < maxExtrapSec ? sinceSync : maxExtrapSec) * 50.0f;
             float ex = slot.moveSpeed[0] * extrapTicks;
             float ey = slot.moveSpeed[1] * extrapTicks;
             float ez = slot.moveSpeed[2] * extrapTicks;
             float eLenSq = ex * ex + ey * ey + ez * ez;
-            if (eLenSq > 0.55f * 0.55f) {
-                float sc = 0.55f / sqrtf(eLenSq);
+            if (eLenSq > maxExtrapDist * maxExtrapDist) {
+                float sc = maxExtrapDist / sqrtf(eLenSq);
                 ex *= sc; ey *= sc; ez *= sc;
             }
-            slot.targetPos[0] = slot.syncedPos[0] + ex;
-            slot.targetPos[1] = slot.syncedPos[1] + ey;
-            slot.targetPos[2] = slot.syncedPos[2] + ez;
+            float tx = slot.syncedPos[0] + ex;
+            float ty = slot.syncedPos[1] + ey;
+            float tz = slot.syncedPos[2] + ez;
+            // Never let dead-reckoning project a remote fighter into/past the local player's capsule
+            if (nearLocal) {
+                float tdx = tx - lpCheck.x;
+                float tdy = ty - lpCheck.y;
+                if (tdx * tdx + tdy * tdy < 0.62f * 0.62f) {
+                    tx = slot.syncedPos[0];
+                    ty = slot.syncedPos[1];
+                }
+            }
+            slot.targetPos[0] = tx;
+            slot.targetPos[1] = ty;
+            slot.targetPos[2] = tz;
         }
 
         CVector cur = ped->GetPosition();
@@ -3062,10 +3138,7 @@ void UpdateAll(float dt) {
             // and suppress gravity so the ped never sinks through the roof.
             finalPos = CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
             posChanged = true;
-            ped->m_nPhysicalFlags.bDoGravity = 0;
             ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
-        } else {
-            ped->m_nPhysicalFlags.bDoGravity = 1;
         }
         if (!isSurfing && distSq > 25.0f) {
             finalPos = CVector(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
@@ -3080,8 +3153,8 @@ void UpdateAll(float dt) {
                 posChanged = true;
             }
 
-            // Unconditionally enforce solid ped-vs-ped capsule separation against local player
-            // every frame so remote fighters never clip/walk through the victim's body.
+            // Enforce solid ped-vs-ped capsule separation against local player using the
+            // server-synced side normal so fighters never clip through OR flip to the wrong side.
             if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
                 if (!localPed->m_nPedFlags.bInVehicle && localPed->m_nHealth > 0.0f) {
                     CVector lp = localPed->GetPosition();
@@ -3089,9 +3162,15 @@ void UpdateAll(float dt) {
                         float rx = finalPos.x - lp.x;
                         float ry = finalPos.y - lp.y;
                         float rDist = sqrtf(rx * rx + ry * ry);
-                        constexpr float kMinPedSep = 0.80f;
+                        constexpr float kMinPedSep = 0.62f;
                         if (rDist < kMinPedSep) {
-                            if (rDist > 0.01f) {
+                            float srx = slot.syncedPos[0] - lp.x;
+                            float sry = slot.syncedPos[1] - lp.y;
+                            float srDist = sqrtf(srx * srx + sry * sry);
+                            if (srDist > 0.05f) {
+                                rx = srx / srDist;
+                                ry = sry / srDist;
+                            } else if (rDist > 0.01f) {
                                 rx /= rDist;
                                 ry /= rDist;
                             } else {
@@ -3108,8 +3187,6 @@ void UpdateAll(float dt) {
 
             if (posChanged) {
                 ped->SetPosition(finalPos);
-                ped->UpdateRwMatrix();
-                ped->UpdateRwFrame();
 
                 // Refresh CWorld sector lists frequently (every 0.5m) so ped-to-ped & melee collision stay solid
                 float sdx = finalPos.x - slot.lastSectorPos[0];
@@ -3124,7 +3201,7 @@ void UpdateAll(float dt) {
             }
         }
 
-        // Smooth shortest-angle heading interpolation
+        // Smooth shortest-angle heading interpolation BEFORE syncing RenderWare matrix/frame
         float curH = ped->m_fCurrentHeading;
         float diffH = slot.targetHeading - curH;
         while (diffH > kPi) diffH -= 2.0f * kPi;
@@ -3133,6 +3210,11 @@ void UpdateAll(float dt) {
         ped->m_fCurrentHeading = nextH;
         ped->m_fDesiredHeading = slot.targetHeading;
         ped->SetHeading(nextH);
+
+        if (posChanged || fabsf(diffH) > 0.001f) {
+            ped->UpdateRwMatrix();
+            ped->UpdateRwFrame();
+        }
 
         // Disable gravity & zero physics velocity so GTA physics don't fight synced interpolation
         ped->m_nPhysicalFlags.bDoGravity = 0;
@@ -3226,8 +3308,17 @@ void UpdateAll(float dt) {
             if (slot.playingSyncedAnim && !hasNamedAnimTask && slot.specialAction < 5 &&
                 (g_worldAnimTime - slot.lastMeleeTime) >= 0.45f) {
                 slot.playingSyncedAnim = false;
+                slot.playingPartialAnim = false;
             }
-            bool inNamedAnim = hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.45f) ||
+            if (!hasNamedAnimTask && slot.playingPartialAnim &&
+                (g_worldAnimTime - slot.lastMeleeTime) >= 0.35f) {
+                slot.playingPartialAnim = false;
+            }
+            // Only suppress lower-body locomotion during FULL-BODY named/melee animations;
+            // partial upper-body animations (sword_part, bat_part, fighta_m, handsup, carry)
+            // intentionally blend over live walk/run/sprint locomotion!
+            bool inNamedAnim = (!slot.playingPartialAnim &&
+                                (hasNamedAnimTask || ((g_worldAnimTime - slot.lastMeleeTime) < 0.35f))) ||
                                (g_worldAnimTime < slot.enteringVehicleUntil) ||
                                (g_worldAnimTime < slot.exitingVehicleUntil) ||
                                (slot.specialAction == 2);
@@ -3773,14 +3864,21 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     }
 
     bool isRemote = (ped != (CPed *)CWorld::Players[0].pPed);
-    int32 flags = ABA_FLAG_ISPARTIAL;
+    bool isPartial = IsPartialAnimation(animLib, animName);
+    int32 flags = isPartial ? ABA_FLAG_ISPARTIAL : 0;
     if (loop) flags |= ABA_FLAG_ISLOOPED;
     if (lockX) flags |= ABA_FLAG_CANEXTRACTVELOCITY;
     if (lockY) flags |= ABA_FLAG_CANEXTRACTXVELOCITY;
     if (!freeze) flags |= ABA_FLAG_ISFINISHAUTOREMOVE;
-    // Remote ped positions are server-synced; ignore raw animation root-bone translation
-    // so melee lunge anims (fighta/sword/knife) never visually slide the 3D mesh through the victim.
-    if (isRemote) flags |= ABA_FLAG_IGNORE_ROOT_TRANSLATION;
+    // Remote ped world positions are server-synced: extract horizontal (X/Y) root-bone velocity
+    // so AnimBlendUpdate subtracts X/Y root translation (preventing melee lunges from visually
+    // sliding the 3D mesh away from the ped's synced position) while preserving vertical (Z) motion!
+    if (isRemote) {
+        flags |= ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY;
+        if (!isPartial) {
+            ped->SetMoveState(PEDMOVE_STILL);
+        }
+    }
 
     int duration = (timeMs > 0) ? (int)timeMs : -1;
     float blend = (fDelta > 0.1f && fDelta < 20.0f) ? fDelta : 4.0f;
@@ -3814,7 +3912,10 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                     RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, true, hier)) {
                 assoc->Start(0.0f);
                 assoc->SetBlendDelta(blend);
-                if (isRemote) assoc->SetFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                if (isRemote) {
+                    assoc->SetFlag(ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
+                    assoc->ClearFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                }
             }
         }
     }
