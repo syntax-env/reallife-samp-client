@@ -27,6 +27,7 @@
 #include "Code/Animation/RpAnimBlend.h"
 #include "Code/Control/carctrl.h"
 #include "Code/Core/Camera.h"
+#include "Code/Core/ModelIds.h"
 #include "Code/Core/Pools.h"
 #include "Code/Core/World.h"
 #include "Code/Event/Events.h"
@@ -825,12 +826,19 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         uint8_t prevAct = slot.specialAction;
         slot.specialAction = sync.specialAction;
         if (prevAct == 2 && sync.specialAction != 2) {
+            if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+                if (CTaskSimpleJetPack *jp = intel->GetTaskJetPack()) {
+                    jp->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+                    intel->GetTaskManager()->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+                }
+            }
             ClearPlayerAnimations(ped);
         }
         switch (sync.specialAction) {
             case 2: // SPECIAL_ACTION_USEJETPACK
+                CStreaming::RequestModel(MODEL_JETPACK, STRFLAG_FORCE_LOAD);
                 if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
-                    if (!intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_JETPACK)) {
+                    if (!intel->GetTaskJetPack()) {
                         intel->AddTaskPrimary(new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), true);
                     }
                 }
@@ -3211,6 +3219,38 @@ void UpdateAll(float dt) {
                                (g_worldAnimTime < slot.enteringVehicleUntil) ||
                                (g_worldAnimTime < slot.exitingVehicleUntil) ||
                                (slot.specialAction == 2);
+            if (slot.specialAction == 2) {
+                if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+                    CTaskSimpleJetPack *jp = intel->GetTaskJetPack();
+                    if (!jp) {
+                        CStreaming::RequestModel(MODEL_JETPACK, STRFLAG_FORCE_LOAD);
+                        intel->AddTaskPrimary(new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), true);
+                        jp = intel->GetTaskJetPack();
+                    }
+                    if (jp) {
+                        float fwdX = -sinf(slot.targetHeading);
+                        float fwdY = cosf(slot.targetHeading);
+                        float rightX = cosf(slot.targetHeading);
+                        float rightY = sinf(slot.targetHeading);
+                        float fwdSpd = slot.moveSpeed[0] * fwdX + slot.moveSpeed[1] * fwdY;
+                        float rightSpd = slot.moveSpeed[0] * rightX + slot.moveSpeed[1] * rightY;
+                        float vz = slot.moveSpeed[2];
+                        bool airborne = (rawSpd > 0.025f || fabsf(vz) > 0.015f);
+                        ped->SetIsStanding(!airborne);
+                        int8 thrustFwd = (vz > 0.015f || rawSpd > 0.03f) ? 1 : ((vz < -0.025f) ? -1 : 0);
+                        float thrustAngle = 0.0f;
+                        if (rawSpd > 0.02f) {
+                            thrustAngle = -fwdSpd * 3.0f;
+                            if (thrustAngle > 1.0f) thrustAngle = 1.0f;
+                            if (thrustAngle < -1.0f) thrustAngle = -1.0f;
+                        }
+                        float strafe = rightSpd * 4.0f;
+                        if (strafe > 1.0f) strafe = 1.0f;
+                        if (strafe < -1.0f) strafe = -1.0f;
+                        jp->SetRemoteThrust(thrustFwd, thrustAngle, strafe);
+                    }
+                }
+            }
             if (slot.isDucking) {
                 // Drive CTaskSimpleDuck forward/backward crouch-walk from synced horizontal velocity
                 if (CPedIntelligence *intel = ped->GetPedIntelligence()) {

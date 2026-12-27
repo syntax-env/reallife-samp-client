@@ -661,6 +661,14 @@ public:
     void RenderJetPack(CPed *pPed);
     int8 GetThrust() { return m_nThrustFwd; }
     void DropJetPack(CPed *pPed);
+#ifdef SAMP_BUILD
+    void SetRemoteThrust(int8 fwd, float angle, float strafe)
+    {
+        m_nThrustFwd = fwd;
+        m_fThrustAngle = angle;
+        m_fThrustStrafe = strafe;
+    }
+#endif
     virtual void Serialize()
     {
         {

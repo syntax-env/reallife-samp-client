@@ -27,6 +27,7 @@
 #include "Code/Core/Camera.h"
 #include "Code/Core/Clock.h"
 #include "Code/Core/Dummy.h"
+#include "Code/Core/ModelIds.h"
 #include "Code/Core/Pools.h"
 #include "Code/Core/Stats.h"
 #include "Code/Core/Timer.h"
@@ -37,7 +38,10 @@
 #include "Code/FrontEnd/Radar.h"
 #include "Code/Objects/CutsceneObject.h"
 #include "Code/Objects/Object.h"
+#include "Code/Peds/PedIntelligence.h"
 #include "Code/Peds/PlayerPed.h"
+#include "Code/Renderer/Streaming.h"
+#include "Code/Task/TaskJumpFall.h"
 #include "Code/Vehicles/Vehicle.h"
 #include "Code/Weapons/explosion.h"
 
@@ -100,7 +104,25 @@ void RPC_OnSetSpecialAction(RPCParameters *params) {
     if (!ped) return;
     uint8_t prev = g_localSpecialAction;
     g_localSpecialAction = action;
+    if (action != 2) {
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+            if (CTaskSimpleJetPack *jp = intel->GetTaskJetPack()) {
+                jp->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
+                intel->GetTaskManager()->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+            }
+        }
+    }
     switch (action) {
+        case 2: // SPECIAL_ACTION_USEJETPACK
+            if (!ped->m_nPedFlags.bInVehicle) {
+                CStreaming::RequestModel(MODEL_JETPACK, STRFLAG_FORCE_LOAD);
+                if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+                    if (!intel->GetTaskJetPack()) {
+                        intel->AddTaskPrimary(new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), false);
+                    }
+                }
+            }
+            break;
         case 5:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DAN_LOOP_A", 4.0f, true, false, false, false, 0); break;
         case 6:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DAN_LEFT_A", 4.0f, true, false, false, false, 0); break;
         case 7:  SampWorldPools::ApplyPlayerAnimation(ped, "DANCING", "DAN_RIGHT_A", 4.0f, true, false, false, false, 0); break;

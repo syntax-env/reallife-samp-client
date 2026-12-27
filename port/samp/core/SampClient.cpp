@@ -1076,15 +1076,21 @@ static void SendLocalSync() {
     if (ped->m_nPedFlags.bIsDucking) {
         sync.byteSpecialAction = 1; // SPECIAL_ACTION_DUCK
     } else if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
-        if (intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_JETPACK)) {
+        if (intel->GetTaskJetPack() || intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_JETPACK)) {
             sync.byteSpecialAction = 2; // SPECIAL_ACTION_USEJETPACK
-        } else if (intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER) ||
-                   intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER)) {
-            sync.byteSpecialAction = 3; // SPECIAL_ACTION_ENTER_VEHICLE
-        } else if (intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR)) {
-            sync.byteSpecialAction = 4; // SPECIAL_ACTION_EXIT_VEHICLE
         } else {
-            sync.byteSpecialAction = GetLocalSpecialAction();
+            // If player dropped their jetpack locally, clear stale cached SPECIAL_ACTION_USEJETPACK
+            if (GetLocalSpecialAction() == 2) {
+                SetLocalSpecialActionState(0);
+            }
+            if (intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER) ||
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER)) {
+                sync.byteSpecialAction = 3; // SPECIAL_ACTION_ENTER_VEHICLE
+            } else if (intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR)) {
+                sync.byteSpecialAction = 4; // SPECIAL_ACTION_EXIT_VEHICLE
+            } else {
+                sync.byteSpecialAction = GetLocalSpecialAction();
+            }
         }
     } else {
         sync.byteSpecialAction = GetLocalSpecialAction();

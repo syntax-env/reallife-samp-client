@@ -3192,6 +3192,7 @@ void CTaskSimpleJetPack::ProcessControlInput(CPlayerPed *pPlayerPed)
 
 void CTaskSimpleJetPack::DropJetPack(CPed *pPed)
 {
+#ifndef SAMP_BUILD
     if (!m_bIsFinished)
     {
         CVector vecPickUpPos;
@@ -3199,6 +3200,7 @@ void CTaskSimpleJetPack::DropJetPack(CPed *pPed)
                                                 &vecPickUpPos.x, &vecPickUpPos.y, &vecPickUpPos.z);
         CPickups::GenerateNewOne(vecPickUpPos, MODEL_JETPACK, CPickup::PICKUP_ONCE_TIMEOUT_SLOW, 0, 0, true, NULL);
     }
+#endif
 
     MakeAbortable(pPed, ABORT_PRIORITY_URGENT, NULL);
     m_nThrustStop = 0;
@@ -3216,6 +3218,11 @@ static TweakFloat JETPACK_LIMIT_Z_VEC = 0.75f;
 void CTaskSimpleJetPack::ProcessThrust(CPed *pPed)
 {
     CVector vecPreThrustSpeed = pPed->GetMoveSpeed();
+#ifdef SAMP_BUILD
+    // Remote SA-MP peds have their position and velocity driven by synced packets;
+    // skip local thrust physics so we don't fight interpolation, while keeping leg swing and audio.
+    if (pPed->IsPlayer())
+#endif
     if (m_nThrustStop)
     {
         pPed->ApplyMoveForce(pPed->GetMatrix().GetUp() * 0.008f * pPed->m_fMass * CTimer::GetTimeStep());
@@ -3299,8 +3306,13 @@ void CTaskSimpleJetPack::ProcessThrust(CPed *pPed)
 
     m_fLegTwist *= fDampMult;
 
-    float dragDv = 1.0f - THRUST_MOVE_DAMPING * pPed->m_vecMoveSpeed.Magnitude();
-    pPed->SetMoveSpeed(pPed->m_vecMoveSpeed * CMaths::Pow(dragDv, CTimer::GetTimeStep()));
+#ifdef SAMP_BUILD
+    if (pPed->IsPlayer())
+#endif
+    {
+        float dragDv = 1.0f - THRUST_MOVE_DAMPING * pPed->m_vecMoveSpeed.Magnitude();
+        pPed->SetMoveSpeed(pPed->m_vecMoveSpeed * CMaths::Pow(dragDv, CTimer::GetTimeStep()));
+    }
 
     m_vecOldSpeed = pPed->GetMoveSpeed();
 
