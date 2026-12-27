@@ -4302,6 +4302,10 @@ static bool OnRenderPed(void *ped) {
     return replaced;
 }
 
+static bool OnRenderPedShadow(void *ped) {
+    return RealLifeProtocols::OnRenderPedShadow(ped);
+}
+
 static int GetConfiguredMaxFps() {
     return g_cfg.fpsLimit;
 }
@@ -4316,6 +4320,7 @@ void RegisterClientHooks() {
     h.on_render_2d = OnRender2D;
     h.on_render_radar_gang_overlay = SampWorldPools::RenderGangZones;
     h.on_render_ped = OnRenderPed;
+    h.on_render_ped_shadow = OnRenderPedShadow;
     h.on_pre_render_object = SampWorldPools::OnPreRenderObject;
     h.on_post_render_object = SampWorldPools::OnPostRenderObject;
     h.on_touch_event = OnTouchEvent;

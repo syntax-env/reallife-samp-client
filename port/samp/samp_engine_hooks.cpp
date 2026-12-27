@@ -121,6 +121,10 @@ bool SampHook_OnRenderPed(void *ped) {
     return g_hooks.on_render_ped ? g_hooks.on_render_ped(ped) : false;
 }
 
+bool SampHook_OnRenderPedShadow(void *ped) {
+    return g_hooks.on_render_ped_shadow ? g_hooks.on_render_ped_shadow(ped) : false;
+}
+
 void SampHook_OnPreRenderObject(void *obj) {
     if (g_hooks.on_pre_render_object) g_hooks.on_pre_render_object(obj);
 }

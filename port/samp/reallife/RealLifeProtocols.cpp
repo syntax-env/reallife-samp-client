@@ -773,6 +773,30 @@ bool OnRenderPed(void *pedPtr) {
     return active ? COutfitSystem::RenderOutfitOnPed(ped, outfitCopy) : false;
 }
 
+bool OnRenderPedShadow(void *pedPtr) {
+    if (!pedPtr) return false;
+    CPed *ped = reinterpret_cast<CPed *>(pedPtr);
+    PlayerOutfitState outfitCopy{};
+    bool active = false;
+    if (ped == CWorld::Players[0].pPed) {
+        std::lock_guard<std::mutex> lk(g_clothesMutex);
+        if (g_localOutfit.IsActive()) {
+            outfitCopy = g_localOutfit;
+            active = true;
+        }
+    } else {
+        uint16_t pid = SampWorldPools::FindPlayerId(ped);
+        if (pid < SampWorldPools::kMaxPlayers) {
+            std::lock_guard<std::mutex> lk(g_clothesMutex);
+            if (g_remoteOutfits[pid].IsActive()) {
+                outfitCopy = g_remoteOutfits[pid];
+                active = true;
+            }
+        }
+    }
+    return active ? COutfitSystem::RenderOutfitShadowOnPed(ped, outfitCopy) : false;
+}
+
 void AddBulletTracer(float ox, float oy, float oz, float hx, float hy, float hz, uint32_t rgbaColor) {
     std::lock_guard<std::mutex> lk(g_fxMutex);
     int slot = 0;

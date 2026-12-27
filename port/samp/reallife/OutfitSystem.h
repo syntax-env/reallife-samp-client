@@ -84,6 +84,7 @@ public:
     // Render all active modular layers of `outfit` onto `ped`'s live RpHAnim skeleton.
     // Returns true if at least one layer rendered cleanly.
     static bool RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit);
+    static bool RenderOutfitShadowOnPed(CPed* ped, const PlayerOutfitState& outfit);
 
     // Clear all cached DFF clumps and TDB textures (call on shutdown / reconnect if needed).
     static void ClearCaches();

@@ -49,6 +49,7 @@ void AddBulletTracer(float ox, float oy, float oz, float hx, float hy, float hz,
 // Per-frame processing (applies pending CJ clothes rebuilds on main thread)
 void Process();
 bool OnRenderPed(void *ped);
+bool OnRenderPedShadow(void *ped);
 
 // Called from SampHook_OnRenderWorld() — renders ZoneDomes, KillFx 3D bursts, and bullet tracers
 void Render3D();

@@ -1202,6 +1202,8 @@ RpMaterial* ApplyLayerMaterialCB(RpMaterial* mat, void* data) {
     return mat;
 }
 
+static bool g_outfitShadowPass = false;
+
 bool RenderLayer(const std::string& relDffPath,
                  const std::string& primaryTexName,
                  RpHAnimHierarchy* hierarchy,
@@ -1217,6 +1219,31 @@ bool RenderLayer(const std::string& relDffPath,
         RpSkinAtomicSetHAnimHierarchy(cc->atomic, hierarchy);
     }
     RpAtomicSetFrame(cc->atomic, pedFrame);
+
+    if (g_outfitShadowPass) {
+        RpGeometry* geom = cc->atomic->geometry;
+        RwUInt32 oldFlags = geom ? RpGeometryGetFlags(geom) : 0;
+        if (geom) {
+            RwUInt32 shadowFlags = oldFlags & ~(rpGEOMETRYTEXTURED | rpGEOMETRYPRELIT | rpGEOMETRYLIGHT |
+                                                rpGEOMETRYMODULATEMATERIALCOLOR | rpGEOMETRYTEXTURED2);
+            RpGeometrySetFlags(geom, shadowFlags);
+        }
+        if (doubleSided) {
+            RwRenderStateSet(rwRENDERSTATECULLMODE, RWRSTATE(rwCULLMODECULLNONE));
+        }
+        AtomicDefaultRenderCallBack(cc->atomic);
+        if (doubleSided) {
+            RwRenderStateSet(rwRENDERSTATECULLMODE, RWRSTATE(rwCULLMODECULLBACK));
+        }
+        if (geom) {
+            RpGeometrySetFlags(geom, oldFlags);
+        }
+        if (cc->isSkinned) {
+            RpSkinAtomicSetHAnimHierarchy(cc->atomic, nullptr);
+        }
+        RpAtomicSetFrame(cc->atomic, cc->origFrame);
+        return true;
+    }
 
     if (cc->atomic->geometry) {
         LayerMatCtx ctx{};
@@ -1319,6 +1346,13 @@ bool COutfitSystem::EnsureCatalogLoaded() {
 
 bool COutfitSystem::IsAvailable() {
     return EnsureCatalogLoaded();
+}
+
+bool COutfitSystem::RenderOutfitShadowOnPed(CPed* ped, const PlayerOutfitState& outfit) {
+    g_outfitShadowPass = true;
+    bool ok = RenderOutfitOnPed(ped, outfit);
+    g_outfitShadowPass = false;
+    return ok;
 }
 
 bool COutfitSystem::RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit) {

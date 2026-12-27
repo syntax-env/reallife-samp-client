@@ -185,6 +185,11 @@ static RpAtomic *ShCamStdClumpRenderVehicleCB(RpAtomic *pAtomic, void *pData)
     return pAtomic;
 }
 
+#ifdef SAMP_BUILD
+#include "../../../port/samp/samp_engine_hooks.h"
+static CPed *g_sampShadowPed = NULL;
+#endif
+
 RwCamera *CShadowCamera::Update(RpClump *pClump, bool isVehicle, CPed *playerPed)
 {
     CRGBA bgColor(255, 255, 255, 0);
@@ -212,10 +217,16 @@ RwCamera *CShadowCamera::Update(RpClump *pClump, bool isVehicle, CPed *playerPed
 
         RpGeometrySetFlags(pGeometry, flags);
 
-        if (isVehicle == true)
-            RpClumpForAllAtomics(pClump, ShCamStdClumpRenderVehicleCB, NULL);
-        else
-            RpClumpForAllAtomics(pClump, ShCamStdClumpRenderCB, NULL);
+#ifdef SAMP_BUILD
+        bool drewOutfitShadow = (!isVehicle && g_sampShadowPed && SampHook_OnRenderPedShadow(g_sampShadowPed));
+        if (!drewOutfitShadow)
+#endif
+        {
+            if (isVehicle == true)
+                RpClumpForAllAtomics(pClump, ShCamStdClumpRenderVehicleCB, NULL);
+            else
+                RpClumpForAllAtomics(pClump, ShCamStdClumpRenderCB, NULL);
+        }
 
         if (playerPed)
         {
@@ -811,8 +822,14 @@ RwTexture *CRealTimeShadow::Update()
 
     if (m_rpObjectType == rpCLUMP)
     {
+#ifdef SAMP_BUILD
+        g_sampShadowPed = (m_pPhysical->GetType() == ENTITY_TYPE_PED) ? (CPed *)m_pPhysical : NULL;
+#endif
         m_ShadowCamera->Update((RpClump *)m_pPhysical->GetRwObject(), m_pPhysical->GetType() == ENTITY_TYPE_VEHICLE,
                                playerPed);
+#ifdef SAMP_BUILD
+        g_sampShadowPed = NULL;
+#endif
     }
     else if (m_rpObjectType == rpATOMIC)
     {
