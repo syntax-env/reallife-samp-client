@@ -505,6 +505,11 @@ void Menu_MapRender()
                 break;
             }
 
+#ifdef SAMP_BUILD
+            if (!pLegendString)
+                continue;
+#endif
+
             CFont::SetScale(StretchY(0.55f));
             float width = CFont::GetStringWidth(pLegendString, true, false, false);
             if (width > StretchX(125.0f))

@@ -915,7 +915,11 @@ void CRadar::AddBlipToLegendList(bool8 ArrowBlip, int32 BlipIndex)
                     IsFound = true;
             }
 
+#ifdef SAMP_BUILD
+            if (!IsFound && MapLegendCounter < 250)
+#else
             if (!IsFound)
+#endif
             {
                 MapLegendList[MapLegendCounter] = type_of_blip;
                 MapLegendCounter++;
@@ -935,6 +939,10 @@ void CRadar::AddBlipToLegendList(bool8 ArrowBlip, int32 BlipIndex)
 
 void CRadar::DrawLegend(Int32 x_position, Int32 y_position, Int32 legend_list_num)
 {
+#ifdef SAMP_BUILD
+    if (legend_list_num >= MAX_RADAR_SPRITE_BLIPS || legend_list_num < -5)
+        return;
+#endif
     if (legend_list_num >= 0)
     {
         RadarBlipSprites[legend_list_num].Draw(

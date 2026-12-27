@@ -1209,6 +1209,10 @@ inline GxtChar *skipToken(GxtChar *c)
 
 float CFont::GetStringWidth(GxtChar *pCharacters, bool8 bIncludeSpaces, bool8 bUsingWithScriptValues, bool8 isAscii)
 {
+#ifdef SAMP_BUILD
+    if (!pCharacters)
+        return 0.0f;
+#endif
     float width = 0.0f;
     GxtChar *end = GetNextSpace(pCharacters);
 
@@ -1228,6 +1232,10 @@ float CFont::GetStringWidth(GxtChar *pCharacters, bool8 bIncludeSpaces, bool8 bU
 
 float CFont::GetStringWidth(GxtChar *pInCharacters, bool8 bIncludeSpaces, bool8 bUsingWithScriptValues)
 {
+#ifdef SAMP_BUILD
+    if (!pInCharacters)
+        return 0.0f;
+#endif
     GxtChar *pCharacters = pInCharacters;
     bool isAscii = true;
 

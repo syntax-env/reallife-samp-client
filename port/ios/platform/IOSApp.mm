@@ -650,7 +650,11 @@ extern "C" void IOS_EGLUnmakeCurrent()
 extern "C" void IOS_EGLSwapBuffers()
 {
     if (g_iosInBackground) {
-        usleep(16000);
+        // Park the game thread while backgrounded so no GL/Metal command buffers
+        // are submitted in the background (avoids kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted).
+        while (g_iosInBackground) {
+            usleep(16000);
+        }
         return;
     }
     if (g_eaglContext && g_colorRB) {
@@ -1200,6 +1204,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application {
+    g_iosInBackground = false;
     IOS_PushEvent(IOS_NV_EVENT_QUIT, 0, 0);
 }
 
