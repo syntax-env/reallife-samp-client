@@ -140,18 +140,18 @@ void BuildPixelSource(unsigned int flags)
         PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
         if (!(flags & SHADERFLAG_LIGHTING))
         {
-            // Rain water / wet-asphalt Fresnel reflection (roads are unlit vertex-colored buildings):
-            // Steep viewing angles near feet stay dark wet asphalt; grazing angles down the street
-            // mirror buildings, neon & sky with subtle organic rain-puddle pooling.
+            // Rain water / wet-asphalt reflection: keep road dark & seamless with adjacent tiles,
+            // squaring ReflTexture so flat sky clear-color never washes the road blue/purple while
+            // bright buildings, windows, neon & streetlights reflect crisply at grazing angles.
             PXL("lowp float roadLuma = dot(fcolor.xyz, vec3(0.299, 0.587, 0.114));");
             if (flags & SHADERFLAG_TEXTURE)
-                PXL("lowp float puddleWave = 0.78 + 0.22 * sin(Out_Tex0.x * 18.0) * cos(Out_Tex0.y * 18.0);")
+                PXL("lowp float puddleWave = 0.72 + 0.28 * sin(Out_Tex0.x * 16.0) * cos(Out_Tex0.y * 16.0);")
             else
                 PXL("lowp float puddleWave = 1.0;")
-            PXL("lowp float asphaltMask = clamp(1.15 - roadLuma * 0.75, 0.35, 1.0) * puddleWave;");
-            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 1.45 * asphaltMask, 0.0, 0.65);");
-            PXL("lowp vec3 wetBase = fcolor.xyz * (0.76 + 0.16 * (1.0 - roadRefl));");
-            PXL("fcolor.xyz = mix(wetBase, ReflTexture.xyz * 0.95, roadRefl);");
+            PXL("lowp float asphaltMask = clamp(1.10 - roadLuma * 0.85, 0.25, 1.0) * puddleWave;");
+            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 0.90 * asphaltMask, 0.0, 0.45);");
+            PXL("lowp vec3 reflSpec = ReflTexture.xyz * ReflTexture.xyz * 0.90;");
+            PXL("fcolor.xyz = fcolor.xyz * (1.0 - roadRefl * 0.22) + reflSpec * roadRefl;");
         }
         else
         {
@@ -398,7 +398,7 @@ void BuildVertexSource(unsigned int flags)
             VTX("vec3 reflVector = normalize(WorldPos.xyz - CameraPosition.xyz);");
 #ifdef SAMP_BUILD
             if (!(flags & SHADERFLAG_LIGHTING))
-                VTX("Out_Fresnel = clamp(0.05 + 0.95 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 4.0), 0.05, 1.0);")
+                VTX("Out_Fresnel = clamp(0.02 + 0.98 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 5.0), 0.02, 1.0);")
             else
                 VTX("Out_Fresnel = clamp(0.28 + 0.72 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 3.0), 0.25, 1.0);")
 #endif

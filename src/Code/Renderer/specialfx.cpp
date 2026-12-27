@@ -2495,8 +2495,13 @@ void CMirrors::RenderReflections()
 
         emu_SetRenderingSphere(NULL, true);
 
+#ifdef SAMP_BUILD
+        CRGBA ClearColor(RQMax<uint16>(CTimeCycle::GetSkyTopRed(), 12), RQMax<uint16>(CTimeCycle::GetSkyTopGreen(), 12),
+                         RQMax<uint16>(CTimeCycle::GetSkyTopBlue(), 16), 255);
+#else
         CRGBA ClearColor(RQMax<uint16>(CTimeCycle::GetSkyTopRed(), 64), RQMax<uint16>(CTimeCycle::GetSkyTopGreen(), 64),
                          RQMax<uint16>(CTimeCycle::GetSkyTopBlue(), 64), 255);
+#endif
 
         RwCameraClear(Scene.camera, &ClearColor, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
 
