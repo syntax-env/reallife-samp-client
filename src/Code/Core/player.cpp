@@ -174,6 +174,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
 
     pPad = CPad::GetPad(PlayerNumber);
 
+#ifndef SAMP_BUILD
     // taxi fares: a point for every second spent driving passengers around
     if (bTaxiTimerScore && pPed->m_nPedFlags.bInVehicle &&
         (pPed->m_pMyVehicle->GetModelIndex() == MODEL_CABBIE || pPed->m_pMyVehicle->GetModelIndex() == MODEL_TAXI) &&
@@ -382,6 +383,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
         nBikeFrontWheelCounter = 0;
         nTempBufferCounter = 0;
     }
+#endif
 
     WorkOutEnergyFromHunger();
 
@@ -406,6 +408,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
         DisplayScore += Change;
     }
 
+#ifndef SAMP_BUILD
     pPed->m_nMaxHealth = CStats::GetFatAndMuscleModifier(STAT_MODIFIER_MAX_HEALTH);
     MaxHealth = pPed->m_nMaxHealth;
 
@@ -413,6 +416,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
         StreamParachuteWeapon(true);
     else if (m_bParachuteReferenced)
         StreamParachuteWeapon(false);
+#endif
 
     if (EVERY_N_FRAMES(16))
     {
@@ -466,7 +470,9 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
                         pPed->GetPedIntelligence()->AddTaskPrimary(
                             new CTaskComplexLeaveCar(pPed->m_pMyVehicle, 0, 0, true, false), false);
                         m_bTryingToExitCar = true;
+#ifndef SAMP_BUILD
                         GivePlayerParachute();
+#endif
                         pPed->GetPlayerData()->m_bFreeAiming = false;
                     }
                     else if (pPed->m_pMyVehicle->GetStatus() == STATUS_PLAYER)
@@ -479,7 +485,11 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
         else if (!pPed->m_pAttachToEntity)
         {
             // pick something up or get into a vehicle
+#ifdef SAMP_BUILD
+            CObject *pStealObject = NULL;
+#else
             CObject *pStealObject = FindObjectToSteal(pPed);
+#endif
             CTask *pTask = pPed->GetPedIntelligence()->GetTaskManager()->GetSimplestActiveTask();
             CTaskSimpleHoldEntity *pTaskHold = pPed->GetPedIntelligence()->GetTaskHold(false);
 
@@ -771,6 +781,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
             TimesUpsideDownInARow = 0;
     }
 
+#ifndef SAMP_BUILD
     // distance travelled stats
     if (FindPlayerVehicle(-1, false))
     {
@@ -832,6 +843,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
         else
             CStats::IncrementStat(DIST_FOOT, FindPlayerPed(-1)->m_fTrueDistanceTravelled);
     }
+#endif
 
     // chase value: how hard the cops are after the player
     if (!pPed->GetWantedLevel() || CTheScripts::IsPlayerOnAMission())
