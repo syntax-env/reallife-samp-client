@@ -1658,7 +1658,7 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     CVector pos = ped->GetPosition();
     CPed *targetPed = nullptr;
     uint16_t targetId = SampWorldPools::FindNearestKnifeTarget(
-        pos.x, pos.y, pos.z, fwdX, fwdY, 2.65f, 0.20f, &targetPed);
+        pos.x, pos.y, pos.z, fwdX, fwdY, 1.85f, 0.45f, &targetPed);
     if (targetId == 0xFFFF || !targetPed) return;
 
     g_lastKnifeStabMs = nowMs;
@@ -1715,7 +1715,10 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
     if ((nowMs - g_lastLocalMeleeGiveMs) < 550) return;
 
     CPlayerPed *ped = GetLocalPed();
-    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle || ped->m_nPedFlags.bIsDucking) return;
+    if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle ||
+        ped->m_nPedFlags.bIsDucking || !ped->m_nPedFlags.bIsStanding) {
+        return;
+    }
 
     CWeapon *wpn = ped->GetWeapon();
     uint8_t wt = wpn ? (uint8_t)wpn->m_eWeaponType : 0;
@@ -1737,13 +1740,13 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
     float fwdX = -sinf(ped->m_fCurrentHeading);
     float fwdY = cosf(ped->m_fCurrentHeading);
     float reach = (wt == 8 || wt == 2 || wt == 5 || wt == 6 || wt == 7 || wt == 9 || wt == 15)
-                      ? 2.55f
-                      : 1.95f;
+                      ? 1.85f
+                      : (wt == 3 ? 1.55f : 1.35f);
 
     CVector pos = ped->GetPosition();
     CPed *targetPed = nullptr;
     uint16_t targetId = SampWorldPools::FindNearestKnifeTarget(
-        pos.x, pos.y, pos.z, fwdX, fwdY, reach, 0.15f, &targetPed);
+        pos.x, pos.y, pos.z, fwdX, fwdY, reach, 0.45f, &targetPed);
     if (targetId == 0xFFFF || !targetPed) return;
 
     g_lastLocalMeleeGiveMs = nowMs;

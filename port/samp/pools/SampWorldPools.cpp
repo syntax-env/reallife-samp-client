@@ -1201,7 +1201,7 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         slot.meleeSwingHitConsumed = false;
     }
 
-    // Immediate frame-0 victim-side melee hit check (UpdateWorldPools also checks every frame
+    // Immediate frame-0 victim-side melee hit check (UpdateAll also checks every frame
     // during the 0.34s active swing window).
     if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
         slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
@@ -1217,19 +1217,19 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                 float sdx = lp.x - slot.syncedPos[0];
                 float sdy = lp.y - slot.syncedPos[1];
                 float sDist2D = sqrtf(sdx * sdx + sdy * sdy);
-                if (sDist2D < dist2D) {
-                    dx = sdx; dy = sdy; dz = lp.z - slot.syncedPos[2]; dist2D = sDist2D;
-                }
                 float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
                                slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
                                slot.currentWeapon == 15)
-                                  ? 2.65f
-                                  : 2.10f;
-                if (dist2D <= reach && fabsf(dz) < 1.7f) {
+                                  ? 1.85f
+                                  : ((slot.currentWeapon == 3 || slot.currentWeapon == 4) ? 1.60f : 1.35f);
+                if (dist2D <= reach && sDist2D <= (reach + 0.35f) && fabsf(dz) < 1.35f) {
                     float fwdX = -sinf(slot.targetHeading);
                     float fwdY = cosf(slot.targetHeading);
                     float dot = (dist2D > 0.05f) ? ((dx * fwdX + dy * fwdY) / dist2D) : 1.0f;
-                    if (dot >= -0.25f || dist2D < 1.35f) {
+                    if ((dot >= 0.40f || dist2D < 0.85f) &&
+                        CWorld::GetIsLineOfSightClear(CVector(ap.x, ap.y, ap.z + 0.5f),
+                                                      CVector(lp.x, lp.y, lp.z + 0.5f),
+                                                      true, true, false, true, false, false, false)) {
                         slot.meleeSwingHitConsumed = true;
                         slot.lastMeleeHitTime = g_worldAnimTime;
                         g_onRemoteMeleeHit(playerId, slot.currentWeapon);
@@ -1651,10 +1651,10 @@ uint16_t FindNearestKnifeTarget(float px, float py, float pz, float fwdX, float 
             if (dot < minDot) continue;
         }
 
-        // Prevent stabbing through walls, buildings, or solid map objects
+        // Prevent stabbing/melee through walls, buildings, vehicles, or solid map objects
         if (!CWorld::GetIsLineOfSightClear(CVector(px, py, pz + 0.5f),
                                            CVector(tp.x, tp.y, tp.z + 0.5f),
-                                           true, false, false, true, false, false, false)) {
+                                           true, true, false, true, false, false, false)) {
             continue;
         }
 
@@ -3224,6 +3224,7 @@ void UpdateAll(float dt) {
         // Per-frame active melee strike window check (handles mid-swing lunges & moving targets)
         if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
             !slot.isDead && slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
+            (g_worldAnimTime - slot.lastSyncTime) < 0.5f &&
             (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.52f) {
             if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
                 if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
@@ -3236,19 +3237,19 @@ void UpdateAll(float dt) {
                     float sdx = lp.x - slot.syncedPos[0];
                     float sdy = lp.y - slot.syncedPos[1];
                     float sDist2D = sqrtf(sdx * sdx + sdy * sdy);
-                    if (sDist2D < dist2D) {
-                        mdx = sdx; mdy = sdy; mdz = lp.z - slot.syncedPos[2]; dist2D = sDist2D;
-                    }
                     float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
                                    slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
                                    slot.currentWeapon == 15)
-                                      ? 2.65f
-                                      : 2.10f;
-                    if (dist2D <= reach && fabsf(mdz) < 1.7f) {
+                                      ? 1.85f
+                                      : ((slot.currentWeapon == 3 || slot.currentWeapon == 4) ? 1.60f : 1.35f);
+                    if (dist2D <= reach && sDist2D <= (reach + 0.35f) && fabsf(mdz) < 1.35f) {
                         float fwdX = -sinf(slot.targetHeading);
                         float fwdY = cosf(slot.targetHeading);
                         float dot = (dist2D > 0.05f) ? ((mdx * fwdX + mdy * fwdY) / dist2D) : 1.0f;
-                        if (dot >= -0.25f || dist2D < 1.35f) {
+                        if ((dot >= 0.40f || dist2D < 0.85f) &&
+                            CWorld::GetIsLineOfSightClear(CVector(ap.x, ap.y, ap.z + 0.5f),
+                                                          CVector(lp.x, lp.y, lp.z + 0.5f),
+                                                          true, true, false, true, false, false, false)) {
                             slot.meleeSwingHitConsumed = true;
                             slot.lastMeleeHitTime = g_worldAnimTime;
                             g_onRemoteMeleeHit((uint16_t)i, slot.currentWeapon);
