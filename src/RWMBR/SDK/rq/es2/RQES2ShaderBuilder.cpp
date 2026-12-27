@@ -135,9 +135,9 @@ void BuildPixelSource(unsigned int flags)
     if (flags & SHADERFLAG_REFLECTION)
     {
 #ifdef SAMP_BUILD
-        if (!(flags & SHADERFLAG_LIGHTING))
+        if (!(flags & SHADERFLAG_DIRLIGHT1))
         {
-            // Discrete organic rain-water puddles on roads (unlit vertex-colored road meshes):
+            // Discrete organic rain-water puddles on roads (RenderRoads calls DeActivateDirectional()):
             // Use smooth paraboloid mapping (no zenith starburst pinch!) and multi-octave UV noise
             // so only organic puddle patches are wet & reflective while surrounding asphalt stays normal.
             PXL("vec2 pUV = Out_Refl.xy / (1.0 + max(Out_Refl.z, 0.0));");
@@ -408,12 +408,20 @@ void BuildVertexSource(unsigned int flags)
         {
             VTX("vec3 reflVector = normalize(WorldPos.xyz - CameraPosition.xyz);");
 #ifdef SAMP_BUILD
-            if (!(flags & SHADERFLAG_LIGHTING))
-                VTX("Out_Fresnel = clamp(0.02 + 0.98 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 5.0), 0.02, 1.0);")
+            if ((flags & SHADERFLAG_REFLECTION) && !(flags & SHADERFLAG_DIRLIGHT1))
+            {
+                VTX("vec3 roadN = vec3(0.0, 0.0, 1.0);");
+                VTX("Out_Fresnel = clamp(0.04 + 0.96 * pow(1.0 - max(dot(roadN, -reflVector), 0.0), 4.0), 0.04, 1.0);");
+                VTX("reflVector = reflVector - 2.0 * dot(reflVector, roadN) * roadN;");
+            }
             else
-                VTX("Out_Fresnel = clamp(0.28 + 0.72 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 3.0), 0.25, 1.0);")
-#endif
+            {
+                VTX("Out_Fresnel = clamp(0.28 + 0.72 * pow(1.0 - max(dot(WorldNormal, -reflVector), 0.0), 3.0), 0.25, 1.0);");
+                VTX("reflVector = reflVector - 2.0 * dot(reflVector, WorldNormal) * WorldNormal;");
+            }
+#else
             VTX("reflVector = reflVector - 2.0 * dot(reflVector, WorldNormal) * WorldNormal;");
+#endif
             if (flags & SHADERFLAG_REFLECTION)
                 VTX("Out_Refl = reflVector;")
             else
