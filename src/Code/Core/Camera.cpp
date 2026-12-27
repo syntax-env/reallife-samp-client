@@ -7496,7 +7496,12 @@ void CCamera::CamControl()
                                 fCarClicks += CHID::GetMappingWeight(HID_MAPPING_CAMERA_CLOSER);
                                 if (fCarClicks >= 1.0f)
                                 {
+#ifdef SAMP_BUILD
+                                    int minZoom = m_bDisableFirstPersonInCar ? 1 : 0;
+                                    m_nCarZoom = (m_nCarZoom <= minZoom) ? 3 : (m_nCarZoom - 1);
+#else
                                     m_nCarZoom = CMaths::Max(m_nCarZoom - 1, 0.0f);
+#endif
                                     fCarClicks = 0.0f;
                                 }
                             }
@@ -7860,7 +7865,11 @@ void CCamera::CamControl()
                             fClicks += CHID::GetMappingWeight(HID_MAPPING_CAMERA_CLOSER);
                             if (fClicks >= 1.0f)
                             {
+#ifdef SAMP_BUILD
+                                m_nPedZoom = (m_nPedZoom <= 1) ? 3 : (m_nPedZoom - 1);
+#else
                                 m_nPedZoom = CMaths::Max(m_nPedZoom - 1, 1.0f);
+#endif
                                 fClicks = 0.0f;
                             }
                         }
