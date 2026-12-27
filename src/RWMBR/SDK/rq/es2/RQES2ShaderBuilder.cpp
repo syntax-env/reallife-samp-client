@@ -135,26 +135,37 @@ void BuildPixelSource(unsigned int flags)
     if (flags & SHADERFLAG_REFLECTION)
     {
 #ifdef SAMP_BUILD
-        PXL("vec2 ReflPos = (Out_Refl.xy / max(length(Out_Refl.xy), 0.0001)) * (Out_Refl.z * 0.5 + 0.5);");
-        PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
-        PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
         if (!(flags & SHADERFLAG_LIGHTING))
         {
-            // Rain water / wet-asphalt reflection: keep road dark & seamless with adjacent tiles,
-            // squaring ReflTexture so flat sky clear-color never washes the road blue/purple while
-            // bright buildings, windows, neon & streetlights reflect crisply at grazing angles.
+            // Discrete organic rain-water puddles on roads (unlit vertex-colored road meshes):
+            // Use smooth paraboloid mapping (no zenith starburst pinch!) and multi-octave UV noise
+            // so only organic puddle patches are wet & reflective while surrounding asphalt stays normal.
+            PXL("vec2 pUV = Out_Refl.xy / (1.0 + max(Out_Refl.z, 0.0));");
+            PXL("vec2 ReflPos = clamp(pUV * 0.48 + vec2(0.5, 0.5), 0.02, 0.98);");
+            PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
             PXL("lowp float roadLuma = dot(fcolor.xyz, vec3(0.299, 0.587, 0.114));");
             if (flags & SHADERFLAG_TEXTURE)
-                PXL("lowp float puddleWave = 0.72 + 0.28 * sin(Out_Tex0.x * 16.0) * cos(Out_Tex0.y * 16.0);")
+            {
+                PXL("lowp float n1 = sin(Out_Tex0.x * 5.3 + cos(Out_Tex0.y * 4.7) * 1.6);");
+                PXL("lowp float n2 = cos(Out_Tex0.y * 7.1 - sin(Out_Tex0.x * 6.2) * 1.4);");
+                PXL("lowp float n3 = sin((Out_Tex0.x + Out_Tex0.y) * 3.1);");
+                PXL("lowp float pNoise = (n1 + n2 + n3 * 0.7) * 0.37 + 0.5;");
+                PXL("lowp float puddleMask = smoothstep(0.54, 0.76, pNoise) * clamp(1.15 - roadLuma * 1.1, 0.0, 1.0);");
+            }
             else
-                PXL("lowp float puddleWave = 1.0;")
-            PXL("lowp float asphaltMask = clamp(1.10 - roadLuma * 0.85, 0.25, 1.0) * puddleWave;");
-            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 0.90 * asphaltMask, 0.0, 0.45);");
-            PXL("lowp vec3 reflSpec = ReflTexture.xyz * ReflTexture.xyz * 0.90;");
-            PXL("fcolor.xyz = fcolor.xyz * (1.0 - roadRefl * 0.22) + reflSpec * roadRefl;");
+            {
+                PXL("lowp float puddleMask = 0.0;");
+            }
+            PXL("lowp float roadRefl = clamp(EnvMapCoefficient * Out_Fresnel * 1.35 * puddleMask, 0.0, 0.55);");
+            PXL("lowp vec3 wetDark = fcolor.xyz * mix(1.0, 0.70, puddleMask);");
+            PXL("lowp vec3 reflCol = ReflTexture.xyz * ReflTexture.xyz * 1.10;");
+            PXL("fcolor.xyz = mix(wetDark, max(reflCol, wetDark * 0.85), roadRefl);");
         }
         else
         {
+            PXL("vec2 ReflPos = (Out_Refl.xy / max(length(Out_Refl.xy), 0.0001)) * (Out_Refl.z * 0.5 + 0.5);");
+            PXL("ReflPos = (ReflPos * vec2(0.5,0.5)) + vec2(0.5,0.5);");
+            PXL("lowp vec4 ReflTexture = texture2D(EnvMap, ReflPos);");
             PXL("lowp float reflAmt = clamp(EnvMapCoefficient * Out_Fresnel * 1.15, 0.0, 0.72);");
             PXL("fcolor.xyz = mix(fcolor.xyz, max(ReflTexture.xyz, fcolor.xyz * 0.72), reflAmt);");
             PXL("fcolor.w += ReflTexture.b * 0.125;");
