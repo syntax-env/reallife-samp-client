@@ -1203,6 +1203,7 @@ RpMaterial* ApplyLayerMaterialCB(RpMaterial* mat, void* data) {
 }
 
 static bool g_outfitShadowPass = false;
+static RwFrame* g_headAttachFrame = nullptr;
 
 bool RenderLayer(const std::string& relDffPath,
                  const std::string& primaryTexName,
@@ -1211,14 +1212,34 @@ bool RenderLayer(const std::string& relDffPath,
                  bool alphaBlend,
                  bool doubleSided,
                  uint32_t tintRGBA = 0xFFFFFFFFu,
-                 const TattooSpec* tatSpec = nullptr) {
+                 const TattooSpec* tatSpec = nullptr,
+                 bool attachUnskinnedToHead = false) {
     CachedClump* cc = GetCachedClump(relDffPath);
     if (!cc || !cc->atomic || !cc->atomic->renderCallBack) return false;
 
     if (cc->isSkinned) {
         RpSkinAtomicSetHAnimHierarchy(cc->atomic, hierarchy);
+        RpAtomicSetFrame(cc->atomic, pedFrame);
+    } else if (attachUnskinnedToHead && hierarchy) {
+        int headIdx = RpHAnimIDGetIndex(hierarchy, 5); // BONETAG_HEAD = 5
+        RwMatrix* mats = RpHAnimHierarchyGetMatrixArray(hierarchy);
+        if (headIdx >= 0 && mats) {
+            if (!g_headAttachFrame) {
+                g_headAttachFrame = RwFrameCreate();
+            }
+            if (g_headAttachFrame) {
+                *RwFrameGetMatrix(g_headAttachFrame) = mats[headIdx];
+                RwFrameUpdateObjects(g_headAttachFrame);
+                RpAtomicSetFrame(cc->atomic, g_headAttachFrame);
+            } else {
+                RpAtomicSetFrame(cc->atomic, pedFrame);
+            }
+        } else {
+            RpAtomicSetFrame(cc->atomic, pedFrame);
+        }
+    } else {
+        RpAtomicSetFrame(cc->atomic, pedFrame);
     }
-    RpAtomicSetFrame(cc->atomic, pedFrame);
 
     if (g_outfitShadowPass) {
         RpGeometry* geom = cc->atomic->geometry;
@@ -1511,7 +1532,7 @@ bool COutfitSystem::RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit
         if (!hairItem->txdOverride.empty()) {
             hairTex = ResolveHairTxdToTdbName(hairItem->txdOverride);
         }
-        renderedAny |= RenderLayer(hairDff, hairTex, hierarchy, pedFrame, true, true, outfit.hairColorRGBA);
+        renderedAny |= RenderLayer(hairDff, hairTex, hierarchy, pedFrame, true, true, outfit.hairColorRGBA, nullptr, true);
     }
 
     return renderedAny;
@@ -1535,4 +1556,9 @@ void COutfitSystem::ClearCaches() {
     }
     g_texCache.clear();
     g_texLru.clear();
+
+    if (g_headAttachFrame) {
+        RwFrameDestroy(g_headAttachFrame);
+        g_headAttachFrame = nullptr;
+    }
 }
