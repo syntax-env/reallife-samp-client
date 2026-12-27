@@ -395,7 +395,7 @@ void CCoronas::RenderReflections()
 
 #ifdef SAMP_BUILD
     bool ultraWet = (MobileSettings::Get(MS_Visuals) == 3);
-    float wetFactor = ultraWet ? MAX(CWeather::WetRoads, 0.85f) : CWeather::WetRoads;
+    float wetFactor = MAX(CWeather::WetRoads, CWeather::Rain);
     if (wetFactor <= 0.0f)
 #else
     if (CWeather::WetRoads <= 0.0f)
