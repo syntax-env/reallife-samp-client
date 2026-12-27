@@ -586,12 +586,13 @@ static void ToggleLocalPassengerDriveBy() {
     CPedIntelligence *intel = ped->GetPedIntelligence();
     if (!intel) return;
     CTaskManager *tm = intel->GetTaskManager();
-    CTask *sec = tm->GetTaskSecondary(CTaskManager::TASK_SECONDARY_ATTACK);
-    if (sec && sec->GetTaskType() == CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) {
-        sec->MakeAbortable(ped, CTask::ABORT_PRIORITY_URGENT, nullptr);
-        tm->SetTaskSecondary(nullptr, CTaskManager::TASK_SECONDARY_ATTACK);
+    CTask *prim = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY);
+    if (prim && prim->GetTaskType() == CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) {
+        prim->MakeAbortable(ped, CTask::ABORT_PRIORITY_URGENT, nullptr);
+        tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, false);
         TheCamera.ClearPlayerWeaponMode();
         if (ped->GetPlayerData()) ped->GetPlayerData()->m_bFreeAiming = false;
+        if (CPlayerInfo *pi = ped->GetPlayerInfoForThisPlayerPed()) pi->bCanDoDriveBy = true;
         SAMP_LOGI("Key H: exited passenger drive-by");
         return;
     }
@@ -637,7 +638,10 @@ static void ToggleLocalPassengerDriveBy() {
     }
     bool seatRHS = (veh->pPassengers[0] == ped || veh->pPassengers[2] == ped);
     auto *task = new CTaskSimpleGangDriveBy(nullptr, nullptr, 100.0f, 100, 8, seatRHS);
-    tm->SetTaskSecondary(task, CTaskManager::TASK_SECONDARY_ATTACK);
+    // CTaskSimpleGangDriveBy MUST be placed in TASK_PRIORITY_PRIMARY (same as TaskCar.cpp) so
+    // TheCamera switches to MODE_AIMWEAPON_FROMCAR, sitting anims don't overwrite lean-out,
+    // and FindTaskActiveByType(TASK_SIMPLE_GANG_DRIVEBY) reports driveBy=1 in PassengerSync.
+    tm->SetTask(task, CTaskManager::TASK_PRIORITY_PRIMARY, false);
     SAMP_LOGI("Key H: entered passenger drive-by (wpn=%d ammo=%d rhs=%d)",
               (int)w->m_eWeaponType, w->m_nAmmoTotal, seatRHS ? 1 : 0);
 }
