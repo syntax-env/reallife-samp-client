@@ -919,6 +919,9 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                strncasecmp(n, "climb_", 6) == 0 ||
                strncasecmp(n, "swim_", 5) == 0 ||
                strncasecmp(n, "KO_", 3) == 0 ||
+               strncasecmp(n, "floor_hit", 9) == 0 ||
+               strcasecmp(n, "fall_collapse") == 0 ||
+               strncasecmp(n, "hit_", 4) == 0 ||
                strncasecmp(n, "getup", 5) == 0 ||
                strcasecmp(n, "fall_fall") == 0 ||
                strcasecmp(n, "fall_glide") == 0 ||
@@ -1008,10 +1011,13 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                     bool loop = !isMeleeAtk && ((sync.animFlags & 0x0100) != 0);
                     bool lockX = !isMeleeAtk && ((sync.animFlags & 0x0200) != 0);
                     bool lockY = !isMeleeAtk && ((sync.animFlags & 0x0400) != 0);
+                    // Preserve freeze (0x0800) for downed/KO/floor-death/emote animations so
+                    // remote players stay lying on the floor instead of standing back up.
+                    bool freeze = !isMeleeAtk && ((sync.animFlags & 0x0800) != 0);
                     uint8_t rawDelta = (uint8_t)(sync.animFlags & 0x00FF);
                     float delta = isMeleeAtk ? 8.0f
                                              : ((rawDelta >= 1 && rawDelta <= 12) ? (float)rawDelta : 4.0f);
-                    ApplyPlayerAnimation(ped, lib, name, delta, loop, lockX, lockY, false, 0);
+                    ApplyPlayerAnimation(ped, lib, name, delta, loop, lockX, lockY, freeze, 0);
                     slot.playingSyncedAnim = true;
                     POOL_LOGI("Remote pid=%u synced anim %u -> %s:%s (flags=0x%04X)",
                               playerId, sync.animId, lib, name, sync.animFlags);
@@ -1042,10 +1048,16 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         }
     }
     // Fallback melee swing animation ONLY for remote clients that aren't sending real synced
-    // melee animations (prevents stuttering a fake fallback anim 40ms before the real anim arrives).
+    // melee animations (prevents stuttering a fake fallback anim 40ms before the real anim arrives),
+    // and never overwrite an active named/downed animation (e.g. RPC_ApplyAnim KO_shot_front / FLOOR_hit_f).
+    bool hasActiveNamedAnim = false;
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        hasActiveNamedAnim = (intel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM) != nullptr);
+    }
     bool recentlySyncedMelee = (g_worldAnimTime - slot.lastSyncedMeleeAnimTime) < 2.0f;
     bool triggeredFallbackMelee = false;
-    if (!playedSyncedAttackAnim && !slot.playingSyncedAnim && !recentlySyncedMelee &&
+    if (!playedSyncedAttackAnim && !slot.playingSyncedAnim && !hasActiveNamedAnim &&
+        !recentlySyncedMelee && sync.health > 0 &&
         slot.currentWeapon <= 15 && meleeAttackKey && !wantDuck &&
         (g_worldAnimTime - slot.lastMeleeTime) >= 0.42f) {
         slot.lastMeleeTime = g_worldAnimTime;
