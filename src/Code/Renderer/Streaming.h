@@ -15,6 +15,17 @@ class CVector;
 
 // where each kind of resource starts in the model ids (macros, not in the DWARF; values from the code, names from
 // gta-reversed): textures, collision, IPLs, path regions, animations, car recordings, scripts
+#ifdef SAMP_BUILD
+#define RESOURCE_ID_TXD 20000
+#define RESOURCE_ID_COL 25000
+#define RESOURCE_ID_IPL 25512
+#define RESOURCE_ID_DAT 25768
+#define RESOURCE_ID_IFP 25832
+#define RESOURCE_ID_RRR 26012
+#define RESOURCE_ID_SCM 26487
+#define RESOURCE_ID_LISTS 26569
+#define NUM_RESOURCE_IDS 26573
+#else
 #define RESOURCE_ID_TXD 20000
 #define RESOURCE_ID_COL 25000
 #define RESOURCE_ID_IPL 25255
@@ -26,6 +37,7 @@ class CVector;
 // (unconfirmed))
 #define RESOURCE_ID_LISTS 26312
 #define NUM_RESOURCE_IDS 26316
+#endif
 #define NUM_STREAMED_SCRIPTS (RESOURCE_ID_LISTS - RESOURCE_ID_SCM)
 
 // CStreamingInfo::m_status (an anonymous enum, streaming.h:89)

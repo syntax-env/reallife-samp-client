@@ -13,8 +13,13 @@ struct CColAccelItem
 {
     CBoundingBox m_bounds;
     int32 m_iModelIndex;
+#ifdef SAMP_BUILD
+    uint16 m_level;
+    uint16 m_hasCollisionVols;
+#else
     uint16 m_level : 8;
     uint16 m_hasCollisionVols : 8;
+#endif
 };
 
 struct CIplAccelItem

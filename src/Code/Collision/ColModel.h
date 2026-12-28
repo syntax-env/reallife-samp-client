@@ -108,7 +108,11 @@ public:
 class CColModel : public CBoundingBox
 {
 public:
+#ifdef SAMP_BUILD
+    uint16 m_level;
+#else
     uint8 m_level;
+#endif
     uint8 m_hasCollisionVolumes : 1;
     uint8 m_useSingleAlloc : 1;
     uint8 m_deleteUncompressed : 1;
@@ -127,7 +131,12 @@ public:
     const CCollisionData *GetCollisionData() const { return m_pColData; }
     void CalculateTrianglePlanes();
     void RemoveTrianglePlanes();
+#ifdef SAMP_BUILD
+    void SetLevel(uint16 level) { m_level = level; }
+    uint16 GetLevel() { return m_level; }
+#else
     void SetLevel(uint8 level) { m_level = level; }
     uint8 GetLevel() { return m_level; }
+#endif
     void MakeMultipleAlloc();
 };

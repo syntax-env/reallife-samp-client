@@ -64,6 +64,10 @@ void CColStore::Shutdown()
 int32 CColStore::AddColSlot(const char *pName)
 {
     ColDef *pColDef = ms_pColPool->New();
+#ifdef SAMP_BUILD
+    if (!pColDef)
+        return -1;
+#endif
 
     pColDef->loaded = false;
     pColDef->required = false;

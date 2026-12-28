@@ -2771,6 +2771,11 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
             if (index == -1)
                 index = CColStore::AddColSlot(info.name);
 #ifdef SAMP_BUILD
+            if (index < 0)
+            {
+                prevModel = -1;
+                continue;
+            }
             if (isReallifeImg && index >= 0 && gNumReallifeColSlots < 64)
                 gReallifeColSlots[gNumReallifeColSlots++] = index;
 #endif

@@ -23,7 +23,11 @@ typedef struct
     bool interior;
 } ColDef;
 
+#ifdef SAMP_BUILD
+#define NUM_COL_SLOTS 512  // expanded for custom SAMP / RealLife .col archives
+#else
 #define NUM_COL_SLOTS 255  // the collision file pool's size; name ours, not the original's (unconfirmed)
+#endif
 
 class CColStore
 {
