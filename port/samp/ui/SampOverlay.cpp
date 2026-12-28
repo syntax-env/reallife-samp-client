@@ -3,6 +3,7 @@
 #include "SampShapedText.h"
 #include "MicIconsData.h"
 #include "MobileIconsData.h"
+#include "LoadingScreenData.h"
 #include "Minimap3D.h"
 #include "pools/SampWorldPools.h"
 #include "../samp_engine_hooks.h"
@@ -3601,6 +3602,69 @@ void *GetMobileIconTexture(const char *spriteName) {
     }
 
     g_mobileIconCache.emplace(std::move(key), tex);
+    return tex;
+}
+
+void *GetLoadingScreenTexture() {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    bool decoded = false;
+
+    // 1. Check optional runtime override on disk: reallife/loading_screen.png
+    {
+        CFileMgr::SetDir("");
+        u_native fd = CFileMgr::OpenFile("reallife/loading_screen.png", "rb");
+        if (fd != 0) {
+            int32 fileSize = CFileMgr::GetTotalSize(fd);
+            if (fileSize >= 33 && fileSize <= 8 * 1024 * 1024) {
+                std::vector<uint8_t> raw((size_t)fileSize);
+                int32 nread = CFileMgr::ReadBytes(fd, (char *)raw.data(), fileSize);
+                if (nread == fileSize) {
+                    decoded = RealLifeProtocols::DecodePngRgba(raw.data(), raw.size(), w, h, rgba);
+                }
+            }
+            CFileMgr::CloseFile(fd);
+        }
+    }
+
+    // 2. Fall back to embedded Real Life Roleplay loading screen PNG
+    if (!decoded) {
+        decoded = RealLifeProtocols::DecodePngRgba(
+            samp_loading_screen::kLoadingScreenPng,
+            samp_loading_screen::kLoadingScreenPngSize, w, h, rgba);
+    }
+
+    if (!decoded || w <= 0 || h <= 0 || rgba.size() != (size_t)w * (size_t)h * 4) {
+        return nullptr;
+    }
+
+    RwTexture *tex = nullptr;
+    RwImage *img = RwImageCreate(w, h, 32);
+    if (img) {
+        if (RwImageAllocatePixels(img) && img->cpPixels) {
+            const size_t rowBytes = (size_t)w * 4;
+            for (int y = 0; y < h; ++y) {
+                memcpy(img->cpPixels + (size_t)y * (size_t)img->stride,
+                       rgba.data() + (size_t)y * rowBytes, rowBytes);
+            }
+            RwInt32 rw = 0, rh = 0, rd = 0, rflags = 0;
+            RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rw, &rh, &rd, &rflags);
+            if (RwRaster *raster = RwRasterCreate(rw, rh, rd, rflags)) {
+                raster = RwRasterSetFromImage(raster, img);
+                if (raster) {
+                    tex = RwTextureCreate(raster);
+                    if (tex) {
+                        RwTextureSetName(tex, "rl_loadsc");
+                        RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+                        RwTextureSetAddressing(tex, rwTEXTUREADDRESSCLAMP);
+                    } else {
+                        RwRasterDestroy(raster);
+                    }
+                }
+            }
+        }
+        RwImageDestroy(img);
+    }
     return tex;
 }
 

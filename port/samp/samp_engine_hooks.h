@@ -46,6 +46,9 @@ struct SampEngineHooks {
     // Optional mobile touch button icon override (returns RwTexture* or nullptr to use stock mobile.txd)
     void *(*get_mobile_icon_texture)(const char *spriteName) = nullptr;
 
+    // Optional custom loading screen texture override (returns new RwTexture* with refCount=1 or nullptr)
+    void *(*get_loading_screen_texture)() = nullptr;
+
     // Combat & damage hooks (called directly from CWeapon::DoBulletImpact / CPedDamageResponseCalculator)
     void (*on_bullet_impact)(void *hitEntity, int weaponId,
                              float ox, float oy, float oz,
@@ -81,6 +84,7 @@ bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
 void SampHook_OnAdjustableHudAction(int action);
 bool SampHook_OnPauseMenuRequest();
 void *SampHook_GetMobileIconTexture(const char *spriteName);
+void *SampHook_GetLoadingScreenTexture();
 void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
                              float ox, float oy, float oz,
                              float hx, float hy, float hz);

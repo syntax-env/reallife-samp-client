@@ -4377,6 +4377,7 @@ void RegisterClientHooks() {
         return true;
     };
     h.get_mobile_icon_texture = SampOverlay::GetMobileIconTexture;
+    h.get_loading_screen_texture = SampOverlay::GetLoadingScreenTexture;
     h.on_game_shutdown = OnGameShutdown;
     h.on_bullet_impact = OnBulletImpact;
     h.on_ped_damage = OnPedDamage;

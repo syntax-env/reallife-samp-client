@@ -178,4 +178,8 @@ void OnTextInput(const char *utf8);
 // texdb/mobile_icons/<name>.png or embedded GTA V Tactical pack), or nullptr if none.
 void *GetMobileIconTexture(const char *spriteName);
 
+// Creates a fresh RwTexture* (caller owns ref) for the Real Life Roleplay loading screen
+// (checks reallife/loading_screen.png on disk first, falls back to embedded PNG).
+void *GetLoadingScreenTexture();
+
 } // namespace SampOverlay

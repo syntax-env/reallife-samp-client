@@ -15,6 +15,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+static bool g_usingCustomLoadingSplash = false;
+#endif
 
 void DefinedState2d();
 void emu_GammaSet(unsigned char enabled);
@@ -64,6 +68,9 @@ void CLoadingScreen::Init(bool bLegalScreen, bool dont_reload)
 void CLoadingScreen::Shutdown(bool bForce)
 {
     m_bActive = false;
+#ifdef SAMP_BUILD
+    g_usingCustomLoadingSplash = false;
+#endif
 
     for (int32 i = 0; i < 2; i++)
     {
@@ -133,6 +140,35 @@ void CLoadingScreen::RenderSplash()
     // The loading screens are 4:3. On a screen from 4:3 to 17:9 the picture fills the width and is cropped
     // vertically, each screen at its own height (cropPercent: 0 keeps its top edge, 1 its bottom, 0.5 its middle);
     // on any other screen (and for the title splash) it's drawn whole, centred, at the screen's height.
+#ifdef SAMP_BUILD
+    if (g_usingCustomLoadingSplash)
+    {
+        // Full-screen 16:9 cover fit (zero black bars, zero stretching on any aspect ratio)
+        const float sw = (float)RsGlobal.screenWidth;
+        const float sh = (float)RsGlobal.screenHeight;
+        const float imgAspect = 16.0f / 9.0f;
+        const float screenAspect = (sh > 0.0f) ? (sw / sh) : imgAspect;
+        if (screenAspect >= imgAspect)
+        {
+            float drawH = sw / imgAspect;
+            float padY = (sh - drawH) * 0.5f;
+            ScreenRect.left = 0.0f;
+            ScreenRect.right = sw;
+            ScreenRect.bottom = padY;
+            ScreenRect.top = sh - padY;
+        }
+        else
+        {
+            float drawW = sh * imgAspect;
+            float padX = (sw - drawW) * 0.5f;
+            ScreenRect.left = padX;
+            ScreenRect.right = sw - padX;
+            ScreenRect.bottom = 0.0f;
+            ScreenRect.top = sh;
+        }
+    }
+    else
+#endif
     if (!m_currDisplayedSplash || SCREEN_WIDTH / RsGlobal.screenHeight < 4.0f / 3.0f ||
         SCREEN_WIDTH / RsGlobal.screenHeight > 17.0f / 9.0f)
     {
@@ -287,6 +323,32 @@ void CLoadingScreen::DisplayPCScreen()
 
 void CLoadingScreen::RenderLoadingBar()
 {
+#ifdef SAMP_BUILD
+    if (!m_bLegalScreen && m_PercentLoaded >= 0.0f && m_PercentLoaded <= 100.0f)
+    {
+        const float sw = (float)RsGlobal.screenWidth;
+        const float sh = (float)RsGlobal.screenHeight;
+        const float marginX = sw * 0.04f;
+        float barH = sh * 0.0055f;
+        if (barH < 4.0f) barH = 4.0f;
+        if (barH > 8.0f) barH = 8.0f;
+        const float barBottom = sh - sh * 0.032f;
+        const float barTop = barBottom - barH;
+        const float barW = sw - marginX * 2.0f;
+        float pct = m_PercentLoaded * 0.01f;
+        if (pct < 0.0f) pct = 0.0f;
+        if (pct > 1.0f) pct = 1.0f;
+
+        CSprite2d::DrawRect(CRect(marginX, barTop, marginX + barW, barBottom), CRGBA(0, 0, 0, 120));
+        if (pct > 0.001f)
+            CSprite2d::DrawRect(CRect(marginX, barTop, marginX + barW * pct, barBottom), CRGBA(255, 255, 255, 245));
+
+        if (m_TimeBarAppeared == 0.0f)
+            m_TimeBarAppeared = GetClockTime(false);
+    }
+    return;
+#endif
+
     CRGBA BarColor;
 
     BarColor.red = HudColour.GetRGBA(HUD_COLOUR_WHITE).red;
@@ -313,6 +375,21 @@ void CLoadingScreen::RenderLoadingBar()
 
 void CLoadingScreen::LoadSplashes(bool8 use_splash_id, uint8 id)
 {
+#ifdef SAMP_BUILD
+    if (!use_splash_id)
+    {
+        if (RwTexture *pCustom = (RwTexture *)SampHook_GetLoadingScreenTexture())
+        {
+            m_aSplashes[0].SetTexture(nullptr);
+            m_aSplashes[1].Delete();
+            m_aSplashes[1].mpTexture = pCustom;
+            g_usingCustomLoadingSplash = true;
+            return;
+        }
+        g_usingCustomLoadingSplash = false;
+    }
+#endif
+
     uint8 splashOrder[7];
     uint8 choices[7];
     int32 i, j;
