@@ -2523,6 +2523,10 @@ void CPed::DoFootLanded(bool left, bool8 doWobble)
 void CPed::PlayFootSteps()
 {
     CAnimBlendAssociation *pAnim = RpAnimBlendClumpGetFirstAssociation((RpClump *)m_pRwObject);
+#ifdef SAMP_BUILD
+    if (!pAnim)
+        return;
+#endif
     CAnimBlendAssociation *pWalk = NULL;
     CAnimBlendAssociation *pSkid = NULL;
     float partialBlend = 0.0f;
