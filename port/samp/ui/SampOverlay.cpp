@@ -1400,14 +1400,6 @@ static void DrawPassengerRideButton(float sw, float sh) {
 }
 
 static bool HandlePassengerBtnTouch(int actionType, int pointerId, int x, int y) {
-    if (!g_passengerBtn.visible) {
-        if (g_passengerBtn.activePointer == pointerId && (actionType == 1 || actionType == 4)) {
-            g_passengerBtn.activePointer = -1;
-            g_passengerBtn.pressed = false;
-        }
-        return false;
-    }
-
     if (actionType == 1 || actionType == 4) {
         if (g_passengerBtn.activePointer == pointerId) {
             g_passengerBtn.activePointer = -1;
@@ -1417,11 +1409,15 @@ static bool HandlePassengerBtnTouch(int actionType, int pointerId, int x, int y)
         return false;
     }
 
-    if (actionType == 2 || actionType == 3) {
+    if (!g_passengerBtn.visible || g_dialog.active || g_chatInputOpen || g_hideHudHeld) {
+        return false;
+    }
+
+    if (actionType == 3) {
         return (g_passengerBtn.activePointer == pointerId);
     }
 
-    if (actionType == 0) {
+    if (actionType == 2) {
         float dx = (float)x - g_passengerBtn.cx;
         float dy = (float)y - g_passengerBtn.cy;
         float hitR = g_passengerBtn.radius + 10.0f;
