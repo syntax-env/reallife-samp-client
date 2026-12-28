@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 
-CAnimBlendHierarchy CAnimManager::ms_aAnimations[2500];
+CAnimBlendHierarchy CAnimManager::ms_aAnimations[MAX_ANIM_HIERARCHIES];
 CAnimBlock CAnimManager::ms_aAnimBlocks[MAX_ANIM_BLOCKS];
 int32 CAnimManager::ms_numAnimations;
 int32 CAnimManager::ms_numAnimBlocks;

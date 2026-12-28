@@ -3835,6 +3835,11 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                           float fDelta, bool loop, bool lockX, bool lockY, bool freeze, uint32_t timeMs) {
     if (!ped || !ped->m_pRwObject || !animLib || !animLib[0] || !animName || !animName[0]) return;
 
+    // SA-MP servers call ApplyAnimation(pid, lib, "null", ...) for 130+ libraries on spawn to preload IFPs.
+    // Our client streams each IFP on demand synchronously when an actual animation plays; skipping "null"
+    // prevents pinning 130+ IFPs in streaming memory and starving large custom IFPs (e.g. REALLIFE.ifp).
+    if (strcasecmp(animName, "null") == 0) return;
+
     int32 blockIdx = CAnimManager::GetAnimationBlockIndex(animLib);
     if (blockIdx >= 0) {
         CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx);
@@ -3844,7 +3849,7 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
                 CStreaming::RequestModel(0, STRFLAG_DONTDELETE | STRFLAG_PRIORITY_LOAD);
                 CStreaming::LoadAllRequestedModels(true);
             }
-            CStreaming::RequestAnimations(blockIdx, STRFLAG_PRIORITY_LOAD | STRFLAG_MISSION_REQUIRED);
+            CStreaming::RequestAnimations(blockIdx, STRFLAG_PRIORITY_LOAD | STRFLAG_FORCE_LOAD);
             CStreaming::LoadAllRequestedModels(true);
         }
         if (!blk || !blk->m_loaded) {
@@ -3855,9 +3860,6 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
         POOL_LOGW("ApplyPlayerAnimation: unknown block '%s'", animLib);
         return;
     }
-
-    // SA-MP servers call ApplyAnimation(pid, lib, "null", ...) to preload an IFP library
-    if (strcasecmp(animName, "null") == 0) return;
 
     // Guard fixed buffers in CTaskSimpleRunNamedAnim (m_animName[24], m_animGroupName[16])
     if (strlen(animName) >= 24 || strlen(animLib) >= 16) {

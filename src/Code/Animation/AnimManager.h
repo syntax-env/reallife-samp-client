@@ -40,7 +40,13 @@ public:
 // the animation block and association definition pools, and the length of an animation's (and its sequences')
 // names in the IFP files and the definitions' required animations
 // names ours, not the original's (unconfirmed)
+#ifdef SAMP_BUILD
+#define MAX_ANIM_BLOCKS 256
+#define MAX_ANIM_HIERARCHIES 4096
+#else
 #define MAX_ANIM_BLOCKS 180
+#define MAX_ANIM_HIERARCHIES 2500
+#endif
 #define MAX_ANIM_ASSOC_DEFINITIONS 145
 #define ANIM_NAME_LENGTH 24
 
@@ -118,6 +124,9 @@ public:
     static void RemoveFromUncompressedCache(CAnimBlendHierarchy *pAnim);
     static CAnimBlendHierarchy *GetAnimation(int32 iAnimationNum) { return &ms_aAnimations[iAnimationNum]; }
     static CAnimBlock *GetAnimationBlock(int32 index) { return &ms_aAnimBlocks[index]; }
+#ifdef SAMP_BUILD
+    static int32 GetNumAnimBlocks() { return ms_numAnimBlocks; }
+#endif
     static CAnimBlock *GetAnimationBlock(const char *pName);
     static int32 GetAnimationBlockIndex(const char *pName);
     static AssocGroupId GetFirstAssocGroup(const char *pName);
@@ -129,7 +138,7 @@ public:
     static int32 GetNumRefsToAnimBlock(int32 index);
     static CAnimBlock ms_aAnimBlocks[MAX_ANIM_BLOCKS];
     static CAnimManager::AnimAssocDefinition ms_aAnimAssocDefinitions[MAX_ANIM_ASSOC_DEFINITIONS];
-    static CAnimBlendHierarchy ms_aAnimations[2500];
+    static CAnimBlendHierarchy ms_aAnimations[MAX_ANIM_HIERARCHIES];
 protected:
     static CAnimBlendAssociation *AddAnimationAndSync(RpClump *pClump, CAnimBlendAssociation *pSyncAnim,
                                                       AssocGroupId groupId, AnimationId animId);
