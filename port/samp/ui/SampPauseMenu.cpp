@@ -35,6 +35,7 @@ enum class SettingKind : int {
     ActionReset,
     Keybind,
     ActionResetKeybinds,
+    ActionEditControls,
 };
 
 struct SettingItem {
@@ -153,6 +154,10 @@ static const SettingItem kAudioItems[] = {
 
 // Tab 3: ការគ្រប់គ្រង (Controls)
 static const SettingItem kControlsItems[] = {
+    { SettingKind::Section, MS_MAX, "ប៊ូតុងលើអេក្រង់ (Touch HUD)", nullptr, nullptr, 0, 0, 0, 0, 0 },
+    { SettingKind::ActionEditControls, MS_MAX, "កែសម្រួលទីតាំងប៊ូតុង (Edit Controls)",
+      "អូស និងកែទំហំប៊ូតុងប៉ះលើអេក្រង់ រួមទាំងប៊ូតុងមីក្រូហ្វូន (On-Foot & Vehicle)។",
+      nullptr, 0, 0, 0, 0, 0 },
     { SettingKind::Section, MS_MAX, "ការតម្រង់ និងកាមេរ៉ា", nullptr, nullptr, 0, 0, 0, 0, 0 },
     { SettingKind::Cycle, MS_Targeting, "របៀបតម្រង់បាញ់",
       "ជ្រើសរើសរវាងការតម្រង់សេរី (Free Aim) ឬចាក់សោគោលដៅ (Lock-On)។",
@@ -662,6 +667,9 @@ bool OnKeyEvent(int sampKey, bool pressed) {
                     } else if (items[g_settingSel].kind == SettingKind::ActionResetKeybinds) {
                         ResetAllKeybinds();
                         AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+                    } else if (items[g_settingSel].kind == SettingKind::ActionEditControls) {
+                        Close();
+                        gMobileMenu.InitForAdjustableHUD();
                     } else if (items[g_settingSel].kind == SettingKind::Keybind) {
                         g_rebindActive = true;
                         g_rebindItemIdx = g_settingSel;
@@ -1191,6 +1199,12 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
                 if (clicked) {
                     ResetAllKeybinds();
                     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+                }
+            } else if (it.kind == SettingKind::ActionEditControls) {
+                DrawChevronRight(ldl, ImVec2(rMax.x - 20.0f * uiScale, midY), 6.5f * uiScale, subCol);
+                if (clicked) {
+                    Close();
+                    gMobileMenu.InitForAdjustableHUD();
                 }
             }
 

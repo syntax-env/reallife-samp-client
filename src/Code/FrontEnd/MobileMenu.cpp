@@ -46,6 +46,7 @@
 #ifdef SAMP_BUILD
 #include "samp_engine_hooks.h"
 static bool g_sampDirectMapMode = false;
+static bool g_sampDirectHudEditMode = false;
 #endif
 #include "../Text/text.h"
 #include "../../OSWrapper/OS_BASE/LIB/LIBArray.h"
@@ -4130,8 +4131,23 @@ void MobileMenu::Update()
     if (CAdjustableHUD::GetInstance())
     {
         CAdjustableHUD::GetInstance()->Update();
+#ifdef SAMP_BUILD
+        if (g_sampDirectHudEditMode && !CAdjustableHUD::GetInstance())
+        {
+            g_sampDirectHudEditMode = false;
+            Exit();
+        }
+#endif
         return;
     }
+#ifdef SAMP_BUILD
+    if (g_sampDirectHudEditMode)
+    {
+        g_sampDirectHudEditMode = false;
+        Exit();
+        return;
+    }
+#endif
 
     if (pendingScreen)
     {
@@ -4355,12 +4371,30 @@ void MobileMenu::InitForClassicPause()
 {
     InitializedForSignOut = false;
     g_sampDirectMapMode = false;
+    g_sampDirectHudEditMode = false;
     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
     AudioEngine.Service();
     Menu_SwitchOnFromGame();
     Menu_MapInitPause();
     Load();
     AddScreen(new MainMenuScreen(true), false);
+}
+
+void MobileMenu::InitForAdjustableHUD()
+{
+    InitializedForSignOut = false;
+    g_sampDirectMapMode = false;
+    g_sampDirectHudEditMode = true;
+    AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
+    AudioEngine.Service();
+    Menu_SwitchOnFromGame();
+    Menu_MapInitPause();
+    Load();
+    AddScreen(new MainMenuScreen(true), true);
+    if (screenStack.n() > 0)
+        screenStack.Last()->opacity = 0.0f;
+    if (!CAdjustableHUD::GetInstance())
+        CAdjustableHUD::Toggle();
 }
 #endif
 

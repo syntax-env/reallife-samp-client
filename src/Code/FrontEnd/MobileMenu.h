@@ -141,6 +141,7 @@ public:
 #ifdef SAMP_BUILD
     void InitForPauseMap();
     void InitForClassicPause();
+    void InitForAdjustableHUD();
 #endif
     void InitForSave();
     void InitForRetry();
