@@ -1297,25 +1297,6 @@ void Render(float screenW, float screenH, const char *serverName, uint16_t local
         ImVec2 l3 = SampShapedText::CalcSize(font, subSz * 0.92f, "ប្ដូរផ្ទាំង");
         SampShapedText::Draw(dl, font, subSz * 0.92f, ImVec2(hx, botY + (26.0f - l3.y) * 0.5f), colTextMuted, "ប្ដូរផ្ទាំង");
 #endif
-
-        const char *classicTxt = "ម៉ឺនុយកំណត់បែបដើម  >";
-        ImVec2 csz = SampShapedText::CalcSize(font, subSz * 0.92f, classicTxt);
-        float cbtnW = csz.x + 24.0f * uiScale;
-        float cbtnH = 32.0f * uiScale;
-        ImVec2 cbMin(screenW - padX - cbtnW, botY - 3.0f);
-        ImVec2 cbMax(cbMin.x + cbtnW, cbMin.y + cbtnH);
-        ImGui::SetCursorScreenPos(cbMin);
-        bool cClick = ImGui::InvisibleButton("##ClassicMenuBtn", ImVec2(cbtnW, cbtnH));
-        bool cHov = ImGui::IsItemHovered();
-        dl->AddRectFilled(cbMin, cbMax, cHov ? colCardHover : colCardDark, 5.0f);
-        dl->AddRect(cbMin, cbMax, cHov ? colBorderHover : colBorderSubtle, 5.0f, 0, 1.0f);
-        SampShapedText::Draw(dl, font, subSz * 0.92f,
-                             ImVec2(cbMin.x + 12.0f * uiScale, cbMin.y + (cbtnH - csz.y) * 0.5f),
-                             cHov ? colTextWhite : colTextMuted, classicTxt);
-        if (cClick) {
-            Close();
-            gMobileMenu.InitForClassicPause();
-        }
     } else if (g_page == Page::ConfirmQuit) {
         // --- Centered Quit Confirmation Modal ---
         float mw = 440.0f * uiScale;
