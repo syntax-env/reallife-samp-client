@@ -730,7 +730,8 @@ static bool IsPartialAnimation(const char *lib, const char *name) {
     if (!name || !name[0]) return false;
     size_t nlen = strlen(name);
     if ((nlen >= 5 && strcasecmp(name + nlen - 5, "_part") == 0) ||
-        (nlen >= 7 && strcasecmp(name + nlen - 7, "_prtial") == 0)) {
+        (nlen >= 7 && strcasecmp(name + nlen - 7, "_prtial") == 0) ||
+        strncasecmp(name, "prtial_", 7) == 0) {
         return true;
     }
     if (strcasecmp(name, "fighta_m") == 0 ||
@@ -3872,6 +3873,32 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
 
     bool isRemote = (ped != (CPed *)CWorld::Players[0].pPed);
     bool isPartial = IsPartialAnimation(animLib, animName);
+    // Automatically detect upper-body-only (partial) animations from their bone sequences:
+    // if a hierarchy has bone-tagged sequences but animates neither Root/Pelvis (0/1/2) nor
+    // either Thigh (41/51), playing it full-body strips idle_stance and collapses the ped flat
+    // onto the ground in bind pose (e.g. GANGS:prtial_gngtlkA during chat).
+    if (!isPartial) {
+        if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx)) {
+            if (CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(animName, blk)) {
+                int32 numSeq = hier->GetNumSequences();
+                bool anyBoneTag = false;
+                bool hasLowerOrRoot = false;
+                for (int32 si = 0; si < numSeq; ++si) {
+                    CAnimBlendSequence *seq = hier->GetAnimSequence(si);
+                    if (!seq || !seq->HasBoneTag()) continue;
+                    anyBoneTag = true;
+                    int32 tag = seq->GetBoneTag();
+                    if (tag == 0 || tag == 1 || tag == 2 || tag == 41 || tag == 51) {
+                        hasLowerOrRoot = true;
+                        break;
+                    }
+                }
+                if (anyBoneTag && !hasLowerOrRoot) {
+                    isPartial = true;
+                }
+            }
+        }
+    }
     int32 flags = isPartial ? ABA_FLAG_ISPARTIAL : 0;
     if (loop) flags |= ABA_FLAG_ISLOOPED;
     if (lockX) flags |= ABA_FLAG_CANEXTRACTVELOCITY;
