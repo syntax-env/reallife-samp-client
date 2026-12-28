@@ -3887,7 +3887,11 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
         }
     }
 
-    int duration = (timeMs > 0) ? (int)timeMs : -1;
+    // SA-MP scripts (e.g. /walk 1-16) commonly pass time=1 with loop=true, freeze=true as a
+    // boolean-style "keep playing" flag. Passing 1ms to CTaskSimpleRunNamedAnim causes the task
+    // to exit on the very next frame while leaving the looped animation glued to the clump,
+    // which makes CPlayerPed blend idle_stance on top of WALK_* and twist/corrupt the rig.
+    int duration = (timeMs > 1 || (!loop && timeMs == 1)) ? (int)timeMs : -1;
     float blend = (fDelta > 0.1f && fDelta < 20.0f) ? fDelta : 4.0f;
 
     if (!ped->GetPedIntelligence()) return;
@@ -3898,6 +3902,19 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     if (CTask *cur = tm->GetTask(CTaskManager::TASK_PRIORITY_PRIMARY)) {
         cur->MakeAbortable(ped, CTask::ABORT_PRIORITY_IMMEDIATE, nullptr);
         tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
+    }
+
+    // When starting a full-body animation, fade out any lingering non-facial associations
+    // (such as an orphaned looped/frozen anim) so two full-body animations never fight on the rig.
+    if (!isPartial && ped->m_pRwObject) {
+        RpClump *clump = (RpClump *)ped->m_pRwObject;
+        for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+             a != nullptr;
+             a = RpAnimBlendGetNextAssociation(a)) {
+            if (a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
+            a->SetBlendDelta(-blend);
+            a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_ISFINISHAUTOREMOVE);
+        }
     }
 
     // Install CTaskSimpleRunNamedAnim directly on TASK_PRIORITY_PRIMARY and run ProcessPed(ped)
@@ -3954,7 +3971,8 @@ void ClearPlayerAnimations(CPed *ped) {
                     continue;
                 }
             }
-            if (a->IsFlagSet(ABA_FLAG_ISPARTIAL) || !a->IsFlagSet(ABA_FLAG_ISPLAYING)) {
+            if (a->IsFlagSet(ABA_FLAG_ISPARTIAL) || !a->IsFlagSet(ABA_FLAG_ISPLAYING) ||
+                a->GetAnimId() != ANIM_STD_IDLE) {
                 a->SetBlendDelta(-8.0f);
                 a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_ISFINISHAUTOREMOVE);
             }
