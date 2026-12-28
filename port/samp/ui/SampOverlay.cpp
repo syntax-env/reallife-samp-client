@@ -2065,9 +2065,18 @@ static void DrawTextDraws(float sw, float sh) {
     ImGuiIO &io = ImGui::GetIO();
     bool clicked = g_tdSelectActive && ImGui::IsMouseClicked(0);
 
+    const bool cefHudActive = OmpCefHandshake::IsResourcesReady();
     for (int i = 0; i < kMaxTextDraws; ++i) {
         const SampTextDrawEntry &td = g_textDraws[i];
         if (!td.active) continue;
+
+        // Hide weapon-config's legacy top-right GTA health bar sprites ("LD_SPAC:white" at ~547,67)
+        // when the custom Real Life CEF HUD is active (prevents an empty black bar in the top-right).
+        if (cefHudActive && td.style == 4 && strcasecmp(td.text, "LD_SPAC:white") == 0 &&
+            td.x >= 535.0f && td.x <= 565.0f && td.y >= 60.0f && td.y <= 82.0f &&
+            td.lineW <= 75.0f && td.lineH <= 18.0f) {
+            continue;
+        }
 
         bool isSprite = (td.style == 4 || td.style == 5);
         float px = td.x * sx;
