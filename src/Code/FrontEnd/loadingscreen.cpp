@@ -117,7 +117,16 @@ void CLoadingScreen::NewChunkLoaded()
 
     m_PercentLoaded = (m_numChunksLoaded - 1) * 99.999f / m_nChunksToLoad;
 
-#ifndef GTASA_WINDOWS
+#ifdef GTASA_WINDOWS
+    {
+        float now = GetClockTime(true);
+        if (now - m_timeSinceLastScreen >= 0.033f || m_numChunksLoaded <= 1)
+        {
+            m_timeSinceLastScreen = now;
+            DisplayPCScreen();
+        }
+    }
+#else
     DisplayPCScreen();
 #endif
 }
@@ -291,9 +300,8 @@ void CLoadingScreen::DoPCScreenChange(Bool bLastOne, Bool change)
     }
 
     m_FadeAlpha = 255;
-#ifndef GTASA_WINDOWS
+    m_timeSinceLastScreen = GetClockTime(true);
     DisplayPCScreen();
-#endif
 
     m_bFadeInNextSplashFromBlack = false;
     m_bFading = false;

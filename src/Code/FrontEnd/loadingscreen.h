@@ -53,7 +53,17 @@ public:
     static void NewChunkLoaded();
     static void Pump()
     {
-#ifndef GTASA_WINDOWS
+#ifdef GTASA_WINDOWS
+        if (m_bActive)
+        {
+            float now = GetClockTime(true);
+            if (now - m_timeSinceLastScreen >= 0.033f)
+            {
+                m_timeSinceLastScreen = now;
+                DisplayPCScreen();
+            }
+        }
+#else
         if (m_bActive)
             DisplayPCScreen();
         else if (bLoadingScene)
