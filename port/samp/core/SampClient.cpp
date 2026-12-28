@@ -2433,6 +2433,11 @@ static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listI
 
 static void SendChatOrCommand(const char *text) {
     if (!text || text[0] == '\0') return;
+    if (strncasecmp(text, "/debug", 6) == 0 && (text[6] == '\0' || text[6] == ' ')) {
+        bool on = SampOverlay::ToggleDebugHud();
+        SampOverlay::AddChatMessage(0xA9C4E4FF, on ? "-> Debug HUD: ON" : "-> Debug HUD: OFF");
+        return;
+    }
     if (strncasecmp(text, "/fpslimit", 9) == 0 && (text[9] == '\0' || text[9] == ' ')) {
         const char *arg = text + 9;
         while (*arg == ' ') ++arg;

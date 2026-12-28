@@ -2259,7 +2259,10 @@ static void DrawGameText(float sw, float sh) {
     DrawGtaFormattedText(dl, font, fontSize, sw * 0.5f, cy, 1, col, g_gameTextBuf);
 }
 
+static bool g_debugHudVisible = false;
+
 static void DrawStatusPill(float sw) {
+    if (!g_debugHudVisible) return;
     ImGui::SetNextWindowPos(ImVec2(sw - 14.0f, 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.04f, 0.06f, 0.10f, 0.68f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.25f, 0.65f, 1.0f, 0.35f));
@@ -3666,6 +3669,15 @@ void *GetLoadingScreenTexture() {
         RwImageDestroy(img);
     }
     return tex;
+}
+
+bool ToggleDebugHud() {
+    g_debugHudVisible = !g_debugHudVisible;
+    return g_debugHudVisible;
+}
+
+bool IsDebugHudVisible() {
+    return g_debugHudVisible;
 }
 
 } // namespace SampOverlay

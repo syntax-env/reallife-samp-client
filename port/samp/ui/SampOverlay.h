@@ -161,6 +161,8 @@ void SetTextDrawSelectionMode(bool active, uint32_t hoverColorAbgr);
 void ClearAllTextDraws();
 void ShowGameText(int style, int timeMs, const char *text);
 void TriggerHitmarker(bool heavy = false);
+bool ToggleDebugHud();
+bool IsDebugHudVisible();
 
 // Called from SampHook_OnRender2D (inside RenderWare's 2D pass, valid GLES2 context).
 void Render(int screenWidth, int screenHeight);
