@@ -13,5 +13,6 @@ void TickWorldRpcs(uint32_t frame);
 void ResetWorldRpcs();
 uint8_t GetLocalSpecialAction();
 void SetLocalSpecialActionState(uint8_t action);
+bool IsClockEnabled();
 
 }  // namespace samp

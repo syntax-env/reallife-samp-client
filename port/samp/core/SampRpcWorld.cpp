@@ -981,7 +981,7 @@ void RPC_OnConnectionRejected(RPCParameters *params) {
     RW_LOGI("RPC_ConnectionRejected: reason=%u", reason);
 }
 
-static bool g_clockEnabled = true;
+static bool g_clockEnabled = false;
 
 void RPC_OnToggleClock(RPCParameters *params) {
     if (!params || !params->input) return;
@@ -1228,6 +1228,7 @@ void ResetWorldRpcs() {
     g_boundsActive = false;
     g_localSpecialAction = 0;
     g_removedCount = 0;
+    g_clockEnabled = false;
 }
 
 uint8_t GetLocalSpecialAction() {
@@ -1236,6 +1237,10 @@ uint8_t GetLocalSpecialAction() {
 
 void SetLocalSpecialActionState(uint8_t action) {
     g_localSpecialAction = action;
+}
+
+bool IsClockEnabled() {
+    return g_clockEnabled;
 }
 
 }  // namespace samp

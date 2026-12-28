@@ -173,6 +173,15 @@ void CWeather::Update()
         }
     }
 
+#ifdef SAMP_BUILD
+    // Multiplayer: keep weather strictly locked to server's ForcedWeatherType without regional drift.
+    if (ForcedWeatherType >= 0)
+    {
+        OldWeatherType = ForcedWeatherType;
+        NewWeatherType = ForcedWeatherType;
+    }
+#endif
+
     InterpolationValue = NewInterpolationValue;
 
     if (IsRainy(NewWeatherType) && IsRainy(OldWeatherType) && !CCullZones::CamNoRain() &&
@@ -435,8 +444,13 @@ void CWeather::Update()
     if (WaterFogFXControl > 1.0f)
         WaterFogFXControl = 1.0f;
 
+#ifdef SAMP_BUILD
+    OldWindyness = (OldWeatherType >= 0 && OldWeatherType < 23) ? Windyness[OldWeatherType] : 0.0f;
+    NewWindyness = (NewWeatherType >= 0 && NewWeatherType < 23) ? Windyness[NewWeatherType] : 0.0f;
+#else
     OldWindyness = Windyness[OldWeatherType];
     NewWindyness = Windyness[NewWeatherType];
+#endif
     Wind = (1.0f - InterpolationValue) * OldWindyness + InterpolationValue * NewWindyness;
 
     WindClipped = WEATHER_MIN(Wind, 1.0f);
@@ -558,6 +572,11 @@ void CWeather::ForceWeatherNow(Int16 Type)
 
 void CWeather::SetWeatherToAppropriateTypeNow()
 {
+#ifdef SAMP_BUILD
+    // Multiplayer: never let single-player regional weather overwrite server weather.
+    if (ForcedWeatherType >= 0)
+        return;
+#endif
     Int8 *pWeatherList;
 
     CVector Coors = FindPlayerCoors(-1);
@@ -571,6 +590,10 @@ void CWeather::SetWeatherToAppropriateTypeNow()
 
 void CWeather::ReleaseWeather()
 {
+#ifdef SAMP_BUILD
+    // Multiplayer: server controls weather exclusively via RPC_InitGame / RPC_Weather.
+    return;
+#endif
     ForcedWeatherType = -1;
 }
 

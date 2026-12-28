@@ -248,6 +248,25 @@ int32_t g_showPlayerMarkers = 1;
 bool g_manualVehicleEngineAndLight = false;
 bool g_disableEnterExits = false;
 bool g_allowWeapons = true;
+bool g_hasServerWeather = false;
+Int16 g_serverWeather = 0;
+bool g_hasServerTime = false;
+uint8_t g_serverHour = 12;
+uint8_t g_serverMinute = 0;
+
+static void ApplyServerWeather(uint8_t weather) {
+    g_serverWeather = (Int16)weather;
+    g_hasServerWeather = true;
+    CWeather::ForceWeatherNow(g_serverWeather);
+    CWeather::InterpolationValue = 0.0f;
+}
+
+static void ApplyServerTime(uint8_t hour, uint8_t minute) {
+    g_serverHour = (uint8_t)(hour % 24);
+    g_serverMinute = (uint8_t)(minute % 60);
+    g_hasServerTime = true;
+    CClock::SetGameClock(g_serverHour, g_serverMinute, 0);
+}
 
 static void trimInPlace(char *s) {
     if (!s) return;
@@ -1973,8 +1992,8 @@ static void RPC_OnInitGame(RPCParameters *params) {
     strncpy(g_hostName, hostName, sizeof(g_hostName) - 1);
     g_hostName[sizeof(g_hostName) - 1] = '\0';
 
-    CClock::SetGameClock(byteWorldTime, 0, 0);
-    CWeather::ForceWeatherNow((Int16)byteWeather);
+    ApplyServerTime(byteWorldTime, 0);
+    ApplyServerWeather(byteWeather);
     ResetDefaultWeaponSkills();
 
     SAMP_LOGI("RPC_InitGame: '%s' playerId=%u weather=%u time=%u grav=%.4f rates=(%u,%u,%u) spawns=%d",
@@ -2317,7 +2336,8 @@ static void RPC_OnSetWeather(RPCParameters *params) {
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     uint8_t weather = 0;
     bs.Read(weather);
-    CWeather::ForceWeatherNow((Int16)weather);
+    ApplyServerWeather(weather);
+    SAMP_LOGI("RPC_Weather: weather=%u", weather);
 }
 
 static void RPC_OnSetWorldTime(RPCParameters *params) {
@@ -2325,7 +2345,8 @@ static void RPC_OnSetWorldTime(RPCParameters *params) {
     RakNet::BitStream bs(params->input, (params->numberOfBitsOfData / 8) + 1, false);
     uint8_t hour = 12;
     bs.Read(hour);
-    CClock::SetGameClock(hour, 0, 0);
+    ApplyServerTime(hour, 0);
+    SAMP_LOGI("RPC_WorldTime: hour=%u", hour);
 }
 
 static void RPC_OnSetPlayerTime(RPCParameters *params) {
@@ -2334,7 +2355,8 @@ static void RPC_OnSetPlayerTime(RPCParameters *params) {
     uint8_t hour = 12, minute = 0;
     bs.Read(hour);
     bs.Read(minute);
-    CClock::SetGameClock(hour, minute, 0);
+    ApplyServerTime(hour, minute);
+    SAMP_LOGI("RPC_SetTimeEx: %02u:%02u", hour, minute);
 }
 
 static void RPC_OnShowDialog(RPCParameters *params) {
@@ -4115,6 +4137,21 @@ static void OnGameProcess() {
     TickSpectateAndCamera();
     TickWorldRpcs(g_frameCount);
     RealLifeProtocols::Process();
+
+    // Keep multiplayer weather & time locked to server state (prevents SP weather/clock drift)
+    if (g_connected && g_inited) {
+        if (g_hasServerWeather &&
+            (CWeather::ForcedWeatherType != g_serverWeather ||
+             CWeather::OldWeatherType != g_serverWeather ||
+             CWeather::NewWeatherType != g_serverWeather)) {
+            CWeather::ForceWeatherNow(g_serverWeather);
+        }
+        if (g_hasServerTime && !IsClockEnabled()) {
+            CClock::ms_nGameClockHours = g_serverHour;
+            CClock::ms_nGameClockMinutes = g_serverMinute;
+            CClock::ms_nGameClockSeconds = 0;
+        }
+    }
 
     // Lock GTA player controls whenever an interactive CEF UI or ImGui dialog/chat is focused
     {
