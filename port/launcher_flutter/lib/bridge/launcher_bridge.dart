@@ -263,9 +263,7 @@ class LauncherBridge {
     } catch (_) {}
     unawaited(checkForUpdates());
     final st = state.value;
-    if (!st.dataReady &&
-        st.dataDir.trim().isNotEmpty &&
-        st.apiBaseUrl.trim().isNotEmpty) {
+    if (st.dataDir.trim().isNotEmpty && st.apiBaseUrl.trim().isNotEmpty) {
       unawaited(syncGameData());
     }
   }
@@ -446,9 +444,10 @@ class LauncherBridge {
         );
         return;
       } catch (e) {
+        // If local files were already verified, don't block play when update server is temporarily unreachable
         state.value = state.value.copyWith(
           isSyncing: false,
-          syncStatus: 'Sync error: $e',
+          syncStatus: st.dataReady ? 'Offline — using verified local files' : 'Sync error: $e',
         );
         return;
       }

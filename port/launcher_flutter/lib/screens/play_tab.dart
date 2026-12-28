@@ -160,13 +160,19 @@ class _PlayTabState extends State<PlayTab> {
                               : 'Voice Muted',
                         ),
                         _InlineStat(
-                          icon: st.dataReady
-                              ? Icons.verified_outlined
-                              : Icons.cloud_download_outlined,
-                          text: st.dataReady ? 'Files Verified' : 'Sync Needed',
-                          accentColor: st.dataReady
-                              ? RLTokens.statusOnline
-                              : RLTokens.crownGold,
+                          icon: st.isSyncing
+                              ? Icons.sync_rounded
+                              : (st.dataReady
+                                  ? Icons.verified_outlined
+                                  : Icons.cloud_download_outlined),
+                          text: st.isSyncing
+                              ? 'Verifying...'
+                              : (st.dataReady ? 'Files Verified' : 'Sync Needed'),
+                          accentColor: st.isSyncing
+                              ? RLTokens.accent
+                              : (st.dataReady
+                                  ? RLTokens.statusOnline
+                                  : RLTokens.crownGold),
                         ),
                       ],
                     ),
@@ -283,6 +289,7 @@ class _PlayTabState extends State<PlayTab> {
   }
 
   Widget _buildWideDock(LauncherState st) {
+    final showRetry = !st.isSyncing && !st.dataReady;
     return Row(
       children: [
         // Character Identity Input
@@ -290,9 +297,10 @@ class _PlayTabState extends State<PlayTab> {
           flex: 5,
           child: _buildIdentityField(),
         ),
-        const SizedBox(width: 12),
-        // Secondary Sync / Verify Control
-        _buildSyncButton(st),
+        if (showRetry) ...[
+          const SizedBox(width: 12),
+          _buildSyncButton(st),
+        ],
         const SizedBox(width: 10),
         // Primary Sapphire Launch CTA
         _buildPlayButton(st),
@@ -301,6 +309,7 @@ class _PlayTabState extends State<PlayTab> {
   }
 
   Widget _buildCompactDock(LauncherState st) {
+    final showRetry = !st.isSyncing && !st.dataReady;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -309,8 +318,10 @@ class _PlayTabState extends State<PlayTab> {
         const SizedBox(height: 10),
         Row(
           children: [
-            _buildSyncButton(st),
-            const SizedBox(width: 8),
+            if (showRetry) ...[
+              _buildSyncButton(st),
+              const SizedBox(width: 8),
+            ],
             Expanded(child: _buildPlayButton(st, expand: true)),
           ],
         ),
