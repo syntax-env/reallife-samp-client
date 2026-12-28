@@ -74,6 +74,7 @@ add_executable(gtasa
   "${ROOT}/port/samp/ui/SampShapedText.cpp"
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
+  "${ROOT}/port/samp/reallife/ImgCrypto.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"
   "${ROOT}/port/samp/reallife/OmpCefCrypto.cpp"
   "${ROOT}/port/samp/reallife/OmpCefKcp.cpp"

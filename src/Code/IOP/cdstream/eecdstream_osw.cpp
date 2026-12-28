@@ -6,6 +6,9 @@
 #include "../../../OSWrapper/OS_BASE/OS/OSMutex.h"
 #include "../../../OSWrapper/OS_BASE/OS/OSSemaphore.h"
 #include "../../../OSWrapper/OS_BASE/OS/OSThread.h"
+#ifdef SAMP_BUILD
+#include "reallife/ImgCrypto.h"
+#endif
 
 // defined in RWMBR/SDK/src/texdb/batexdb_runtime.cpp (which header declared them is unknown)
 void StartTexdbThread();
@@ -30,6 +33,9 @@ typedef struct
     OSSemaphore semaphore;
     OSMutex mutex;
     OSFile hImgFile;
+#ifdef SAMP_BUILD
+    int imgIdx;
+#endif
 } CdStreamReadInfo;
 
 // A ring buffer of channel ids waiting for the stream thread; one slot more than the channels, so first == last
@@ -43,6 +49,10 @@ typedef struct
 } Queue;
 
 static OSFile gImgHandleArray[MAX_CDIMAGES];
+#ifdef SAMP_BUILD
+static bool gImgEncrypted[MAX_CDIMAGES];
+static uint8_t gImgNonce[MAX_CDIMAGES][RlImgCrypto::kNonceSize];
+#endif
 static OSThreadHandle cdThread;
 OSSemaphore cdSemaphore;
 static CdStreamReadInfo *gpReadInfo;
@@ -94,6 +104,10 @@ void CdStreamInit(int numChannels)
         {
             gImgHandleArray[i] = NULL;
             gCdImageNames[i][0] = '\0';
+#ifdef SAMP_BUILD
+            gImgEncrypted[i] = false;
+            memset(gImgNonce[i], 0, RlImgCrypto::kNonceSize);
+#endif
         }
     }
 
@@ -151,6 +165,9 @@ int CdStreamRead(int cid, void *pBuffer, unsigned int posn, unsigned int size)
     posn &= CDSTREAM_SECTOR_MASK;
 
     pReadInfo->hImgFile = hFile;
+#ifdef SAMP_BUILD
+    pReadInfo->imgIdx = (int)imgIdx;
+#endif
 
     if (pReadInfo->size || pReadInfo->loading)
         return 0;
@@ -277,9 +294,23 @@ unsigned int CdStreamThread(void *data)
             else
 #endif
             {
+#ifdef SAMP_BUILD
+                bool isEncrypted =
+                    (pReadInfo->imgIdx >= 0 && pReadInfo->imgIdx < MAX_CDIMAGES && gImgEncrypted[pReadInfo->imgIdx]);
+                uint64_t logicalOffset = (uint64_t)pReadInfo->posn * CDSTREAM_SECTOR_SIZE;
+                uint64_t fileOffset = logicalOffset + (isEncrypted ? RlImgCrypto::kHeaderSize : 0u);
+                size_t byteLen = (size_t)pReadInfo->size * CDSTREAM_SECTOR_SIZE;
+                OS_FileSetPosition(pReadInfo->hImgFile, (int)fileOffset);
+                OSFileError err = OS_FileRead(pReadInfo->hImgFile, pReadInfo->pBuffer, (int)byteLen);
+                if (err == OSFE_NoError && isEncrypted)
+                {
+                    RlImgCrypto::XorStream(pReadInfo->pBuffer, byteLen, gImgNonce[pReadInfo->imgIdx], logicalOffset);
+                }
+#else
                 OS_FileSetPosition(pReadInfo->hImgFile, pReadInfo->posn * CDSTREAM_SECTOR_SIZE);
                 OSFileError err =
                     OS_FileRead(pReadInfo->hImgFile, pReadInfo->pBuffer, pReadInfo->size * CDSTREAM_SECTOR_SIZE);
+#endif
 
                 if (err == OSFE_NoError)
                     pReadInfo->error = 0;
@@ -339,6 +370,20 @@ int CdStreamOpen(const char *pFilename, bool bUseHardDrive)
 
     strcpy(gCdImageNames[i], pFilename);
 
+#ifdef SAMP_BUILD
+    gImgEncrypted[i] = false;
+    memset(gImgNonce[i], 0, RlImgCrypto::kNonceSize);
+    {
+        uint8_t prefix[20];
+        if (OS_FileRead(gImgHandleArray[i], prefix, 20) == OSFE_NoError &&
+            RlImgCrypto::ParseHeaderPrefix(prefix, gImgNonce[i]))
+        {
+            gImgEncrypted[i] = true;
+        }
+        OS_FileSetPosition(gImgHandleArray[i], 0);
+    }
+#endif
+
     // the handle is the image's index in the top 8 bits of a stream position
     return i << CDSTREAM_IMAGE_SHIFT;
 }
@@ -353,6 +398,10 @@ bool CdStreamClose(int32 image)
     OS_FileClose(gImgHandleArray[i]);
     gImgHandleArray[i] = NULL;
     gCdImageNames[i][0] = '\0';
+#ifdef SAMP_BUILD
+    gImgEncrypted[i] = false;
+    memset(gImgNonce[i], 0, RlImgCrypto::kNonceSize);
+#endif
 
     return true;
 }

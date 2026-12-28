@@ -1,6 +1,7 @@
 #include "FileLoader.h"
 #ifdef SAMP_BUILD
 #include "samp_engine_hooks.h"
+#include "reallife/ImgCrypto.h"
 #endif
 #include "Debug.h"
 #include "fileMgr.h"
@@ -2655,15 +2656,60 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
         return;
 
     char tag[5] = "";
-    int32 numEntries;
+    int32 numEntries = 0;
     CFileMgr::ReadBytes(fid, tag, 4);
+#ifdef SAMP_BUILD
+    bool isEncryptedImg = false;
+    uint8_t imgNonce[RlImgCrypto::kNonceSize] = {};
+    if (RlImgCrypto::IsEncryptedMagic(tag))
+    {
+        uint8_t prefix[20];
+        memcpy(prefix, tag, 4);
+        if (CFileMgr::ReadBytes(fid, (char *)(prefix + 4), 16) != 16 ||
+            !RlImgCrypto::ParseHeaderPrefix(prefix, imgNonce))
+        {
+            CFileMgr::CloseFile(fid);
+            return;
+        }
+        isEncryptedImg = true;
+        OS_FileSetPosition((OSFile)fid, (int)RlImgCrypto::kHeaderSize);
+
+        uint8_t encHdr[8];
+        if (CFileMgr::ReadBytes(fid, (char *)encHdr, 8) != 8)
+        {
+            CFileMgr::CloseFile(fid);
+            return;
+        }
+        RlImgCrypto::XorStream(encHdr, 8, imgNonce, 0);
+        memcpy(tag, encHdr, 4);
+        memcpy(&numEntries, encHdr + 4, 4);
+        if (memcmp(tag, "VER2", 4) != 0 || numEntries <= 0 || numEntries > 1000000)
+        {
+            printf("[GTASASamp] LoadCdDirectory: invalid encrypted IMG header in %s (numEntries=%d)\n", pDirName,
+                   numEntries);
+            CFileMgr::CloseFile(fid);
+            return;
+        }
+    }
+    else
+    {
+        CFileMgr::ReadEndian(fid, &numEntries, 1);
+    }
+#else
     CFileMgr::ReadEndian(fid, &numEntries, 1);
+#endif
 
     unsigned int lastPump = OS_TimeMS();
 
     CDirectory::DirectoryInfo *infos =
         (CDirectory::DirectoryInfo *)malloc(numEntries * sizeof(CDirectory::DirectoryInfo));
     CFileMgr::ReadEndian(fid, infos, numEntries);
+#ifdef SAMP_BUILD
+    if (isEncryptedImg)
+    {
+        RlImgCrypto::XorStream(infos, (size_t)numEntries * sizeof(CDirectory::DirectoryInfo), imgNonce, 8);
+    }
+#endif
     int32 i = 0;
     CFileMgr::CloseFile(fid);
 
