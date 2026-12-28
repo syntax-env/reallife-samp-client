@@ -3904,19 +3904,6 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
         tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
     }
 
-    // When starting a full-body animation, fade out any lingering non-facial associations
-    // (such as an orphaned looped/frozen anim) so two full-body animations never fight on the rig.
-    if (!isPartial && ped->m_pRwObject) {
-        RpClump *clump = (RpClump *)ped->m_pRwObject;
-        for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
-             a != nullptr;
-             a = RpAnimBlendGetNextAssociation(a)) {
-            if (a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
-            a->SetBlendDelta(-blend);
-            a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_ISFINISHAUTOREMOVE);
-        }
-    }
-
     // Install CTaskSimpleRunNamedAnim directly on TASK_PRIORITY_PRIMARY and run ProcessPed(ped)
     // immediately on this frame instead of going through GTA:SA's low-priority CEventScriptCommand
     // AI queue (which was getting dropped/deferred on remote CCivilianPed instances and stomped by
@@ -3928,17 +3915,37 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     tm->SetTask(task, CTaskManager::TASK_PRIORITY_PRIMARY, true);
     task->ProcessPed(ped);
 
-    // If CAnimManager::BlendAnimation reused a fading-out association of the exact same hierarchy,
-    // rewind it cleanly to t=0 so the new swing/anim always starts from frame 0.
+    // If CAnimManager::BlendAnimation reused an existing/fading-out association of the exact same
+    // hierarchy (common for PED:WALK_* which CPlayerPed also creates for locomotion), BlendAnimation
+    // does NOT update its flags — so explicitly restore loop/freeze/velocity flags and rewind to t=0.
     if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx)) {
         if (CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(animName, blk)) {
             if (CAnimBlendAssociation *assoc =
                     RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, true, hier)) {
                 assoc->Start(0.0f);
+                if (assoc->GetBlendAmount() < 0.05f) {
+                    assoc->SetBlendAmount(0.05f);
+                }
                 assoc->SetBlendDelta(blend);
+                if (loop) assoc->SetFlag(ABA_FLAG_ISLOOPED);
+                else assoc->ClearFlag(ABA_FLAG_ISLOOPED);
+                if (freeze || loop) assoc->ClearFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
+                else assoc->SetFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
+                if (lockX || isRemote) assoc->SetFlag(ABA_FLAG_CANEXTRACTVELOCITY);
+                if (lockY || isRemote) assoc->SetFlag(ABA_FLAG_CANEXTRACTXVELOCITY);
                 if (isRemote) {
-                    assoc->SetFlag(ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
                     assoc->ClearFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                }
+            }
+            // Fade out any OTHER non-facial associations when playing a full-body animation
+            if (!isPartial && ped->m_pRwObject) {
+                RpClump *clump = (RpClump *)ped->m_pRwObject;
+                for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+                     a != nullptr;
+                     a = RpAnimBlendGetNextAssociation(a)) {
+                    if (a->GetAnimHierarchy() == hier || a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
+                    a->SetBlendDelta(-blend);
+                    a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
                 }
             }
         }
