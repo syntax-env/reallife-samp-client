@@ -76,6 +76,9 @@ gtasa-android-matching/ (origin -> https://github.com/syntax-env/reallife-samp-c
 - [x] **iOS Port (`port/ios/`):**
   - Fixed CMake 4.x compatibility in `thirdparty/opus/CMakeLists.txt` and `.github/workflows/ios-ipa.yml` for GitHub Actions `macos-15` IPA builds.
 - [x] **In-World Shutdown Crash Fixed:** Fixed 64-bit `RwFreeList` alignment & null-freelist teardown crash (`_rwFreeListFreeReal` during `RwEngineStop`) in `src/RWMBR/SDK/src/plcore/bamemory.cpp` and added `SampOverlay::Shutdown()` in `SampClient::OnGameShutdown()` (`ExitCode=0` verified live).
+- [x] **Encrypted `reallife.img` (`RL01` ChaCha20) & Expanded Collision Pool (`NUM_COL_SLOTS = 512`):**
+  - Implemented sector-seekable RFC 8439 ChaCha20 decryption (`port/samp/reallife/ImgCrypto.h/.cpp`) integrated into `CStreaming::LoadCdDirectory` (`FileLoader_overlay.cpp`) and `CdStreamOpen`/`CdStreamThread` (`eecdstream_osw.cpp`) across Windows, Android, and iOS, plus fast native-OpenSSL Node.js CLI packer/unpacker (`tools/rl_img_crypt.js`).
+  - Expanded `CColStore` pool from `255` → `512` slots (`ColStore.h/.cpp`, `ColModel.h`, `Streaming.h`, keeping `CColAccelItem` bit-compatible with stock `CINFO.BIN`) so custom `.col` archives in `reallife.img` never overflow.
 - [ ] **Remaining Before Public Launch:**
   - Deploy `update-api/` to Pterodactyl (with HTTPS domain) and bake the live `apiBaseUrl` + public SA-MP server `IP:port` into `launcher_bridge.dart` / `windows_pc_backend.dart`, then rebuild the final PC installer, Android Release APK, and iOS IPA.
   - Sideload & verify `RealLifeSA-iOS-arm64.ipa` on a physical iPhone.
