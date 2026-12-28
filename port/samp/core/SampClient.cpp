@@ -3943,24 +3943,26 @@ static void HandleLauncherAuthChallenge(Packet *pkt) {
     char clientProof[65];
     ComputeSha256UpperHex((const uint8_t *)payload, strlen(payload), clientProof);
 
-    uint8_t pktId = 251;
-    uint8_t subType = 2;
-    uint8_t sigLen = (uint8_t)strlen(g_cfg.launchSig);
-    uint8_t proofLen = 64;
+    // Send response via RPC_ServerCommand (RPC 50) which open.mp LegacyNetwork always
+    // delivers to Pawn.RakNet OnIncomingRPC (<= 88 bytes, well under SA-MP's 144-byte cap).
+    char sig32[33] = "NONE";
+    if (strlen(g_cfg.launchSig) >= 32) {
+        memcpy(sig32, g_cfg.launchSig, 32);
+        sig32[32] = '\0';
+    }
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "/__rlauth %u %u %.32s %.32s",
+             (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs, sig32, clientProof);
 
+    uint32_t cmdLen = (uint32_t)strlen(cmd);
     RakNet::BitStream bs;
-    bs.Write(pktId);
-    bs.Write(subType);
-    bs.Write(g_cfg.platformCode);
-    bs.Write(g_cfg.launchTs);
-    bs.Write(sigLen);
-    if (sigLen > 0) bs.Write(g_cfg.launchSig, sigLen);
-    bs.Write(proofLen);
-    bs.Write(clientProof, proofLen);
-    g_rakClient->Send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+    bs.Write(cmdLen);
+    bs.Write(cmd, cmdLen);
+    g_rakClient->RPC(&RPC_ServerCommand, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
 
-    SAMP_LOGI("Packet 251: replied to launcher auth challenge (nonce=0x%08X platform=%u ts=%u hasSig=%d)",
-              (unsigned)nonce, (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs, sigLen == 64 ? 1 : 0);
+    SAMP_LOGI("Packet 251: replied via RPC_ServerCommand (nonce=0x%08X platform=%u ts=%u hasSig=%d)",
+              (unsigned)nonce, (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs,
+              strlen(g_cfg.launchSig) >= 32 ? 1 : 0);
 }
 
 static void HandleAuthKey(Packet *pkt) {
