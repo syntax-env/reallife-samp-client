@@ -1415,21 +1415,25 @@ void CHud::Draw()
     {
         DrawCrossHairs();
 
+#ifndef SAMP_BUILD
         if (!bScriptDontDisplayVehicleName)
             DrawVehicleName();
 
         if (!bDrawingVitalStats)
             DrawMissionTimers();
+#endif
     }
 
     if (!bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn)
     {
         CPad::GetPad(0)->GetDisplayScreenRecord();
 
+#ifndef SAMP_BUILD
         bDrawingVitalStats = CPad::GetPad(0)->GetDisplayVitalStats(FindPlayerPed(-1));
 
         if (bDrawingVitalStats)
             DrawVitalStats();
+#endif
 
         DrawRadar();
 

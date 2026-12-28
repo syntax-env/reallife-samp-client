@@ -94,11 +94,20 @@ void CWidgetPlayerInfo::Update()
 
 bool CWidgetPlayerInfo::CoordsAreInsideWidget(const CVector2D &vecCoords, bool bUseExtraPaddingScale)
 {
+#ifdef SAMP_BUILD
+    // Stock GTA:SA top-right HUD (clock/money/HP/armour/weapon) is hidden in SA-MP;
+    // do not intercept touches over the CEF HUD area.
+    return false;
+#endif
     return m_RectWeapon.IsInside(vecCoords);
 }
 
 void CWidgetPlayerInfo::Draw()
 {
+#ifdef SAMP_BUILD
+    // Replaced by Real Life Roleplay CEF HUD (hide stock GTA:SA clock, money, HP/armour/breath, weapon & wanted HUD).
+    return;
+#endif
     emu_GammaSet(true);
 
     if (this == m_pInitialTouchWidget[m_nTouchIndex])
