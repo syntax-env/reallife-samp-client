@@ -2,6 +2,7 @@
 #include "SampPauseMenu.h"
 #include "SampShapedText.h"
 #include "MicIconsData.h"
+#include "MobileIconsData.h"
 #include "Minimap3D.h"
 #include "pools/SampWorldPools.h"
 #include "../samp_engine_hooks.h"
@@ -30,6 +31,7 @@
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"
 #include "RWMBR/SDK/src/baraster.h"
+#include "RWMBR/SDK/src/batextur.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
 
 #include <chrono>
@@ -39,6 +41,9 @@
 #include <mutex>
 #include <stdio.h>
 #include <string.h>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -58,6 +63,8 @@ struct ChatLine {
     uint32_t rgba = 0xFFFFFFFF;
     char text[256] = {};
 };
+
+static std::unordered_map<std::string, RwTexture *> g_mobileIconCache;
 
 struct RwState {
     bool initialized = false;
@@ -2646,6 +2653,12 @@ void Init() {
 void Shutdown() {
     SampHook_OnRenderCef2D(-1, -1);
     SampShapedText::Shutdown();
+    for (auto &kv : g_mobileIconCache) {
+        if (kv.second) {
+            RwTextureDestroy(kv.second);
+        }
+    }
+    g_mobileIconCache.clear();
     if (g_rw.initialized) {
         if (g_rw.fontRaster) {
             RwRasterDestroy(g_rw.fontRaster);
@@ -3503,6 +3516,92 @@ void OnTextInput(const char *utf8) {
         memcpy(g_textQueue + g_textQueueLen, utf8, len);
         g_textQueueLen += (int)len;
     }
+}
+
+void *GetMobileIconTexture(const char *spriteName) {
+    if (!spriteName || !spriteName[0]) return nullptr;
+
+    std::string key;
+    key.reserve(32);
+    for (const char *p = spriteName; *p; ++p) {
+        key.push_back((char)tolower((unsigned char)*p));
+    }
+
+    auto it = g_mobileIconCache.find(key);
+    if (it != g_mobileIconCache.end()) {
+        return it->second;
+    }
+
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    bool decoded = false;
+
+    // 1. Check optional runtime PNG override on disk: texdb/mobile_icons/<name>.png
+    {
+        char relPath[160];
+        snprintf(relPath, sizeof(relPath), "texdb/mobile_icons/%s.png", spriteName);
+        CFileMgr::SetDir("");
+        u_native fd = CFileMgr::OpenFile(relPath, "rb");
+        if (fd == 0 && strcmp(spriteName, key.c_str()) != 0) {
+            snprintf(relPath, sizeof(relPath), "texdb/mobile_icons/%s.png", key.c_str());
+            fd = CFileMgr::OpenFile(relPath, "rb");
+        }
+        if (fd != 0) {
+            int32 fileSize = CFileMgr::GetTotalSize(fd);
+            if (fileSize >= 33 && fileSize <= 4 * 1024 * 1024) {
+                std::vector<uint8_t> raw((size_t)fileSize);
+                int32 nread = CFileMgr::ReadBytes(fd, (char *)raw.data(), fileSize);
+                if (nread == fileSize) {
+                    decoded = RealLifeProtocols::DecodePngRgba(raw.data(), raw.size(), w, h, rgba);
+                }
+            }
+            CFileMgr::CloseFile(fd);
+        }
+    }
+
+    // 2. Fall back to embedded GTA V / FiveM Tactical icon pack
+    if (!decoded) {
+        for (size_t i = 0; i < samp_mobile_icons::kEmbeddedIconCount; ++i) {
+            const auto &entry = samp_mobile_icons::kEmbeddedIcons[i];
+            if (strcasecmp(entry.name, spriteName) == 0) {
+                decoded = RealLifeProtocols::DecodePngRgba(entry.data, entry.size, w, h, rgba);
+                break;
+            }
+        }
+    }
+
+    RwTexture *tex = nullptr;
+    if (decoded && w > 0 && h > 0 && rgba.size() == (size_t)w * (size_t)h * 4) {
+        RwImage *img = RwImageCreate(w, h, 32);
+        if (img) {
+            if (RwImageAllocatePixels(img) && img->cpPixels) {
+                const size_t rowBytes = (size_t)w * 4;
+                for (int y = 0; y < h; ++y) {
+                    memcpy(img->cpPixels + (size_t)y * (size_t)img->stride,
+                           rgba.data() + (size_t)y * rowBytes, rowBytes);
+                }
+                RwInt32 rw = 0, rh = 0, rd = 0, rflags = 0;
+                RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &rw, &rh, &rd, &rflags);
+                if (RwRaster *raster = RwRasterCreate(rw, rh, rd, rflags)) {
+                    raster = RwRasterSetFromImage(raster, img);
+                    if (raster) {
+                        tex = RwTextureCreate(raster);
+                        if (tex) {
+                            RwTextureSetName(tex, spriteName);
+                            RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+                            RwTextureSetAddressing(tex, rwTEXTUREADDRESSCLAMP);
+                        } else {
+                            RwRasterDestroy(raster);
+                        }
+                    }
+                }
+            }
+            RwImageDestroy(img);
+        }
+    }
+
+    g_mobileIconCache.emplace(std::move(key), tex);
+    return tex;
 }
 
 } // namespace SampOverlay

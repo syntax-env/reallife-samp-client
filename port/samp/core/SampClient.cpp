@@ -4376,6 +4376,7 @@ void RegisterClientHooks() {
         SampPauseMenu::Open();
         return true;
     };
+    h.get_mobile_icon_texture = SampOverlay::GetMobileIconTexture;
     h.on_game_shutdown = OnGameShutdown;
     h.on_bullet_impact = OnBulletImpact;
     h.on_ped_damage = OnPedDamage;

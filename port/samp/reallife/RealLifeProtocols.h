@@ -57,6 +57,9 @@ void Render3D();
 // Queried by SampOverlay::Render() for the 2D bottom-center KillFx banner
 KillFxHudBanner GetKillFxBanner();
 
+// Decodes an in-memory PNG buffer into RGBA32 pixels.
+bool DecodePngRgba(const uint8_t *raw, size_t rawSize, int &outW, int &outH, std::vector<uint8_t> &outRgba);
+
 // Decodes reallife/resource/killstack/<tier>/frame_<NNN>.png into RGBA32 pixels.
 bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, std::vector<uint8_t> &outRgba);
 

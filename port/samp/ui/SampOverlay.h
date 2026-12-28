@@ -174,4 +174,8 @@ bool OnTouch(int actionType, int pointerId, int x, int y);
 bool OnKeyEvent(int sampKey, bool pressed);
 void OnTextInput(const char *utf8);
 
+// Returns a cached custom RwTexture* for a native mobile touch button sprite (from
+// texdb/mobile_icons/<name>.png or embedded GTA V Tactical pack), or nullptr if none.
+void *GetMobileIconTexture(const char *spriteName);
+
 } // namespace SampOverlay

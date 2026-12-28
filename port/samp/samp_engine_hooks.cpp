@@ -145,6 +145,10 @@ bool SampHook_OnPauseMenuRequest() {
     return g_hooks.on_pause_menu_request ? g_hooks.on_pause_menu_request() : false;
 }
 
+void *SampHook_GetMobileIconTexture(const char *spriteName) {
+    return g_hooks.get_mobile_icon_texture ? g_hooks.get_mobile_icon_texture(spriteName) : nullptr;
+}
+
 void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
                              float ox, float oy, float oz,
                              float hx, float hy, float hz) {

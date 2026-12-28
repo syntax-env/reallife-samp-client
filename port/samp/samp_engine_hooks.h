@@ -43,6 +43,9 @@ struct SampEngineHooks {
     // Pause menu interception (return true to open custom SA-MP pause menu instead of stock MobileMenu)
     bool (*on_pause_menu_request)() = nullptr;
 
+    // Optional mobile touch button icon override (returns RwTexture* or nullptr to use stock mobile.txd)
+    void *(*get_mobile_icon_texture)(const char *spriteName) = nullptr;
+
     // Combat & damage hooks (called directly from CWeapon::DoBulletImpact / CPedDamageResponseCalculator)
     void (*on_bullet_impact)(void *hitEntity, int weaponId,
                              float ox, float oy, float oz,
@@ -77,6 +80,7 @@ void SampHook_OnPostRenderObject(void *obj);
 bool SampHook_OnTouchEvent(int type, int pointer_id, int x, int y);
 void SampHook_OnAdjustableHudAction(int action);
 bool SampHook_OnPauseMenuRequest();
+void *SampHook_GetMobileIconTexture(const char *spriteName);
 void SampHook_OnBulletImpact(void *hitEntity, int weaponId,
                              float ox, float oy, float oz,
                              float hx, float hy, float hz);

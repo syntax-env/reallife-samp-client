@@ -1001,26 +1001,11 @@ static inline uint8_t PaethPred(int a, int b, int c) {
     return (uint8_t)c;
 }
 
-bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, std::vector<uint8_t> &outRgba) {
-    if (tier < 1 || tier > 5 || frameIndex < 1 || frameIndex > kKillFxMaxFrames) return false;
-    char relPath[128];
-    snprintf(relPath, sizeof(relPath), "reallife/resource/killstack/%u/frame_%03d.png", (unsigned)tier, frameIndex);
-
-    CFileMgr::SetDir("");
-    u_native fd = CFileMgr::OpenFile(relPath, "rb");
-    if (fd == 0) return false;
-    int32 fileSize = CFileMgr::GetTotalSize(fd);
-    if (fileSize < 33 || fileSize > 8 * 1024 * 1024) {
-        CFileMgr::CloseFile(fd);
-        return false;
-    }
-    std::vector<uint8_t> raw((size_t)fileSize);
-    int32 nread = CFileMgr::ReadBytes(fd, (char *)raw.data(), fileSize);
-    CFileMgr::CloseFile(fd);
-    if (nread != fileSize) return false;
+bool DecodePngRgba(const uint8_t *rawData, size_t rawSize, int &outW, int &outH, std::vector<uint8_t> &outRgba) {
+    if (!rawData || rawSize < 33) return false;
 
     static constexpr uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-    if (memcmp(raw.data(), kPngSig, 8) != 0) return false;
+    if (memcmp(rawData, kPngSig, 8) != 0) return false;
 
     uint32_t width = 0, height = 0;
     uint8_t bitDepth = 0, colorType = 0, comp = 0, filt = 0, interlace = 0;
@@ -1028,12 +1013,12 @@ bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, s
     std::vector<uint8_t> idat, plte, trns;
 
     size_t pos = 8;
-    while (pos + 12 <= raw.size()) {
-        uint32_t chunkLen = ReadBE32(raw.data() + pos);
-        const uint8_t *type = raw.data() + pos + 4;
+    while (pos + 12 <= rawSize) {
+        uint32_t chunkLen = ReadBE32(rawData + pos);
+        const uint8_t *type = rawData + pos + 4;
         pos += 8;
-        if (chunkLen > raw.size() - pos || raw.size() - pos - chunkLen < 4) return false;
-        const uint8_t *cd = raw.data() + pos;
+        if (chunkLen > rawSize - pos || rawSize - pos - chunkLen < 4) return false;
+        const uint8_t *cd = rawData + pos;
         if (memcmp(type, "IHDR", 4) == 0) {
             if (chunkLen < 13) return false;
             width = ReadBE32(cd);
@@ -1132,6 +1117,27 @@ bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, s
         }
     }
     return true;
+}
+
+bool DecodeKillFxFrameRgba(uint8_t tier, int frameIndex, int &outW, int &outH, std::vector<uint8_t> &outRgba) {
+    if (tier < 1 || tier > 5 || frameIndex < 1 || frameIndex > kKillFxMaxFrames) return false;
+    char relPath[128];
+    snprintf(relPath, sizeof(relPath), "reallife/resource/killstack/%u/frame_%03d.png", (unsigned)tier, frameIndex);
+
+    CFileMgr::SetDir("");
+    u_native fd = CFileMgr::OpenFile(relPath, "rb");
+    if (fd == 0) return false;
+    int32 fileSize = CFileMgr::GetTotalSize(fd);
+    if (fileSize < 33 || fileSize > 8 * 1024 * 1024) {
+        CFileMgr::CloseFile(fd);
+        return false;
+    }
+    std::vector<uint8_t> raw((size_t)fileSize);
+    int32 nread = CFileMgr::ReadBytes(fd, (char *)raw.data(), fileSize);
+    CFileMgr::CloseFile(fd);
+    if (nread != fileSize) return false;
+
+    return DecodePngRgba(raw.data(), raw.size(), outW, outH, outRgba);
 }
 
 } // namespace RealLifeProtocols

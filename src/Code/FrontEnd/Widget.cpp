@@ -11,6 +11,9 @@
 #include "../../OSWrapper/OS_BASE/OS/OSTime.h"
 #include "../../RWMBR/SDK/rq/RenderQueue.h"
 #include <string.h>
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 
 // name ours, not the original's (unconfirmed)
 #define WIDGET_TAP_SLOP 10.0f  // a touch that strays no further than this from its anchor is still a tap
@@ -561,6 +564,16 @@ void CWidget::SetTexture(CSprite2d &Sprite, char *pszSprite, bool bForce)
     if (Sprite.mpTexture && strcasecmp(Sprite.mpTexture->name, pszSprite) == 0)
         return;
 
+#ifdef SAMP_BUILD
+    if (RwTexture *pCustom = (RwTexture *)SampHook_GetMobileIconTexture(pszSprite))
+    {
+        Sprite.Delete();
+        Sprite.mpTexture = pCustom;
+        RwTextureAddRef(pCustom);
+        return;
+    }
+#endif
+
     TextureDatabaseRuntime *pMobileDB = CTouchInterface::LoadTextureDB();
     Sprite.SetTexture(pszSprite);
     CTouchInterface::UnloadTextureDB(pMobileDB);
@@ -568,6 +581,19 @@ void CWidget::SetTexture(CSprite2d &Sprite, char *pszSprite, bool bForce)
 
 void CWidget::SetTextureStatic(CSprite2d &Sprite, char *pszSprite)
 {
+#ifdef SAMP_BUILD
+    if (pszSprite)
+    {
+        if (RwTexture *pCustom = (RwTexture *)SampHook_GetMobileIconTexture(pszSprite))
+        {
+            Sprite.Delete();
+            Sprite.mpTexture = pCustom;
+            RwTextureAddRef(pCustom);
+            return;
+        }
+    }
+#endif
+
     TextureDatabaseRuntime *pMobileDB = CTouchInterface::LoadTextureDB();
     Sprite.SetTexture(pszSprite);
     CTouchInterface::UnloadTextureDB(pMobileDB);
