@@ -197,6 +197,8 @@ class LauncherBridge {
   static const MethodChannel _channel = MethodChannel('reallife.launcher/bridge');
   static const String lockedServerHost = '199.119.136.178';
   static const int lockedServerPort = 7777;
+  // Shared with open.mp launcher_auth.inc (RL_LAUNCHER_SECRET)
+  static const String _launcherAuthSecret = 'RL26_Lnch#9f4A2c8E1b7D0xQ5mW3vK8';
 
   final ValueNotifier<LauncherState> state = ValueNotifier<LauncherState>(
     const LauncherState(),
@@ -360,6 +362,14 @@ class LauncherBridge {
 
   Future<void> startPlay(String nickname) async {
     final clean = nickname.trim();
+    final int platformCode = _isWindowsStandalone
+        ? 1
+        : (Platform.isIOS ? 3 : 2);
+    final int launchTs = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final String launchSig = UpdateService.sha256String(
+      '$clean|$platformCode|$launchTs$_launcherAuthSecret',
+    ).toUpperCase();
+
     state.value = state.value.copyWith(
       nickname: clean,
       isLaunching: true,
@@ -371,6 +381,8 @@ class LauncherBridge {
         nickname: clean,
         serverHost: state.value.serverHost,
         serverPort: state.value.serverPort,
+        launchTs: launchTs,
+        launchSig: launchSig,
         onCrashDetected: (log) {
           state.value = state.value.copyWith(hasCrashLog: true, crashLog: log);
         },
@@ -405,6 +417,8 @@ class LauncherBridge {
         'nickname': clean,
         'serverHost': state.value.serverHost,
         'serverPort': state.value.serverPort,
+        'launchTs': launchTs,
+        'launchSig': launchSig,
       });
     } catch (e) {
       state.value = state.value.copyWith(

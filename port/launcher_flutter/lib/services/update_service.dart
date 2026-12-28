@@ -513,6 +513,13 @@ class UpdateService {
     }
     return hasher.closeHex();
   }
+
+  /// Pure-Dart SHA-256 of a UTF-8 string (returns lowercase 64-char hex).
+  static String sha256String(String input) {
+    final hasher = _Sha256();
+    hasher.add(utf8.encode(input));
+    return hasher.closeHex();
+  }
 }
 
 /// Fast synchronous SHA-256 executed inside background `Isolate.run` workers.

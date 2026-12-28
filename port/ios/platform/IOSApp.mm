@@ -1152,6 +1152,14 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                 result(@YES);
             } else if ([call.method isEqualToString:@"startPlay"]) {
                 NSString *nick = [args[@"nickname"] isKindOfClass:[NSString class]] ? args[@"nickname"] : ([ud stringForKey:kRLPrefNickname] ?: @"Player_RL");
+                NSNumber *launchTsNum = [args[@"launchTs"] isKindOfClass:[NSNumber class]] ? args[@"launchTs"] : nil;
+                NSString *launchSig = [args[@"launchSig"] isKindOfClass:[NSString class]] ? args[@"launchSig"] : nil;
+                if (launchTsNum && launchSig.length > 0) {
+                    char tsBuf[32];
+                    snprintf(tsBuf, sizeof(tsBuf), "%lld", [launchTsNum longLongValue]);
+                    setenv("RL_LAUNCH_TS", tsBuf, 1);
+                    setenv("RL_LAUNCH_SIG", launchSig.UTF8String, 1);
+                }
                 NSString *host = kRLLockedHost;
                 NSInteger port = kRLLockedPort;
                 if (nick.length > 0) [ud setObject:nick forKey:kRLPrefNickname];

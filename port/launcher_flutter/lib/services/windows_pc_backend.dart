@@ -328,6 +328,8 @@ class WindowsPcBackend {
     required String nickname,
     required String serverHost,
     required int serverPort,
+    int launchTs = 0,
+    String launchSig = '',
     void Function(String crashLog)? onCrashDetected,
   }) async {
     await saveSettings(nickname: nickname, serverHost: serverHost, serverPort: serverPort);
@@ -341,6 +343,10 @@ class WindowsPcBackend {
     final exeFile = File(gtasaExePath);
     final env = Map<String, String>.from(Platform.environment);
     env['GTASA_DATA'] = dataDir;
+    if (launchTs > 0 && launchSig.isNotEmpty) {
+      env['RL_LAUNCH_TS'] = launchTs.toString();
+      env['RL_LAUNCH_SIG'] = launchSig;
+    }
     final curPath = env['PATH'] ?? '';
     final extraBins = <String>[exeFile.parent.path, 'C:\\msys64\\clang64\\bin'];
     env['PATH'] = '${extraBins.join(';')};$curPath';

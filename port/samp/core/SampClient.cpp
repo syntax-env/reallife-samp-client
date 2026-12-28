@@ -85,6 +85,7 @@ namespace {
 
 constexpr uint32_t kNetGameVersion = 4057;  // SA-MP 0.3.7
 constexpr const char *kClientVersion = "0.3.7";
+constexpr const char *kClientAuthSecret = "RL26_Clnt#7k2P9nX4vR6jT1yH8wZ3bM";
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
 struct ClientConfig {
@@ -93,9 +94,16 @@ struct ClientConfig {
     char name[32] = "RealLife_Player";
     char password[64] = "";
     bool online = true;
+    uint32_t launchTs = 0;
+    char launchSig[68] = "";
 #if defined(_WIN32)
-    int fpsLimit = 0;  // 0 = unlocked FPS on PC
+    uint8_t platformCode = 1;  // Windows
+    int fpsLimit = 0;          // 0 = unlocked FPS on PC
+#elif defined(__APPLE__)
+    uint8_t platformCode = 3;  // iOS
+    int fpsLimit = 60;
 #else
+    uint8_t platformCode = 2;  // Android
     int fpsLimit = 60;
 #endif
 };
@@ -345,9 +353,18 @@ static void LoadSettingsIni() {
     if (envName && envName[0]) {
         snprintf(g_cfg.name, sizeof(g_cfg.name), "%s", envName);
     }
+    const char *envLaunchTs = getenv("RL_LAUNCH_TS");
+    if (envLaunchTs && envLaunchTs[0]) {
+        g_cfg.launchTs = (uint32_t)strtoul(envLaunchTs, nullptr, 10);
+    }
+    const char *envLaunchSig = getenv("RL_LAUNCH_SIG");
+    if (envLaunchSig && envLaunchSig[0]) {
+        snprintf(g_cfg.launchSig, sizeof(g_cfg.launchSig), "%s", envLaunchSig);
+    }
 
-    SAMP_LOGI("Loaded SAMP/settings.ini: host=%s port=%d name=%s online=%d fpslimit=%d",
-              g_cfg.host, g_cfg.port, g_cfg.name, g_cfg.online ? 1 : 0, g_cfg.fpsLimit);
+    SAMP_LOGI("Loaded SAMP/settings.ini: host=%s port=%d name=%s online=%d fpslimit=%d launcherAuth=%d",
+              g_cfg.host, g_cfg.port, g_cfg.name, g_cfg.online ? 1 : 0, g_cfg.fpsLimit,
+              (g_cfg.launchTs != 0 && g_cfg.launchSig[0] != '\0') ? 1 : 0);
 }
 
 // --- Direct Engine Helpers (zero hooks!) ---
@@ -3828,6 +3845,117 @@ static void SendClientJoin(uint16_t playerId, uint32_t challenge) {
     SampVoiceClient::OnConnect(g_cfg.host, (uint16_t)g_cfg.port);
 }
 
+static void ComputeSha256UpperHex(const uint8_t *data, size_t len, char outHex[65]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    uint32_t h[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    auto rotr = [](uint32_t x, uint32_t n) -> uint32_t { return (x >> n) | (x << (32u - n)); };
+    auto compress = [&](const uint8_t blk[64]) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
+                   ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
+        }
+        for (int i = 16; i < 64; ++i) {
+            uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            uint32_t ch = (e & f) ^ ((~e) & g);
+            uint32_t t1 = hh + S1 + ch + k[i] + w[i];
+            uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = S0 + maj;
+            hh = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    };
+
+    uint8_t block[64];
+    size_t pos = 0;
+    while (len - pos >= 64) {
+        compress(data + pos);
+        pos += 64;
+    }
+    size_t rem = len - pos;
+    memset(block, 0, sizeof(block));
+    if (rem > 0) memcpy(block, data + pos, rem);
+    block[rem] = 0x80;
+    if (rem >= 56) {
+        compress(block);
+        memset(block, 0, sizeof(block));
+    }
+    uint64_t totalBits = (uint64_t)len * 8ull;
+    for (int i = 0; i < 8; ++i) {
+        block[56 + i] = (uint8_t)((totalBits >> (56 - i * 8)) & 0xFFu);
+    }
+    compress(block);
+
+    static const char hex[] = "0123456789ABCDEF";
+    for (int i = 0; i < 8; ++i) {
+        outHex[i * 8 + 0] = hex[(h[i] >> 28) & 0xF];
+        outHex[i * 8 + 1] = hex[(h[i] >> 24) & 0xF];
+        outHex[i * 8 + 2] = hex[(h[i] >> 20) & 0xF];
+        outHex[i * 8 + 3] = hex[(h[i] >> 16) & 0xF];
+        outHex[i * 8 + 4] = hex[(h[i] >> 12) & 0xF];
+        outHex[i * 8 + 5] = hex[(h[i] >> 8) & 0xF];
+        outHex[i * 8 + 6] = hex[(h[i] >> 4) & 0xF];
+        outHex[i * 8 + 7] = hex[h[i] & 0xF];
+    }
+    outHex[64] = '\0';
+}
+
+static void HandleLauncherAuthChallenge(Packet *pkt) {
+    if (!g_rakClient || !pkt || !pkt->data || pkt->length < 6) return;
+    if (pkt->data[0] != 251 || pkt->data[1] != 1) return;
+
+    uint32_t nonce = 0;
+    memcpy(&nonce, pkt->data + 2, sizeof(nonce));
+
+    char payload[256];
+    snprintf(payload, sizeof(payload), "%u|%s|%u|%u|%s%s",
+             (unsigned)nonce, g_cfg.name, (unsigned)g_cfg.platformCode,
+             (unsigned)g_cfg.launchTs, g_cfg.launchSig, kClientAuthSecret);
+
+    char clientProof[65];
+    ComputeSha256UpperHex((const uint8_t *)payload, strlen(payload), clientProof);
+
+    uint8_t pktId = 251;
+    uint8_t subType = 2;
+    uint8_t sigLen = (uint8_t)strlen(g_cfg.launchSig);
+    uint8_t proofLen = 64;
+
+    RakNet::BitStream bs;
+    bs.Write(pktId);
+    bs.Write(subType);
+    bs.Write(g_cfg.platformCode);
+    bs.Write(g_cfg.launchTs);
+    bs.Write(sigLen);
+    if (sigLen > 0) bs.Write(g_cfg.launchSig, sigLen);
+    bs.Write(proofLen);
+    bs.Write(clientProof, proofLen);
+    g_rakClient->Send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
+
+    SAMP_LOGI("Packet 251: replied to launcher auth challenge (nonce=0x%08X platform=%u ts=%u hasSig=%d)",
+              (unsigned)nonce, (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs, sigLen == 64 ? 1 : 0);
+}
+
 static void HandleAuthKey(Packet *pkt) {
     if (!pkt || !pkt->data || pkt->length < 2) return;
     char authIn[260] = {};
@@ -4102,6 +4230,9 @@ static void OnGameProcess() {
                 break;
             case 222:
                 RealLifeProtocols::OnVoicePacket(pkt->data, pkt->length);
+                break;
+            case 251:
+                HandleLauncherAuthChallenge(pkt);
                 break;
             case 252:
                 RealLifeProtocols::OnKillFxPacket(pkt->data, pkt->length);
