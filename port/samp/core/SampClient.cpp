@@ -1210,9 +1210,15 @@ static void SendLocalSync() {
             if (!samp::LookupSampAnimById(sampAnimId, lib, sizeof(lib), name, sizeof(name))) continue;
 
             float score = blend + (delta > 0.0f ? 0.5f : 0.0f);
+            bool isScriptedPartial = hasScriptedNamedAnim && assoc->IsFlagSet(ABA_FLAG_ISPARTIAL);
 
             bool isIdleOrLoco = false;
-            if (strcasecmp(lib, "PED") == 0) {
+            if (isScriptedPartial) {
+                // Explicit ApplyPlayerAnimation (including PED:WALK_*, PED:WOMAN_walk*,
+                // FAT/MUSCULAR walks, GANGS:prtial_gngtlkA) always sets ABA_FLAG_ISPARTIAL
+                // and must be transmitted so GetPlayerAnimationIndex() & remote players see it.
+                score += 2.0f;
+            } else if (strcasecmp(lib, "PED") == 0) {
                 // Track crouch animations separately so weapon/action anims take precedence
                 // while crouching still accurately transmits weapon_crouch / guncrouch* / crouch_roll_*.
                 bool isCrouchRoll = (strcasecmp(name, "crouch_roll_l") == 0 ||
@@ -3556,6 +3562,7 @@ static void RPC_OnClearPlayerAnimations(RPCParameters *params) {
     bs.Read(playerId);
     CPed *ped = (playerId == g_localPlayerId) ? (CPed *)GetLocalPed()
                                               : SampWorldPools::GetRemotePlayerPed(playerId);
+    SAMP_LOGI("RPC_ClearAnim: pid=%u ped=%p", playerId, ped);
     if (ped) {
         SampWorldPools::ClearPlayerAnimations(ped);
     }

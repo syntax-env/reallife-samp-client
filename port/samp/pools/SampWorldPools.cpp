@@ -3872,34 +3872,38 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     }
 
     bool isRemote = (ped != (CPed *)CWorld::Players[0].pPed);
-    bool isPartial = IsPartialAnimation(animLib, animName);
+    bool isUpperBodyPartial = IsPartialAnimation(animLib, animName);
     // Automatically detect upper-body-only (partial) animations from their bone sequences:
     // if a hierarchy has bone-tagged sequences but animates neither Root/Pelvis (0/1/2) nor
-    // either Thigh (41/51), playing it full-body strips idle_stance and collapses the ped flat
-    // onto the ground in bind pose (e.g. GANGS:prtial_gngtlkA during chat).
-    if (!isPartial) {
-        if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx)) {
-            if (CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(animName, blk)) {
-                int32 numSeq = hier->GetNumSequences();
-                bool anyBoneTag = false;
-                bool hasLowerOrRoot = false;
-                for (int32 si = 0; si < numSeq; ++si) {
-                    CAnimBlendSequence *seq = hier->GetAnimSequence(si);
-                    if (!seq || !seq->HasBoneTag()) continue;
-                    anyBoneTag = true;
-                    int32 tag = seq->GetBoneTag();
-                    if (tag == 0 || tag == 1 || tag == 2 || tag == 41 || tag == 51) {
-                        hasLowerOrRoot = true;
-                        break;
-                    }
-                }
-                if (anyBoneTag && !hasLowerOrRoot) {
-                    isPartial = true;
-                }
+    // either Thigh (41/51), lower-body locomotion may continue underneath.
+    CAnimBlock *animBlk = CAnimManager::GetAnimationBlock(blockIdx);
+    CAnimBlendHierarchy *animHier = animBlk ? CAnimManager::GetAnimation(animName, animBlk) : nullptr;
+    if (!isUpperBodyPartial && animHier) {
+        int32 numSeq = animHier->GetNumSequences();
+        bool anyBoneTag = false;
+        bool hasLowerOrRoot = false;
+        for (int32 si = 0; si < numSeq; ++si) {
+            CAnimBlendSequence *seq = animHier->GetAnimSequence(si);
+            if (!seq || !seq->HasBoneTag()) continue;
+            anyBoneTag = true;
+            int32 tag = seq->GetBoneTag();
+            if (tag == 0 || tag == 1 || tag == 2 || tag == 41 || tag == 51) {
+                hasLowerOrRoot = true;
+                break;
             }
         }
+        if (anyBoneTag && !hasLowerOrRoot) {
+            isUpperBodyPartial = true;
+        }
     }
-    int32 flags = isPartial ? ABA_FLAG_ISPARTIAL : 0;
+
+    // Match GTA:SA's CRunningScript::PlayAnimScriptCommand (script11.cpp, opcode 0x0812
+    // TASK_PLAY_ANIM_NON_INTERRUPTABLE): scripted animations ALWAYS carry ABA_FLAG_ISPARTIAL so
+    // CAnimManager::BlendAnimation never strips the underlying idle_stance base pose. Full-body
+    // animations override 100% of bones once blend reaches 1.0 (partialBlend == 1.0), while
+    // upper-body-only animations (e.g. GANGS:prtial_gngtlkA) keep the legs/root anchored to
+    // idle_stance instead of collapsing the ped flat onto the ground.
+    int32 flags = ABA_FLAG_ISPARTIAL;
     if (loop) flags |= ABA_FLAG_ISLOOPED;
     if (lockX) flags |= ABA_FLAG_CANEXTRACTVELOCITY;
     if (lockY) flags |= ABA_FLAG_CANEXTRACTXVELOCITY;
@@ -3909,16 +3913,15 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
     // sliding the 3D mesh away from the ped's synced position) while preserving vertical (Z) motion!
     if (isRemote) {
         flags |= ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY;
-        if (!isPartial) {
-            ped->SetMoveState(PEDMOVE_STILL);
-        }
+    }
+    if (!isUpperBodyPartial) {
+        ped->SetMoveState(PEDMOVE_STILL);
+        ped->m_eMoveStateAnim = PEDMOVE_STILL;
     }
 
-    // SA-MP scripts (e.g. /walk 1-16) commonly pass time=1 with loop=true, freeze=true as a
-    // boolean-style "keep playing" flag. Passing 1ms to CTaskSimpleRunNamedAnim causes the task
-    // to exit on the very next frame while leaving the looped animation glued to the clump,
-    // which makes CPlayerPed blend idle_stance on top of WALK_* and twist/corrupt the rig.
-    int duration = (timeMs > 1 || (!loop && timeMs == 1)) ? (int)timeMs : -1;
+    // SA-MP scripts (e.g. /walk 1-16) commonly pass time=1 as a boolean-style "keep playing" flag
+    // (no script ever intends a 1ms animation timer). Treat time <= 1 as no timer (-1).
+    int duration = (timeMs > 1) ? (int)timeMs : -1;
     float blend = (fDelta > 0.1f && fDelta < 20.0f) ? fDelta : 4.0f;
 
     if (!ped->GetPedIntelligence()) return;
@@ -3931,12 +3934,35 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
         tm->SetTask(nullptr, CTaskManager::TASK_PRIORITY_PRIMARY, true);
     }
 
+    // Ensure a non-partial base pose (idle_stance) is present on the clump so partial/upper-body
+    // animations (e.g. GANGS:prtial_gngtlkA right after another anim) never have an empty base.
+    if (ped->m_pRwObject && !ped->m_nPedFlags.bIsDucking) {
+        RpClump *clump = (RpClump *)ped->m_pRwObject;
+        bool hasNonPartialBase = false;
+        for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+             a != nullptr;
+             a = RpAnimBlendGetNextAssociation(a)) {
+            if (!a->IsFlagSet(ABA_FLAG_ISPARTIAL) && !a->IsFlagSet(ABA_FLAG_FACIAL) &&
+                a->GetAnimHierarchy() != animHier && a->GetBlendDelta() >= 0.0f) {
+                hasNonPartialBase = true;
+                break;
+            }
+        }
+        if (!hasNonPartialBase) {
+            CAnimManager::BlendAnimation(clump, ped->m_motionAnimGroup, ANIM_STD_IDLE, 1000.0f);
+        }
+    }
+
     // Install CTaskSimpleRunNamedAnim directly on TASK_PRIORITY_PRIMARY and run ProcessPed(ped)
     // immediately on this frame instead of going through GTA:SA's low-priority CEventScriptCommand
     // AI queue (which was getting dropped/deferred on remote CCivilianPed instances and stomped by
     // UpdateAll() -> SetMoveAnim() on the very same frame).
+    // Match opcode 0x0812 (TASK_PLAY_ANIM_NON_INTERRUPTABLE): bDontInterrupt=true so ambient
+    // ped/collision events don't immediately cancel /walk or scripted anims, and bHoldLastFrame=false
+    // (freeze is controlled via !ABA_FLAG_ISFINISHAUTOREMOVE; bHoldLastFrame=true makes MakeAbortable
+    // return true even on ABORT_PRIORITY_LEISURE).
     CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
-        animName, animLib, flags, blend, duration, isRemote, false, false, freeze);
+        animName, animLib, flags, blend, duration, true, false, false, false);
     if (!task) return;
 
     tm->SetTask(task, CTaskManager::TASK_PRIORITY_PRIMARY, true);
@@ -3944,36 +3970,38 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
 
     // If CAnimManager::BlendAnimation reused an existing/fading-out association of the exact same
     // hierarchy (common for PED:WALK_* which CPlayerPed also creates for locomotion), BlendAnimation
-    // does NOT update its flags — so explicitly restore loop/freeze/velocity flags and rewind to t=0.
-    if (CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx)) {
-        if (CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(animName, blk)) {
-            if (CAnimBlendAssociation *assoc =
-                    RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, true, hier)) {
-                assoc->Start(0.0f);
-                if (assoc->GetBlendAmount() < 0.05f) {
-                    assoc->SetBlendAmount(0.05f);
-                }
-                assoc->SetBlendDelta(blend);
-                if (loop) assoc->SetFlag(ABA_FLAG_ISLOOPED);
-                else assoc->ClearFlag(ABA_FLAG_ISLOOPED);
-                if (freeze || loop) assoc->ClearFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
-                else assoc->SetFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
-                if (lockX || isRemote) assoc->SetFlag(ABA_FLAG_CANEXTRACTVELOCITY);
-                if (lockY || isRemote) assoc->SetFlag(ABA_FLAG_CANEXTRACTXVELOCITY);
-                if (isRemote) {
-                    assoc->ClearFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
-                }
+    // does NOT update its flags — so explicitly restore partial/loop/freeze/velocity flags and rewind to t=0.
+    if (animHier) {
+        if (CAnimBlendAssociation *assoc =
+                RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, true, animHier)) {
+            assoc->Start(0.0f);
+            if (assoc->GetBlendAmount() < 0.05f) {
+                assoc->SetBlendAmount(0.05f);
             }
-            // Fade out any OTHER non-facial associations when playing a full-body animation
-            if (!isPartial && ped->m_pRwObject) {
-                RpClump *clump = (RpClump *)ped->m_pRwObject;
-                for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
-                     a != nullptr;
-                     a = RpAnimBlendGetNextAssociation(a)) {
-                    if (a->GetAnimHierarchy() == hier || a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
-                    a->SetBlendDelta(-blend);
-                    a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
+            assoc->SetBlendDelta(blend);
+            assoc->SetFlag(ABA_FLAG_ISPARTIAL);
+            if (loop) assoc->SetFlag(ABA_FLAG_ISLOOPED);
+            else assoc->ClearFlag(ABA_FLAG_ISLOOPED);
+            if (freeze || loop) assoc->ClearFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
+            else assoc->SetFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
+            if (lockX || isRemote) assoc->SetFlag(ABA_FLAG_CANEXTRACTVELOCITY);
+            if (lockY || isRemote) assoc->SetFlag(ABA_FLAG_CANEXTRACTXVELOCITY);
+            if (isRemote) {
+                assoc->ClearFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+            }
+        }
+        // Fade out any OTHER partial non-facial associations so only this scripted anim plays
+        if (ped->m_pRwObject) {
+            RpClump *clump = (RpClump *)ped->m_pRwObject;
+            for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+                 a != nullptr;
+                 a = RpAnimBlendGetNextAssociation(a)) {
+                if (a->GetAnimHierarchy() == animHier || a->IsFlagSet(ABA_FLAG_FACIAL) ||
+                    !a->IsFlagSet(ABA_FLAG_ISPARTIAL)) {
+                    continue;
                 }
+                a->SetBlendDelta(-blend);
+                a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
             }
         }
     }
