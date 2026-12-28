@@ -1126,20 +1126,20 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
             return false;
         }
 #ifdef SAMP_BUILD
-        int32 prevAnimBlocks = CAnimManager::GetNumAnimBlocks();
         int32 ifpSlot = index - RESOURCE_ID_IFP;
+        CAnimManager::ClearLastLoadedAnimBlock();
 #endif
         CAnimManager::LoadAnimFile(pStream, true, NULL);
 #ifdef SAMP_BUILD
         // If a custom IFP's internal ANP3 library name (e.g. "NEWTHINGS") differs from its .ifp
         // filename (e.g. "REALLIFE.ifp"), alias the requested streaming block to the loaded anims
-        // so both library names resolve cleanly without re-streaming on every ApplyAnimation RPC.
+        // on both initial load and any subsequent reload after streaming eviction.
         if (CAnimBlock *reqBlk = CAnimManager::GetAnimationBlock(ifpSlot))
         {
-            if (!reqBlk->m_loaded && CAnimManager::GetNumAnimBlocks() > prevAnimBlocks)
+            if (!reqBlk->m_loaded)
             {
-                CAnimBlock *loadedBlk = CAnimManager::GetAnimationBlock(CAnimManager::GetNumAnimBlocks() - 1);
-                if (loadedBlk && loadedBlk->m_loaded)
+                CAnimBlock *loadedBlk = CAnimManager::GetLastLoadedAnimBlock();
+                if (loadedBlk && loadedBlk->m_loaded && loadedBlk != reqBlk)
                 {
                     reqBlk->m_animIndex = loadedBlk->m_animIndex;
                     reqBlk->m_numAnims = loadedBlk->m_numAnims;

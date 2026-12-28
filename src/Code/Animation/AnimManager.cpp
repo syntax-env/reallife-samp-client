@@ -18,6 +18,9 @@ CAnimBlendHierarchy CAnimManager::ms_aAnimations[MAX_ANIM_HIERARCHIES];
 CAnimBlock CAnimManager::ms_aAnimBlocks[MAX_ANIM_BLOCKS];
 int32 CAnimManager::ms_numAnimations;
 int32 CAnimManager::ms_numAnimBlocks;
+#ifdef SAMP_BUILD
+CAnimBlock *CAnimManager::ms_pLastLoadedAnimBlock = NULL;
+#endif
 CAnimBlendAssocGroup *CAnimManager::ms_aAnimAssocGroups;
 CLinkList<CAnimBlendHierarchy *> CAnimManager::ms_animCache;
 int32 CAnimManager::ms_numAnimAssocDefinitions;
@@ -636,6 +639,9 @@ void CAnimManager::LoadAnimFile(RwStream *pStream, bool bLoadCompressed, const c
         }
 
         pAnimBlock->m_loaded = true;
+#ifdef SAMP_BUILD
+        ms_pLastLoadedAnimBlock = pAnimBlock;
+#endif
 
         animIndex = pAnimBlock->m_animIndex;
 
@@ -792,6 +798,9 @@ void CAnimManager::LoadAnimFile(RwStream *pStream, bool bLoadCompressed, const c
     }
 
     pAnimBlock->m_loaded = true;
+#ifdef SAMP_BUILD
+    ms_pLastLoadedAnimBlock = pAnimBlock;
+#endif
 
     animIndex = pAnimBlock->m_animIndex;
 

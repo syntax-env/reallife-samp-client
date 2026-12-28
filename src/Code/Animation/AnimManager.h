@@ -126,6 +126,9 @@ public:
     static CAnimBlock *GetAnimationBlock(int32 index) { return &ms_aAnimBlocks[index]; }
 #ifdef SAMP_BUILD
     static int32 GetNumAnimBlocks() { return ms_numAnimBlocks; }
+    static CAnimBlock *GetLastLoadedAnimBlock() { return ms_pLastLoadedAnimBlock; }
+    static void ClearLastLoadedAnimBlock() { ms_pLastLoadedAnimBlock = NULL; }
+    static CAnimBlock *ms_pLastLoadedAnimBlock;
 #endif
     static CAnimBlock *GetAnimationBlock(const char *pName);
     static int32 GetAnimationBlockIndex(const char *pName);

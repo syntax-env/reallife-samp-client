@@ -2,9 +2,106 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(SAMP_BUILD) && !defined(_WIN32)
+#include <ctype.h>
+#include <dirent.h>
+#include <strings.h>
+#endif
 #include "OSWrapper/OS_AND/BUILD/jnilibs/nv_file/nv_file.h"
 #include "OSWrapper/OS_AND/BUILD/jnilibs/nv_apk_file/nv_apk_file.h"
 #include "OSWrapper/OS_AND/BUILD/jnilibs/nv_util/nv_util.h"
+
+#if defined(SAMP_BUILD) && !defined(_WIN32)
+// Resolve case-insensitive relative paths on case-sensitive POSIX filesystems (iOS APFS, Android ext4/f2fs).
+// Example: "<StorageRoot>/TEXDB/REALLIFE.IMG" -> "<StorageRoot>/texdb/reallife.img",
+//          "<StorageRoot>/TEXDB/SAMPCOL.IMG"  -> "<StorageRoot>/texdb/SAMPCOL.img".
+static FILE *SampFopenCaseInsensitive(const char *fullPath, const char *rootPrefix)
+{
+    FILE *fp = fopen(fullPath, "rb");
+    if (fp)
+        return fp;
+
+    size_t rootLen = (rootPrefix && strncmp(fullPath, rootPrefix, strlen(rootPrefix)) == 0) ? strlen(rootPrefix) : 0;
+
+    // Fast path: lowercase the relative portion (handles TEXDB/REALLIFE.IMG, ANIM/ANIM.IMG, etc.)
+    char lowerBuf[512];
+    size_t len = strlen(fullPath);
+    if (len < sizeof(lowerBuf))
+    {
+        memcpy(lowerBuf, fullPath, rootLen);
+        for (size_t i = rootLen; i <= len; ++i)
+            lowerBuf[i] = (char)tolower((unsigned char)fullPath[i]);
+        fp = fopen(lowerBuf, "rb");
+        if (fp)
+            return fp;
+    }
+
+    // Slow path: component-by-component case-insensitive directory walk (handles mixed-case like texdb/SAMPCOL.img)
+    if (rootLen == 0 || rootLen >= sizeof(lowerBuf) - 2)
+        return NULL;
+
+    char curDir[512];
+    memcpy(curDir, fullPath, rootLen);
+    curDir[rootLen] = '\0';
+    while (rootLen > 1 && curDir[rootLen - 1] == '/')
+        curDir[--rootLen] = '\0';
+
+    const char *p = fullPath + strlen(rootPrefix);
+    while (*p == '/')
+        ++p;
+
+    while (*p)
+    {
+        const char *slash = strchr(p, '/');
+        size_t compLen = slash ? (size_t)(slash - p) : strlen(p);
+        if (compLen == 0)
+        {
+            p = slash + 1;
+            continue;
+        }
+        char comp[256];
+        if (compLen >= sizeof(comp))
+            return NULL;
+        memcpy(comp, p, compLen);
+        comp[compLen] = '\0';
+
+        DIR *d = opendir(curDir);
+        if (!d)
+            return NULL;
+        const char *matched = NULL;
+        char matchedName[256];
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL)
+        {
+            if (strcasecmp(ent->d_name, comp) == 0)
+            {
+                strncpy(matchedName, ent->d_name, sizeof(matchedName) - 1);
+                matchedName[sizeof(matchedName) - 1] = '\0';
+                matched = matchedName;
+                break;
+            }
+        }
+        closedir(d);
+        if (!matched)
+            return NULL;
+
+        size_t curLen = strlen(curDir);
+        size_t mLen = strlen(matched);
+        if (curLen + 1 + mLen >= sizeof(curDir))
+            return NULL;
+        curDir[curLen] = '/';
+        memcpy(curDir + curLen + 1, matched, mLen + 1);
+
+        if (!slash)
+            break;
+        p = slash + 1;
+        while (*p == '/')
+            ++p;
+    }
+
+    return fopen(curDir, "rb");
+}
+#endif
 
 typedef struct
 {
@@ -81,7 +178,11 @@ NvFile *NvFOpen(const char *appPrefix, const char *path, bool userOnly, bool che
     handle->handle = (appPrefix && checkAPK && !userOnly) ? (FILE *)NvAPKOpen(path) : NULL;
     if (!handle->handle)
     {
+#if defined(SAMP_BUILD) && !defined(_WIN32)
+        FILE *fp = SampFopenCaseInsensitive(buf, StorageRootBuffer);
+#else
         FILE *fp = fopen(buf, "rb");
+#endif
         if (fp)
         {
             handle->type = STD_FILE;
