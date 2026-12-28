@@ -350,6 +350,39 @@ void ApplyRemovalToWorld(const RemovedBuilding &r, bool objectsOnly) {
     }
 }
 
+void SweepRemovedBuildings() {
+    if (g_removedCount <= 0) return;
+
+    CBuildingPool &bp = CPools::GetBuildingPool();
+    for (int32 i = 0; i < bp.GetSize(); ++i) {
+        CBuilding *b = bp.GetSlot(i);
+        if (!b || (!b->m_nFlags.bIsVisible && !b->m_nFlags.bUsesCollision)) continue;
+        for (int j = 0; j < g_removedCount; ++j) {
+            if (MatchesRemoval(b, g_removed[j])) { HideEntity(b); break; }
+        }
+    }
+
+    CDummyPool &dp = CPools::GetDummyPool();
+    for (int32 i = 0; i < dp.GetSize(); ++i) {
+        CDummy *d = dp.GetSlot(i);
+        if (!d || (!d->m_nFlags.bIsVisible && !d->m_nFlags.bUsesCollision)) continue;
+        for (int j = 0; j < g_removedCount; ++j) {
+            if (MatchesRemoval(d, g_removed[j])) { HideEntity(d); break; }
+        }
+    }
+
+    // Map objects streamed in from dummies (default RANDOM_OBJECT); never touch SA-MP script objects.
+    CObjectPool &op = CPools::GetObjectPool();
+    for (int32 i = 0; i < op.GetSize(); ++i) {
+        CObject *o = op.GetSlot(i);
+        if (!o || o->ObjectCreatedBy != RANDOM_OBJECT) continue;
+        if (!o->m_nFlags.bIsVisible && !o->m_nFlags.bUsesCollision) continue;
+        for (int j = 0; j < g_removedCount; ++j) {
+            if (MatchesRemoval(o, g_removed[j])) { HideEntity(o); break; }
+        }
+    }
+}
+
 void RPC_OnRemoveBuilding(RPCParameters *params) {
     if (!params || !params->input) return;
     RW_BS(params);
@@ -1211,9 +1244,9 @@ void TickWorldRpcs(uint32_t frame) {
     TickChatBubbles();
     TickWorldBounds();
     TickAudioStream();
-    // Re-hide removed map objects that streamed back in from dummies (~1 Hz).
-    if ((frame % 60) == 0) {
-        for (int i = 0; i < g_removedCount; ++i) ApplyRemovalToWorld(g_removed[i], true);
+    // Re-hide removed streamed IPL buildings, dummies, and map objects (~2 Hz).
+    if ((frame % 30) == 0) {
+        SweepRemovedBuildings();
     }
 }
 
