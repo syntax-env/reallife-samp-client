@@ -149,8 +149,13 @@ void RpAnimBlendClumpUpdateAnimations(RpClump *pClump, float fTimeStep, bool bOn
             if (pAssociation->GetAnimHierarchy()->GetAnimSequences())
             {
                 CAnimManager::UncompressAnimation(pAssociation->GetAnimHierarchy());
+#ifdef SAMP_BUILD
+                if (index < 11 && pAssociation->GetNode(0))
+                    animBlendUpdateData.apAnimBlendNodeArrays[index++] = pAssociation->GetNode(0);
+#else
                 if (index < 11)
                     animBlendUpdateData.apAnimBlendNodeArrays[index++] = pAssociation->GetNode(0);
+#endif
                 if (pAssociation->IsFlagSet(ABA_FLAG_ISSYNCRONISED))
                 {
                     averageTime +=
@@ -173,6 +178,16 @@ void RpAnimBlendClumpUpdateAnimations(RpClump *pClump, float fTimeStep, bool bOn
     }
 
     animBlendUpdateData.apAnimBlendNodeArrays[index] = NULL;
+
+#ifdef SAMP_BUILD
+    // Guard against all associations finishing/fading out during UpdateBlend (index == 0),
+    // which would otherwise dereference NULL in FrameUpdateCallBack*'s do-while loops.
+    if (index == 0)
+    {
+        RwFrameUpdateObjects(RpClumpGetFrame(pClump));
+        return;
+    }
+#endif
 
     // compressed animations update every frame; otherwise off screen only the root's velocity is extracted, and coming
     // back on screen finds every node's keyframe again first
