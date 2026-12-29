@@ -89,6 +89,7 @@ target_compile_options(samp_imgui PRIVATE -w -fno-exceptions -fno-rtti)
 add_library(GTASA SHARED
   ${GAME_SOURCES}
   "${CMAKE_CURRENT_SOURCE_DIR}/Stubs.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/IntegrityAndroid.cpp"
   "${ROOT}/port/samp/samp_engine_hooks.cpp"
   "${ROOT}/port/samp/core/SampClient.cpp"
   "${ROOT}/port/samp/core/SampAudioStream.cpp"
@@ -99,6 +100,7 @@ add_library(GTASA SHARED
   "${ROOT}/port/samp/ui/SampShapedText.cpp"
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
+  "${ROOT}/port/samp/reallife/ClientIntegrity.cpp"
   "${ROOT}/port/samp/reallife/ImgCrypto.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"
   "${ROOT}/port/samp/reallife/OmpCefCrypto.cpp"

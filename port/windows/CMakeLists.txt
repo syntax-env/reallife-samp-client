@@ -74,6 +74,7 @@ add_executable(gtasa
   "${ROOT}/port/samp/ui/SampShapedText.cpp"
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
+  "${ROOT}/port/samp/reallife/ClientIntegrity.cpp"
   "${ROOT}/port/samp/reallife/ImgCrypto.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"
   "${ROOT}/port/samp/reallife/OmpCefCrypto.cpp"
@@ -83,6 +84,7 @@ add_executable(gtasa
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefWebView2Win.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefOsrWin.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/DiscordRpcWin.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/IntegrityWin.cpp"
 )
 
 target_include_directories(gtasa PRIVATE

@@ -90,6 +90,7 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   ${GAME_SOURCES}
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/OSWrapperIOS.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/IOSApp.mm"
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/IntegrityIOS.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/Stubs.cpp"
   "${ROOT}/port/samp/samp_engine_hooks.cpp"
   "${ROOT}/port/samp/core/SampClient.cpp"
@@ -101,6 +102,7 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   "${ROOT}/port/samp/ui/SampShapedText.cpp"
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
+  "${ROOT}/port/samp/reallife/ClientIntegrity.cpp"
   "${ROOT}/port/samp/reallife/ImgCrypto.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"
   "${ROOT}/port/samp/reallife/OmpCefCrypto.cpp"

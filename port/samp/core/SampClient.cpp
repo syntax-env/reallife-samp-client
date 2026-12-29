@@ -74,6 +74,7 @@ extern void gen_auth_key(char *buf, char *auth_in);
 #include "pools/SampWorldPools.h"
 #include "reallife/DiscordRpc.h"
 #include "reallife/OmpCefHandshake.h"
+#include "reallife/ClientIntegrity.h"
 #include "reallife/RealLifeProtocols.h"
 #include "reallife/SampVoiceClient.h"
 #include "ui/SampOverlay.h"
@@ -85,7 +86,6 @@ namespace {
 
 constexpr uint32_t kNetGameVersion = 4057;  // SA-MP 0.3.7
 constexpr const char *kClientVersion = "0.3.7";
-constexpr const char *kClientAuthSecret = "RL26_Clnt#7k2P9nX4vR6jT1yH8wZ3bM";
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
 struct ClientConfig {
@@ -213,6 +213,9 @@ uint32_t g_lastAimSentMs = 0;
 uint32_t g_lastStatsSentMs = 0;
 uint32_t g_lastWeaponsSentMs = 0;
 uint32_t g_lastUnoccupiedSentMs = 0;
+uint32_t g_lastIntegrityScanMs = 0;
+bool g_integrityAlertSent = false;
+uint32_t g_integrityDisconnectAtMs = 0;
 uint32_t g_lastVehPanels = 0;
 uint32_t g_lastVehDoors = 0;
 uint8_t g_lastVehLights = 0;
@@ -3929,31 +3932,77 @@ static void ComputeSha256UpperHex(const uint8_t *data, size_t len, char outHex[6
     outHex[64] = '\0';
 }
 
+static void SendIntegrityAlert(const IntegrityReport &rep) {
+    if (!g_rakClient || g_integrityAlertSent) return;
+    g_integrityAlertSent = true;
+    const char *detail = (rep.detail[0] != '\0') ? rep.detail : "unknown";
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "/__rlac %08X %u %.40s",
+             (unsigned)rep.flags, (unsigned)g_cfg.platformCode, detail);
+    uint32_t cmdLen = (uint32_t)strlen(cmd);
+    RakNet::BitStream bs;
+    bs.Write(cmdLen);
+    bs.Write(cmd, cmdLen);
+    g_rakClient->RPC(&RPC_ServerCommand, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
+    SAMP_LOGW("ClientIntegrity: sent /__rlac flags=0x%08X platform=%u detail='%s'",
+              (unsigned)rep.flags, (unsigned)g_cfg.platformCode, detail);
+}
+
 static void HandleLauncherAuthChallenge(Packet *pkt) {
     if (!g_rakClient || !pkt || !pkt->data || pkt->length < 6) return;
-    if (pkt->data[0] != 251 || pkt->data[1] != 1) return;
+    if (pkt->data[0] != 251) return;
+    uint8_t subOp = pkt->data[1];
+    if (subOp != 1 && subOp != 2) return;
 
     uint32_t nonce = 0;
     memcpy(&nonce, pkt->data + 2, sizeof(nonce));
 
+    // Run a live integrity scan before answering any auth or heartbeat challenge.
+    const IntegrityReport &rep = integrity::RunScan();
+    if ((rep.flags & kIntegrityCriticalMask) != 0) {
+        SendIntegrityAlert(rep);
+        SampOverlay::AddChatMessage(0xFF4444FF, "[Security] Unauthorized modification detected. Disconnecting...");
+        if (g_integrityDisconnectAtMs == 0) {
+            g_integrityDisconnectAtMs = CTimer::m_snTimeInMillisecondsNonClipped + 1500;
+        }
+        // Refuse to send a valid /__rlauth or /__rlhb proof when tampered.
+        return;
+    }
+
+    char secret[48];
+    integrity::GetAuthSecret(secret, sizeof(secret));
+
     char payload[256];
-    snprintf(payload, sizeof(payload), "%u|%s|%u|%u|%s%s",
-             (unsigned)nonce, g_cfg.name, (unsigned)g_cfg.platformCode,
-             (unsigned)g_cfg.launchTs, g_cfg.launchSig, kClientAuthSecret);
+    if (subOp == 1) {
+        snprintf(payload, sizeof(payload), "%u|%s|%u|%u|%s%s",
+                 (unsigned)nonce, g_cfg.name, (unsigned)g_cfg.platformCode,
+                 (unsigned)g_cfg.launchTs, g_cfg.launchSig, secret);
+    } else {
+        snprintf(payload, sizeof(payload), "HB|%u|%s|%u|%08X|%s",
+                 (unsigned)nonce, g_cfg.name, (unsigned)g_cfg.platformCode,
+                 (unsigned)rep.flags, secret);
+    }
 
     char clientProof[65];
     ComputeSha256UpperHex((const uint8_t *)payload, strlen(payload), clientProof);
+    integrity::SecureZero(secret, sizeof(secret));
+    integrity::SecureZero(payload, sizeof(payload));
 
     // Send response via RPC_ServerCommand (RPC 50) which open.mp LegacyNetwork always
     // delivers to Pawn.RakNet OnIncomingRPC (<= 88 bytes, well under SA-MP's 144-byte cap).
-    char sig32[33] = "NONE";
-    if (strlen(g_cfg.launchSig) >= 32) {
-        memcpy(sig32, g_cfg.launchSig, 32);
-        sig32[32] = '\0';
-    }
     char cmd[128];
-    snprintf(cmd, sizeof(cmd), "/__rlauth %u %u %.32s %.32s",
-             (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs, sig32, clientProof);
+    if (subOp == 1) {
+        char sig32[33] = "NONE";
+        if (strlen(g_cfg.launchSig) >= 32) {
+            memcpy(sig32, g_cfg.launchSig, 32);
+            sig32[32] = '\0';
+        }
+        snprintf(cmd, sizeof(cmd), "/__rlauth %u %u %.32s %.32s",
+                 (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs, sig32, clientProof);
+    } else {
+        snprintf(cmd, sizeof(cmd), "/__rlhb %u %.32s",
+                 (unsigned)g_cfg.platformCode, clientProof);
+    }
 
     uint32_t cmdLen = (uint32_t)strlen(cmd);
     RakNet::BitStream bs;
@@ -3961,8 +4010,8 @@ static void HandleLauncherAuthChallenge(Packet *pkt) {
     bs.Write(cmd, cmdLen);
     g_rakClient->RPC(&RPC_ServerCommand, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
 
-    SAMP_LOGI("Packet 251: replied via RPC_ServerCommand (nonce=0x%08X platform=%u ts=%u hasSig=%d)",
-              (unsigned)nonce, (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs,
+    SAMP_LOGI("Packet 251 (op=%u): replied via RPC_ServerCommand (nonce=0x%08X platform=%u ts=%u hasSig=%d)",
+              (unsigned)subOp, (unsigned)nonce, (unsigned)g_cfg.platformCode, (unsigned)g_cfg.launchTs,
               strlen(g_cfg.launchSig) >= 32 ? 1 : 0);
 }
 
@@ -4170,6 +4219,30 @@ static void OnGameProcess() {
     if (!g_rakClient) return;
 
     uint32_t nowMs = CTimer::m_snTimeInMillisecondsNonClipped;
+
+    // Periodic in-session anti-injection scan (catches late-attached tweaks/Frida/DLLs)
+    if (g_connected) {
+        if (g_integrityDisconnectAtMs != 0 && (int32_t)(nowMs - g_integrityDisconnectAtMs) >= 0) {
+            g_integrityDisconnectAtMs = 0;
+            g_connected = false;
+            g_spawned = false;
+            g_needReconnect = false;
+            g_rakClient->Disconnect(200);
+            return;
+        }
+        if (g_lastIntegrityScanMs == 0 || (nowMs - g_lastIntegrityScanMs) >= 15000) {
+            g_lastIntegrityScanMs = nowMs;
+            const IntegrityReport &rep = integrity::RunScan();
+            if ((rep.flags & kIntegrityCriticalMask) != 0) {
+                SendIntegrityAlert(rep);
+                SampOverlay::AddChatMessage(0xFF4444FF, "[Security] Unauthorized modification detected. Disconnecting...");
+                if (g_integrityDisconnectAtMs == 0) {
+                    g_integrityDisconnectAtMs = nowMs + 1500;
+                }
+            }
+        }
+    }
+
     if (g_needReconnect && g_cfg.online && (int32_t)(nowMs - g_reconnectAtMs) >= 0) {
         g_needReconnect = false;
         SampVoiceClient::OnDisconnect();
@@ -4207,6 +4280,9 @@ static void OnGameProcess() {
 
             case ID_CONNECTION_REQUEST_ACCEPTED: {
                 g_connected = true;
+                g_integrityAlertSent = false;
+                g_lastIntegrityScanMs = 0;
+                g_integrityDisconnectAtMs = 0;
                 RakNet::BitStream bs(pkt->data, pkt->length, false);
                 uint8_t pidByte = 0;
                 uint32_t ip = 0;
