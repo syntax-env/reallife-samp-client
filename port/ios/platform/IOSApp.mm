@@ -588,6 +588,11 @@ static void *GameThreadMain(void *arg)
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    if ([AVAudioSession sharedInstance].recordPermission == AVAudioSessionRecordPermissionUndetermined) {
+        [[AVAudioSession sharedInstance] requestRecordPermission:^(BOOL granted) {
+            printf("[GTASA-iOS] Startup mic permission: %s\n", granted ? "granted" : "denied");
+        }];
+    }
     if (g_gameThreadStarted) return;
 
     NSString *dataDir = [self findGameDataDirectory];

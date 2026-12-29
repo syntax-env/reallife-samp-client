@@ -223,6 +223,10 @@ class LauncherBridge {
       if (res != null) {
         _attachedToNative = true;
         state.value = state.value.mergeMap(res);
+        // Automatically prompt for microphone permission on boot only if not granted yet
+        if (!state.value.micPermissionGranted) {
+          unawaited(requestMicPermission());
+        }
       }
     } on MissingPluginException {
       _attachedToNative = false;
