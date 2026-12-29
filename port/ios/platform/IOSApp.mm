@@ -16,6 +16,8 @@
 #include <arpa/inet.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -27,19 +29,84 @@
 #include <string>
 
 static int g_logFd = -1;
+static unsigned char g_altSigStack[65536];
 
-static void IosCrashSignalHandler(int sig)
+static void IosWriteStr(int fd, const char *s)
 {
+    if (fd >= 0 && s) write(fd, s, strlen(s));
+}
+
+static void IosWriteHex(int fd, uintptr_t v)
+{
+    char buf[2 + sizeof(uintptr_t) * 2];
+    buf[0] = '0';
+    buf[1] = 'x';
+    static const char kHex[] = "0123456789abcdef";
+    for (int i = (int)(sizeof(uintptr_t) * 2) - 1; i >= 0; --i) {
+        buf[2 + i] = kHex[v & 0xFu];
+        v >>= 4;
+    }
+    write(fd, buf, sizeof(buf));
+}
+
+static void IosWriteDec(int fd, int v)
+{
+    char buf[16];
+    int pos = 0;
+    if (v < 0) {
+        buf[pos++] = '-';
+        v = -v;
+    }
+    char rev[16];
+    int rlen = 0;
+    do {
+        rev[rlen++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v > 0 && rlen < 15);
+    while (rlen > 0) buf[pos++] = rev[--rlen];
+    write(fd, buf, (size_t)pos);
+}
+
+static void IosCrashSignalHandler(int sig, siginfo_t *info, void *uap)
+{
+    (void)uap;
     if (g_logFd >= 0) {
-        const char *hdr = "\n[GTASA-iOS] FATAL SIGNAL CAUGHT — BACKTRACE:\n";
-        write(g_logFd, hdr, strlen(hdr));
-        void *frames[32];
-        int n = backtrace(frames, 32);
+        IosWriteStr(g_logFd, "\n[GTASA-iOS] FATAL SIGNAL CAUGHT: sig=");
+        IosWriteDec(g_logFd, sig);
+        IosWriteStr(g_logFd, " code=");
+        IosWriteDec(g_logFd, info ? info->si_code : 0);
+        IosWriteStr(g_logFd, " addr=");
+        IosWriteHex(g_logFd, info ? (uintptr_t)info->si_addr : 0);
+        IosWriteStr(g_logFd, " slide=");
+        IosWriteHex(g_logFd, (uintptr_t)_dyld_get_image_vmaddr_slide(0));
+        IosWriteStr(g_logFd, "\n");
+        void *frames[48];
+        int n = backtrace(frames, 48);
         backtrace_symbols_fd(frames, n, g_logFd);
         fsync(g_logFd);
     }
     signal(sig, SIG_DFL);
     raise(sig);
+}
+
+static void InstallIosCrashHandlers()
+{
+    stack_t ss{};
+    ss.ss_sp = g_altSigStack;
+    ss.ss_size = sizeof(g_altSigStack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, nullptr);
+
+    struct sigaction sa{};
+    sa.sa_sigaction = IosCrashSignalHandler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+
+    const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP };
+    for (int s : sigs) {
+        sigaction(s, &sa, nullptr);
+    }
+    signal(SIGPIPE, SIG_IGN);
 }
 
 static void IosUncaughtExceptionHandler(NSException *exception)
@@ -85,11 +152,7 @@ static void InitIosFileLogging()
         printf("[GTASA-iOS] Log initialized: %s\n", logPath.UTF8String);
     }
     NSSetUncaughtExceptionHandler(&IosUncaughtExceptionHandler);
-    signal(SIGSEGV, IosCrashSignalHandler);
-    signal(SIGBUS, IosCrashSignalHandler);
-    signal(SIGABRT, IosCrashSignalHandler);
-    signal(SIGILL, IosCrashSignalHandler);
-    signal(SIGPIPE, SIG_IGN);
+    InstallIosCrashHandlers();
 }
 
 #ifdef SAMP_BUILD
@@ -250,6 +313,9 @@ struct GameThreadArgs {
 static void *GameThreadMain(void *arg)
 {
     @autoreleasepool {
+        // Re-install crash signal handlers after FlutterEngine teardown so Dart VM
+        // cannot leave overridden handlers swallowing game-thread faults.
+        InstallIosCrashHandlers();
         GameThreadArgs *a = (GameThreadArgs *)arg;
         std::string dir = a->dataDir;
         int w = a->width;
@@ -909,7 +975,8 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
         logText = [logText substringFromIndex:logText.length - 16384];
     }
     BOOL hadCrash = ([logText rangeOfString:@"FATAL SIGNAL"].location != NSNotFound ||
-                     [logText rangeOfString:@"UNCAUGHT NSException"].location != NSNotFound);
+                     [logText rangeOfString:@"UNCAUGHT NSException"].location != NSNotFound ||
+                     [logText rangeOfString:@"MEMORY WARNING"].location != NSNotFound);
 
     return @{
         @"platform": @"ios",
@@ -1219,6 +1286,18 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     g_iosInBackground = false;
     IOS_PushEvent(IOS_NV_EVENT_RESUME, 0, 0);
+}
+
+- (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
+    (void)application;
+    task_vm_info_data_t vmInfo{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    double mb = 0.0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+        mb = (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+    }
+    printf("[GTASA-iOS] MEMORY WARNING! phys_footprint=%.1f MB\n", mb);
+    if (g_logFd >= 0) fsync(g_logFd);
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application {
