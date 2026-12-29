@@ -1892,7 +1892,11 @@ bool CCollision::IsStoredPolyStillValidVerticalLine(const CVector &vecStart, flo
 // CCollision::ProcessColModels' work arrays; names ours, not the original's (unconfirmed)
 #define MAX_COL_SPHERES 128
 #define MAX_COL_BOXES 64
+#ifdef SAMP_BUILD
+#define MAX_COL_TRIANGLES 4096
+#else
 #define MAX_COL_TRIANGLES 600
+#endif
 #define MAX_COL_LINES 16
 
 int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, const CMatrix &matB, CColModel &colModelB,
@@ -2022,6 +2026,10 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         {
             for (i = 0; i < pColDataB->GetNoOfColModelSections(); i++)
             {
+#ifdef SAMP_BUILD
+                if (nNoOfTriangleIndicesB >= MAX_COL_TRIANGLES)
+                    break;
+#endif
                 const CColModelSection &section = pColDataB->GetColModelSection(i);
                 if (TestSphereBox(sphereBoundA, section.bb))
                 {
@@ -2033,8 +2041,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                             aTriangleIndicesB[nNoOfTriangleIndicesB] = j;
                             nNoOfTriangleIndicesB++;
 
+#ifdef SAMP_BUILD
+                            if (nNoOfTriangleIndicesB >= MAX_COL_TRIANGLES)
+                                break;
+#else
                             if (nNoOfTriangleIndicesB > 598)
                                 break;
+#endif
                         }
                     }
                 }
@@ -2050,8 +2063,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     aTriangleIndicesB[nNoOfTriangleIndicesB] = i;
                     nNoOfTriangleIndicesB++;
 
+#ifdef SAMP_BUILD
+                    if (nNoOfTriangleIndicesB >= MAX_COL_TRIANGLES)
+                        break;
+#else
                     if (nNoOfTriangleIndicesB > 598)
                         break;
+#endif
                 }
             }
         }
@@ -2357,8 +2375,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     aTriangleIndicesA[nNoOfTriangleIndicesA] = i;
                     nNoOfTriangleIndicesA++;
 
+#ifdef SAMP_BUILD
+                    if (nNoOfTriangleIndicesA >= MAX_COL_TRIANGLES)
+                        break;
+#else
                     if (nNoOfTriangleIndicesA > 598)
                         break;
+#endif
                 }
             }
         }
