@@ -421,6 +421,8 @@ void ResetAll() {
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         if (g_attached[i].obj) {
             if (CObject *o = CPools::GetObjectPool().GetAt(g_attached[i].objHandle)) {
+                CWorld::Remove(o);
+                o->RemoveFromMovingList();
                 delete o;
             }
         }
@@ -575,6 +577,8 @@ static void ClearPedAttachedObjects(CPed *ped) {
         if (g_attached[i].active && g_attached[i].ped == ped) {
             if (g_attached[i].objHandle >= 0) {
                 if (CObject *o = CPools::GetObject(g_attached[i].objHandle)) {
+                    CWorld::Remove(o);
+                    o->RemoveFromMovingList();
                     delete o;
                 }
             }
@@ -4060,6 +4064,8 @@ void SetPedAttachedObject(CPed *ped, uint32_t slot, bool create, int modelId, in
     for (int i = 0; i < kMaxAttachedObjects; ++i) {
         if (g_attached[i].active && g_attached[i].ped == ped && g_attached[i].slot == slot) {
             if (CObject *o = CPools::GetObjectPool().GetAt(g_attached[i].objHandle)) {
+                CWorld::Remove(o);
+                o->RemoveFromMovingList();
                 delete o;
             }
             g_attached[i] = AttachedObjectSlot{};

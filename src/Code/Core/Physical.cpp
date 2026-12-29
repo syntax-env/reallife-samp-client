@@ -159,6 +159,11 @@ CPhysical::CPhysical()
 
 CPhysical::~CPhysical()
 {
+#ifdef SAMP_BUILD
+    // Ensure a destroyed CPhysical never remains in CWorld::ms_listMovingEntityPtrs
+    // (otherwise CWorld::Process calls ProcessControl() on a destroyed CPlaceable vtable).
+    RemoveFromMovingList();
+#endif
     if (m_pRealTimeShadow)
         g_realTimeShadowMan.ReturnRealTimeShadow(m_pRealTimeShadow);
 }
