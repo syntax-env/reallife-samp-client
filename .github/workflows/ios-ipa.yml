@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: "iOS app version (CFBundleShortVersionString, e.g. 1.0.1)"
+        description: "iOS app version (CFBundleShortVersionString, e.g. 1.0.11)"
         type: string
-        default: "1.0.1"
+        default: "1.0.11"
       build_number:
-        description: "iOS build number (CFBundleVersion, e.g. 2)"
+        description: "iOS build number (CFBundleVersion, e.g. 11)"
         type: string
-        default: "2"
+        default: "11"
       create_release:
         description: "Publish a GitHub Release with the .ipa"
         type: boolean
