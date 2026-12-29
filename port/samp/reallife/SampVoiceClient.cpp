@@ -877,13 +877,17 @@ static void PauseMicCaptureLocked() {
 #else
     if (g_sv.alCaptureDev && g_sv.alCapturing) {
         alcCaptureStop(g_sv.alCaptureDev);
-        // Drain any leftover samples so next utterance starts fresh
+#if !defined(__APPLE__)
+        // Drain any leftover samples so next utterance starts fresh.
+        // Note: Apple's iOS OpenAL.framework throws an uncaught C++ `int` exception
+        // if alcCaptureSamples() is called after alcCaptureStop() — skip on Apple.
         ALCint avail = 0;
         alcGetIntegerv(g_sv.alCaptureDev, ALC_CAPTURE_SAMPLES, 1, &avail);
-        if (avail > 0) {
+        if (avail > 0 && avail <= kFrameSamples * 8) {
             std::vector<int16_t> discard((size_t)avail);
             alcCaptureSamples(g_sv.alCaptureDev, discard.data(), avail);
         }
+#endif
         g_sv.alCapturing = false;
     }
 #endif

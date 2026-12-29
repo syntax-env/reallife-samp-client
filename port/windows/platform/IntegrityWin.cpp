@@ -1,12 +1,12 @@
 // Windows runtime anti-injection scanner.
-// Scans loaded modules via Toolhelp32 for unauthorized SA-MP/GTA:SA cheats
-// (S0beit, CLEO, MoonLoader, SAMPFUNCS, .asi/.sf plugins, Frida, Cheat Engine, etc.).
+// Uses lightweight K32EnumProcessModules (avoids CreateToolhelp32Snapshot heap/loader stalls)
+// to detect unauthorized SA-MP/GTA:SA cheats (S0beit, CLEO, MoonLoader, SAMPFUNCS, .asi/.sf, etc.).
 
 #include "reallife/ClientIntegrity.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <tlhelp32.h>
+#include <psapi.h>
 
 #include <cstring>
 
@@ -59,35 +59,37 @@ void RecordFinding(IntegrityReport &out, uint32_t flag, const char *name) {
 void PlatformIntegrityScan(IntegrityReport &outReport) {
     outReport = IntegrityReport{};
 
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-    if (snap == INVALID_HANDLE_VALUE) return;
-
-    MODULEENTRY32W me{};
-    me.dwSize = sizeof(me);
-    uint32_t modCount = 0;
-
-    if (Module32FirstW(snap, &me)) {
-        do {
-            modCount++;
-            char modName[260] = "";
-            WideCharToMultiByte(CP_UTF8, 0, me.szModule, -1, modName, sizeof(modName), nullptr, nullptr);
-
-            // Hookless client never loads .asi or .sf plugins
-            if (EndsWithIgnoreCase(modName, ".asi") || EndsWithIgnoreCase(modName, ".sf")) {
-                RecordFinding(outReport, IC_INJECTED_MODULE, modName);
-            }
-
-            for (int i = 0; kKnownCheatSubstrings[i] != nullptr; ++i) {
-                if (integrity::ContainsIgnoreCase(modName, kKnownCheatSubstrings[i])) {
-                    RecordFinding(outReport, IC_KNOWN_CHEAT_MODULE | IC_INJECTED_MODULE, modName);
-                    break;
-                }
-            }
-        } while (Module32NextW(snap, &me));
+    HMODULE mods[512];
+    DWORD needed = 0;
+    HANDLE proc = GetCurrentProcess();
+    if (!K32EnumProcessModules(proc, mods, sizeof(mods), &needed)) {
+        return;
     }
 
-    CloseHandle(snap);
-    outReport.moduleCount = modCount;
+    DWORD count = needed / sizeof(HMODULE);
+    if (count > 512) count = 512;
+    outReport.moduleCount = static_cast<uint32_t>(count);
+
+    for (DWORD i = 0; i < count; ++i) {
+        char modPath[512] = "";
+        DWORD len = GetModuleFileNameA(mods[i], modPath, sizeof(modPath) - 1);
+        if (len == 0) continue;
+        modPath[len] = '\0';
+
+        const char *modName = integrity::BaseName(modPath);
+
+        // Hookless client never loads .asi or .sf plugins
+        if (EndsWithIgnoreCase(modName, ".asi") || EndsWithIgnoreCase(modName, ".sf")) {
+            RecordFinding(outReport, IC_INJECTED_MODULE, modName);
+        }
+
+        for (int k = 0; kKnownCheatSubstrings[k] != nullptr; ++k) {
+            if (integrity::ContainsIgnoreCase(modName, kKnownCheatSubstrings[k])) {
+                RecordFinding(outReport, IC_KNOWN_CHEAT_MODULE | IC_INJECTED_MODULE, modName);
+                break;
+            }
+        }
+    }
 }
 
 } // namespace samp
