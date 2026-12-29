@@ -3,12 +3,20 @@ name: iOS Sideload IPA
 on:
   workflow_dispatch:
     inputs:
+      app_version:
+        description: "iOS app version (CFBundleShortVersionString, e.g. 1.0.1)"
+        type: string
+        default: "1.0.1"
+      build_number:
+        description: "iOS build number (CFBundleVersion, e.g. 2)"
+        type: string
+        default: "2"
       create_release:
         description: "Publish a GitHub Release with the .ipa"
         type: boolean
         default: true
       release_tag:
-        description: "Release tag (e.g. ios-v0.1.0; leave blank for auto)"
+        description: "Release tag (e.g. ios-v1.0.1; leave blank for auto)"
         type: string
         default: ""
   push:
@@ -56,6 +64,21 @@ jobs:
       - name: Configure iOS (arm64) with CMake + Ninja
         run: |
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          APP_VER="${{ inputs.app_version }}"
+          BUILD_NUM="${{ inputs.build_number }}"
+          if [[ -z "${APP_VER}" ]]; then
+            if [[ "${GITHUB_REF}" == refs/tags/ios-v* ]]; then
+              APP_VER="${GITHUB_REF#refs/tags/ios-v}"
+            elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              APP_VER="${GITHUB_REF#refs/tags/v}"
+            else
+              APP_VER="1.0.1"
+            fi
+          fi
+          if [[ -z "${BUILD_NUM}" ]]; then
+            BUILD_NUM="${GITHUB_RUN_NUMBER:-2}"
+          fi
+          echo "Building iOS IPA version=${APP_VER} (build ${BUILD_NUM})"
           cmake -S port/ios -B build/ios-arm64 -G Ninja \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_SYSTEM_NAME=iOS \
@@ -64,6 +87,8 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DIOS_APP_VERSION="${APP_VER}" \
+            -DIOS_BUILD_NUMBER="${BUILD_NUM}" \
             -DFLUTTER_FRAMEWORKS_DIR="${{ runner.temp }}/flutter-ios/Release"
 
       - name: Build RealLifeSA.app (arm64)
