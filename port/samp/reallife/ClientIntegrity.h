@@ -33,13 +33,19 @@ void PlatformIntegrityScan(IntegrityReport &outReport);
 // Cross-platform helpers (in port/samp/reallife/ClientIntegrity.cpp)
 namespace integrity {
 
-// Runs a fresh scan and updates the cached report.
-const IntegrityReport &RunScan();
+// Starts the low-priority background integrity scanner thread (idempotent, non-blocking).
+// Scans immediately on startup and then periodically in the background without ever
+// blocking the main game/render thread.
+void StartBackgroundScanner();
 
-// Returns the latest cached report (runs an initial scan if never scanned).
-const IntegrityReport &GetLastReport();
+// Stops the background scanner cleanly on game shutdown.
+void StopBackgroundScanner();
 
-// Returns true if any critical tamper/injection flag is set.
+// Non-blocking: copies the latest cached IntegrityReport from the background scanner.
+// Safe to call from OnGameProcess / packet handlers at 0ms cost.
+IntegrityReport GetCachedReport();
+
+// Non-blocking fast check: returns true if any critical tamper/injection flag is set.
 bool IsTampered();
 
 // Deobfuscates the Packet 251 client auth secret into outBuf (must be >= 40 bytes).

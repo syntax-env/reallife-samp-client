@@ -59,7 +59,7 @@ void RecordFinding(IntegrityReport &out, uint32_t flag, const char *name) {
 void PlatformIntegrityScan(IntegrityReport &outReport) {
     outReport = IntegrityReport{};
 
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) return;
 
     MODULEENTRY32W me{};

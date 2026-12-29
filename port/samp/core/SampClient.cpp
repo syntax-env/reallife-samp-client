@@ -3957,8 +3957,8 @@ static void HandleLauncherAuthChallenge(Packet *pkt) {
     uint32_t nonce = 0;
     memcpy(&nonce, pkt->data + 2, sizeof(nonce));
 
-    // Run a live integrity scan before answering any auth or heartbeat challenge.
-    const IntegrityReport &rep = integrity::RunScan();
+    // Read cached report from background scanner (zero main-thread blocking).
+    const IntegrityReport rep = integrity::GetCachedReport();
     if ((rep.flags & kIntegrityCriticalMask) != 0) {
         SendIntegrityAlert(rep);
         SampOverlay::AddChatMessage(0xFF4444FF, "[Security] Unauthorized modification detected. Disconnecting...");
@@ -4187,6 +4187,7 @@ static void OnGameInitOnce() {
 
 static void OnGameInitialised() {
     SAMP_LOGI("SampClient::OnGameInitialised: world ready");
+    integrity::StartBackgroundScanner();
     DiscordRpc::Init("1582272098888323124");
     ResetDefaultWeaponSkills();
     if (!g_cfg.online) {
@@ -4220,7 +4221,7 @@ static void OnGameProcess() {
 
     uint32_t nowMs = CTimer::m_snTimeInMillisecondsNonClipped;
 
-    // Periodic in-session anti-injection scan (catches late-attached tweaks/Frida/DLLs)
+    // Non-blocking check of background integrity scanner result (zero main-thread stalls)
     if (g_connected) {
         if (g_integrityDisconnectAtMs != 0 && (int32_t)(nowMs - g_integrityDisconnectAtMs) >= 0) {
             g_integrityDisconnectAtMs = 0;
@@ -4230,15 +4231,12 @@ static void OnGameProcess() {
             g_rakClient->Disconnect(200);
             return;
         }
-        if (g_lastIntegrityScanMs == 0 || (nowMs - g_lastIntegrityScanMs) >= 15000) {
-            g_lastIntegrityScanMs = nowMs;
-            const IntegrityReport &rep = integrity::RunScan();
-            if ((rep.flags & kIntegrityCriticalMask) != 0) {
-                SendIntegrityAlert(rep);
-                SampOverlay::AddChatMessage(0xFF4444FF, "[Security] Unauthorized modification detected. Disconnecting...");
-                if (g_integrityDisconnectAtMs == 0) {
-                    g_integrityDisconnectAtMs = nowMs + 1500;
-                }
+        if (!g_integrityAlertSent && integrity::IsTampered()) {
+            const IntegrityReport rep = integrity::GetCachedReport();
+            SendIntegrityAlert(rep);
+            SampOverlay::AddChatMessage(0xFF4444FF, "[Security] Unauthorized modification detected. Disconnecting...");
+            if (g_integrityDisconnectAtMs == 0) {
+                g_integrityDisconnectAtMs = nowMs + 1500;
             }
         }
     }
@@ -4624,6 +4622,7 @@ static bool OnTouchEvent(int actionType, int pointerId, int x, int y) {
 
 static void OnGameShutdown() {
     SAMP_LOGI("SampClient::OnGameShutdown: cleaning up world pools, overlay & RakNet");
+    integrity::StopBackgroundScanner();
     DiscordRpc::Shutdown();
     SampVoiceClient::OnDisconnect();
     OmpCefHandshake::Stop();

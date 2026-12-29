@@ -1,8 +1,13 @@
 #include "reallife/ClientIntegrity.h"
 
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -16,20 +21,55 @@ namespace integrity {
 
 namespace {
 
-IntegrityReport g_lastReport{};
-bool g_hasScanned = false;
+std::mutex g_reportMutex;
+IntegrityReport g_cachedReport{};
+std::atomic<uint32_t> g_cachedFlags{0};
+
+std::mutex g_threadMutex;
+std::condition_variable g_stopCv;
+std::thread g_scanThread;
+bool g_running = false;
 
 // Runtime-obfuscated encoding of the Packet 251 client auth secret.
 // Decoded on the stack only for the microsecond SHA-256 runs, then wiped.
-// Prevents trivial `strings` / Hopper / IDA extraction of the plaintext literal.
 // Formula: enc[i] = plain[i] ^ (0x5A ^ ((i * 13 + 7) & 0xFF))
-// Plain: "RL26_Clnt#7k2P9nX4vR6jT1yH8wZ3bM" (32 chars)
 constexpr uint8_t kEncAuthSecret[32] = {
     0x0F, 0x02, 0x49, 0x42, 0x3E, 0x51, 0x63, 0x56,
     0x41, 0x05, 0xE4, 0xA7, 0xCB, 0xBA, 0xDE, 0xFE,
     0xD5, 0x8A, 0xDD, 0xF6, 0x67, 0x28, 0x2B, 0x59,
     0x1C, 0x5E, 0x3B, 0x4B, 0x73, 0xE9, 0xB5, 0x8D
 };
+
+void RunOneScan() {
+    IntegrityReport report{};
+    PlatformIntegrityScan(report);
+
+    {
+        std::lock_guard<std::mutex> lk(g_reportMutex);
+        g_cachedReport = report;
+    }
+    g_cachedFlags.store(report.flags, std::memory_order_release);
+
+    if (report.flags != IC_OK) {
+        IC_LOGW("ClientIntegrity: TAMPER DETECTED flags=0x%08X modules=%u detail='%s'",
+                (unsigned)report.flags, (unsigned)report.moduleCount, report.detail);
+    }
+}
+
+void ScannerThreadMain() {
+    // Run initial scan immediately in background
+    RunOneScan();
+
+    std::unique_lock<std::mutex> lk(g_threadMutex);
+    while (g_running) {
+        // Sleep 30 seconds between background scans (wakes immediately on shutdown)
+        g_stopCv.wait_for(lk, std::chrono::seconds(30), [] { return !g_running; });
+        if (!g_running) break;
+        lk.unlock();
+        RunOneScan();
+        lk.lock();
+    }
+}
 
 } // namespace
 
@@ -97,29 +137,32 @@ void SanitizeDetail(const char *src, char *dst, size_t dstSize) {
     dst[out] = '\0';
 }
 
-const IntegrityReport &RunScan() {
-    IntegrityReport report{};
-    PlatformIntegrityScan(report);
-    g_lastReport = report;
-    g_hasScanned = true;
-
-    if (report.flags != IC_OK) {
-        IC_LOGW("ClientIntegrity: TAMPER DETECTED flags=0x%08X modules=%u detail='%s'",
-                (unsigned)report.flags, (unsigned)report.moduleCount, report.detail);
-    }
-    return g_lastReport;
+void StartBackgroundScanner() {
+    std::lock_guard<std::mutex> lk(g_threadMutex);
+    if (g_running) return;
+    g_running = true;
+    g_scanThread = std::thread(ScannerThreadMain);
 }
 
-const IntegrityReport &GetLastReport() {
-    if (!g_hasScanned) {
-        return RunScan();
+void StopBackgroundScanner() {
+    {
+        std::lock_guard<std::mutex> lk(g_threadMutex);
+        if (!g_running) return;
+        g_running = false;
     }
-    return g_lastReport;
+    g_stopCv.notify_all();
+    if (g_scanThread.joinable()) {
+        g_scanThread.join();
+    }
+}
+
+IntegrityReport GetCachedReport() {
+    std::lock_guard<std::mutex> lk(g_reportMutex);
+    return g_cachedReport;
 }
 
 bool IsTampered() {
-    const IntegrityReport &r = GetLastReport();
-    return (r.flags & kIntegrityCriticalMask) != 0;
+    return (g_cachedFlags.load(std::memory_order_acquire) & kIntegrityCriticalMask) != 0;
 }
 
 } // namespace integrity
