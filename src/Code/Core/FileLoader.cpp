@@ -176,6 +176,38 @@ RpClump *CFileLoader::LoadAtomicFile2Return(const char *pFilename)
 
 void GetNameAndDamage(const char *pName, char *pObjName, bool &bIsDamageModel)
 {
+#ifdef SAMP_BUILD
+    if (!pName)
+    {
+        bIsDamageModel = false;
+        pObjName[0] = '\0';
+        return;
+    }
+    int32 len = (int32)strlen(pName);
+    int32 copyLen = len;
+
+    if (len >= 4 && pName[len - 4] == '_' && pName[len - 3] == 'd' && pName[len - 2] == 'a' && pName[len - 1] == 'm')
+    {
+        bIsDamageModel = true;
+        copyLen = len - 4;
+    }
+    else if (len >= 3 && pName[len - 3] == '_' && (pName[len - 2] == 'L' || pName[len - 2] == 'l') && pName[len - 1] == '0')
+    {
+        bIsDamageModel = false;
+        copyLen = len - 3;
+    }
+    else
+    {
+        bIsDamageModel = false;
+    }
+
+    if (copyLen < 0)
+        copyLen = 0;
+    if (copyLen > 127)
+        copyLen = 127;
+    memcpy(pObjName, pName, (size_t)copyLen);
+    pObjName[copyLen] = '\0';
+#else
     // the DWARF has pChar (pName's value throughout) and pExtension (never set): neither is used by the code that's
     // left, which ends at line 261 of the original's 287
     const char *pChar = pName;
@@ -199,6 +231,7 @@ void GetNameAndDamage(const char *pName, char *pObjName, bool &bIsDamageModel)
         bIsDamageModel = false;
         strcpy(pObjName, pName);
     }
+#endif
 }
 
 RpAtomic *CFileLoader::SetRelatedModelInfoCB(RpAtomic *pAtomic, void *data)
@@ -207,7 +240,11 @@ RpAtomic *CFileLoader::SetRelatedModelInfoCB(RpAtomic *pAtomic, void *data)
     RpClump *pClump = (RpClump *)data;
     RwFrame *pFrame = RpAtomicGetFrame(pAtomic);
     RwFrame *pNewFrame;
+#ifdef SAMP_BUILD
+    char objName[128];
+#else
     char objName[21];
+#endif
     bool bDamage;
 
     GetNameAndDamage(GetFrameNodeName(pFrame), objName, bDamage);
@@ -217,7 +254,14 @@ RpAtomic *CFileLoader::SetRelatedModelInfoCB(RpAtomic *pAtomic, void *data)
     if (bDamage)
     {
         CDamageAtomicModelInfo *pDamageInfo = pModelInfo->AsDamageAtomicModelInfoPtr();
+#ifdef SAMP_BUILD
+        if (pDamageInfo)
+            pDamageInfo->SetDamagedAtomic(pAtomic);
+        else
+            pModelInfo->SetAtomic(pAtomic);
+#else
         pDamageInfo->SetDamagedAtomic(pAtomic);
+#endif
     }
     else
     {

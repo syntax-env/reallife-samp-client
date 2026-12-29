@@ -312,7 +312,11 @@ RpAtomic *CFileLoader::FindRelatedModelInfoCB(RpAtomic *pAtomic, void *data)
     RpClump *pClump = (RpClump *)data;
     RwFrame *pFrame = RpAtomicGetFrame(pAtomic);
     RwFrame *pNewFrame;
+#ifdef SAMP_BUILD
+    char objName[128];
+#else
     char objName[21];
+#endif
     int32 index;
     CBaseModelInfo *pModel;
     bool bDamage;
