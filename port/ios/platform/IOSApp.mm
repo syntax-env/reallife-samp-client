@@ -983,6 +983,11 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
                      [logText rangeOfString:@"UNCAUGHT NSException"].location != NSNotFound ||
                      [logText rangeOfString:@"MEMORY WARNING"].location != NSNotFound);
 
+    NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (![bundleVer isKindOfClass:[NSString class]] || bundleVer.length == 0) {
+        bundleVer = @"1.0.11";
+    }
+
     return @{
         @"platform": @"ios",
         @"nickname": nick,
@@ -999,7 +1004,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
         @"isSyncing": @NO,
         @"syncProgress": @(dataDir != nil ? 1.0 : 0.0),
         @"syncStatus": dataDir ? @"Game data ready" : @"Downloading game data...",
-        @"appVersion": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0",
+        @"appVersion": bundleVer,
         @"fpsLimit": @(fpsLimit),
         @"graphicsQuality": quality,
         @"voiceEnabled": @(voice),

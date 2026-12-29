@@ -72,11 +72,11 @@ jobs:
             elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
               APP_VER="${GITHUB_REF#refs/tags/v}"
             else
-              APP_VER="1.0.1"
+              APP_VER="1.0.11"
             fi
           fi
           if [[ -z "${BUILD_NUM}" ]]; then
-            BUILD_NUM="${GITHUB_RUN_NUMBER:-2}"
+            BUILD_NUM="11"
           fi
           echo "Building iOS IPA version=${APP_VER} (build ${BUILD_NUM})"
           cmake -S port/ios -B build/ios-arm64 -G Ninja \
