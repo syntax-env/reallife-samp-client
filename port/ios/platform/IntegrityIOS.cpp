@@ -37,7 +37,7 @@ const char *const kKnownCheatSubstrings[] = {
     "fishhook",
     "dobby",
     "cycript",
-    "reveal",
+    "libreveal",
     nullptr
 };
 
@@ -56,15 +56,17 @@ bool MatchesKnownCheat(const char *path) {
 }
 
 bool IsAllowedSystemImage(const char *path) {
-    // Even under /usr/lib/, reject known injection frameworks
-    if (MatchesKnownCheat(path)) return false;
-
+    // Apple system frameworks under /System/Library/ and Cryptexes are read-only OS images.
     if (StartsWith(path, "/System/Library/")) return true;
-    if (StartsWith(path, "/usr/lib/")) return true;
     if (StartsWith(path, "/private/preboot/Cryptexes/OS/System/Library/")) return true;
     if (StartsWith(path, "/private/preboot/Cryptexes/OS/usr/lib/")) return true;
     if (StartsWith(path, "/Developer/")) return true;
     if (StartsWith(path, "/Library/Developer/")) return true;
+
+    // Under /usr/lib/, allow Apple system dylibs but still reject injected hook frameworks.
+    if (StartsWith(path, "/usr/lib/")) {
+        return !MatchesKnownCheat(path);
+    }
     return false;
 }
 
@@ -174,12 +176,13 @@ void PlatformIntegrityScan(IntegrityReport &outReport) {
         const char *imgPath = _dyld_get_image_name(i);
         if (!imgPath || !imgPath[0]) continue;
 
+        if (IsAllowedSystemImage(imgPath)) continue;
+        if (IsAllowedBundleImage(imgPath, appDir, appDirLen)) continue;
+
         if (MatchesKnownCheat(imgPath)) {
             RecordFinding(outReport, IC_KNOWN_CHEAT_MODULE | IC_INJECTED_MODULE, imgPath);
             continue;
         }
-        if (IsAllowedSystemImage(imgPath)) continue;
-        if (IsAllowedBundleImage(imgPath, appDir, appDirLen)) continue;
 
         // Any other loaded dylib/framework is unauthorized injection (catches renamed CCPS/tweaks)
         RecordFinding(outReport, IC_INJECTED_MODULE, imgPath);
