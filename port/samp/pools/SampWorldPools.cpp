@@ -1057,8 +1057,6 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
                     ApplyPlayerAnimation(ped, lib, name, delta, loop, lockX, lockY, freeze, 0);
                     slot.playingSyncedAnim = true;
                     slot.playingPartialAnim = IsPartialAnimation(lib, name);
-                    POOL_LOGI("Remote pid=%u synced anim %u -> %s:%s (flags=0x%04X)",
-                              playerId, sync.animId, lib, name, sync.animFlags);
                     if (isMeleeAtk) {
                         playedSyncedAttackAnim = true;
                         slot.lastMeleeTime = g_worldAnimTime;
@@ -4005,8 +4003,10 @@ void ApplyPlayerAnimation(CPed *ped, const char *animLib, const char *animName,
             }
         }
     }
-    POOL_LOGI("ApplyPlayerAnimation: started %s:%s (flags=0x%X dur=%d remote=%d)",
-              animLib, animName, flags, duration, isRemote ? 1 : 0);
+    if (!isRemote) {
+        POOL_LOGI("ApplyPlayerAnimation: started %s:%s (flags=0x%X dur=%d remote=0)",
+                  animLib, animName, flags, duration);
+    }
 }
 
 void ClearPlayerAnimations(CPed *ped) {

@@ -3548,8 +3548,10 @@ static void RPC_OnApplyPlayerAnimation(RPCParameters *params) {
 
     CPed *ped = (playerId == g_localPlayerId) ? (CPed *)GetLocalPed()
                                               : SampWorldPools::GetRemotePlayerPed(playerId);
-    SAMP_LOGI("RPC_ApplyAnim: pid=%u %s:%s delta=%.1f loop=%d lock=(%d,%d) freeze=%d time=%u ped=%p",
-              playerId, lib, name, fDelta, loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs, ped);
+    if (strcasecmp(name, "null") != 0 && playerId == g_localPlayerId) {
+        SAMP_LOGI("RPC_ApplyAnim: pid=%u %s:%s delta=%.1f loop=%d lock=(%d,%d) freeze=%d time=%u ped=%p",
+                  playerId, lib, name, fDelta, loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs, ped);
+    }
     if (ped) {
         SampWorldPools::ApplyPlayerAnimation(ped, lib, name, fDelta, loop, lockX, lockY, freeze, timeMs);
     }
@@ -3562,7 +3564,6 @@ static void RPC_OnClearPlayerAnimations(RPCParameters *params) {
     bs.Read(playerId);
     CPed *ped = (playerId == g_localPlayerId) ? (CPed *)GetLocalPed()
                                               : SampWorldPools::GetRemotePlayerPed(playerId);
-    SAMP_LOGI("RPC_ClearAnim: pid=%u ped=%p", playerId, ped);
     if (ped) {
         SampWorldPools::ClearPlayerAnimations(ped);
     }

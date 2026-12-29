@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -358,20 +359,76 @@ class WindowsPcBackend {
       environment: env,
     );
 
-    final logBuf = StringBuffer();
+    // Keep a rolling 64 KB tail of stdout/stderr so long play sessions never
+    // drop the events and stack trace right before a crash.
+    const int maxTailChars = 65536;
+    final tailChunks = ListQueue<String>();
+    int tailChars = 0;
     bool sawCrash = false;
-    proc.stdout.transform(utf8.decoder).listen((chunk) {
-      if (chunk.contains('CRASH exception=')) sawCrash = true;
-      if (logBuf.length < 65536) logBuf.write(chunk);
-    });
-    proc.stderr.transform(utf8.decoder).listen((chunk) {
-      if (chunk.contains('CRASH exception=')) sawCrash = true;
-      if (logBuf.length < 65536) logBuf.write(chunk);
-    });
+
+    void appendTail(String chunk) {
+      if (chunk.contains('CRASH ') || chunk.contains('CRASH exception=')) {
+        sawCrash = true;
+      }
+      tailChunks.addLast(chunk);
+      tailChars += chunk.length;
+      while (tailChars > maxTailChars && tailChunks.length > 1) {
+        tailChars -= tailChunks.removeFirst().length;
+      }
+      if (tailChars > maxTailChars && tailChunks.length == 1) {
+        final single = tailChunks.removeFirst();
+        final trimmed = single.substring(single.length - maxTailChars);
+        tailChunks.addLast(trimmed);
+        tailChars = trimmed.length;
+      }
+    }
+
+    final stdoutSub = proc.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(appendTail);
+    final stderrSub = proc.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(appendTail);
 
     unawaited(proc.exitCode.then((code) async {
+      // Allow trailing stdout/stderr chunks (including VEH/UEF stack trace) to flush.
+      try {
+        await Future.wait([
+          stdoutSub.asFuture<void>(),
+          stderrSub.asFuture<void>(),
+        ]).timeout(const Duration(seconds: 2));
+      } catch (_) {}
+
       if (code != 0 || sawCrash) {
-        final text = 'Exit code: $code\n\n${logBuf.toString()}';
+        final hexCode = '0x${(code & 0xFFFFFFFF).toRadixString(16).toUpperCase().padLeft(8, '0')}';
+        final sb = StringBuffer();
+        sb.writeln('Exit code: $code ($hexCode)');
+
+        // Prepend native samp_crash.log written directly by GtasaWinCrashFilter if present.
+        final nativeCrashPaths = <String>{
+          if (dataDir.isNotEmpty) '$dataDir\\samp_crash.log',
+          '$_localAppDataRoot\\samp_crash.log',
+        };
+        for (final p in nativeCrashPaths) {
+          final f = File(p);
+          if (f.existsSync()) {
+            try {
+              final dump = (await f.readAsString()).trim();
+              if (dump.isNotEmpty) {
+                sb.writeln('\n=== NATIVE CRASH DUMP (samp_crash.log) ===');
+                sb.writeln(dump);
+                break;
+              }
+            } catch (_) {}
+          }
+        }
+
+        sb.writeln('\n=== LAST 64KB CONSOLE TAIL ===');
+        for (final c in tailChunks) {
+          sb.write(c);
+        }
+
+        final text = sb.toString();
         await _crashLogFile.writeAsString(text);
         onCrashDetected?.call(text);
       }

@@ -1001,54 +1001,118 @@ void nvGetSystemCapabilities(NvSysCaps *syscaps, bool getGLESFeatures)
 #ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
-static LONG WINAPI GtasaWinCrashFilter(EXCEPTION_POINTERS *ep)
+static void WriteWinCrashReport(EXCEPTION_POINTERS *ep, const char *source)
 {
     uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
     uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
     uintptr_t fault = ep->ExceptionRecord->NumberParameters >= 2 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
-    fprintf(stderr, "[GTASA-Win] CRASH exception=0x%08lX addr=%p rva=0x%llX fault=0x%llX rax=0x%llX\n",
-            ep->ExceptionRecord->ExceptionCode, (void *)addr,
-            (unsigned long long)(addr - base), (unsigned long long)fault,
-            (unsigned long long)ep->ContextRecord->Rax);
-    void *frames[16];
-    USHORT n = CaptureStackBackTrace(0, 16, frames, NULL);
+    const CONTEXT *ctx = ep->ContextRecord;
+
+    char buf[8192];
+    int pos = 0;
+    int rem = (int)sizeof(buf) - 1;
+    auto appendf = [&](const char *fmt, ...) {
+        if (rem <= 0) return;
+        va_list ap;
+        va_start(ap, fmt);
+        int n = vsnprintf(buf + pos, (size_t)rem + 1, fmt, ap);
+        va_end(ap);
+        if (n > 0) {
+            if (n > rem) n = rem;
+            pos += n;
+            rem -= n;
+        }
+    };
+
+    appendf("[GTASA-Win] CRASH (%s) exception=0x%08lX addr=%p base=%p rva=0x%llX fault=0x%llX\n",
+            source ? source : "?",
+            ep->ExceptionRecord->ExceptionCode, (void *)addr, (void *)base,
+            (unsigned long long)(addr - base), (unsigned long long)fault);
+    if (ctx)
+    {
+        appendf("  RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX RAX=0x%016llX\n",
+                (unsigned long long)ctx->Rip, (unsigned long long)ctx->Rsp,
+                (unsigned long long)ctx->Rbp, (unsigned long long)ctx->Rax);
+        appendf("  RCX=0x%016llX RDX=0x%016llX RBX=0x%016llX RSI=0x%016llX RDI=0x%016llX\n",
+                (unsigned long long)ctx->Rcx, (unsigned long long)ctx->Rdx,
+                (unsigned long long)ctx->Rbx, (unsigned long long)ctx->Rsi,
+                (unsigned long long)ctx->Rdi);
+    }
+
+    void *frames[32];
+    USHORT n = CaptureStackBackTrace(0, 32, frames, NULL);
     for (USHORT i = 0; i < n; ++i)
     {
         HMODULE mod = NULL;
-        char modName[128] = "?";
+        char modName[260] = "?";
         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                (LPCSTR)frames[i], &mod) && mod)
         {
             GetModuleFileNameA(mod, modName, sizeof(modName));
             const char *slash = strrchr(modName, '\\');
-            fprintf(stderr, "  #%02u %s+0x%llX (%p)\n", i, slash ? slash + 1 : modName,
+            appendf("  #%02u %s+0x%llX (%p)\n", i, slash ? slash + 1 : modName,
                     (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)mod), frames[i]);
         }
         else
         {
-            fprintf(stderr, "  #%02u %p\n", i, frames[i]);
+            appendf("  #%02u %p\n", i, frames[i]);
         }
     }
+    buf[pos] = '\0';
+
+    fwrite(buf, 1, (size_t)pos, stderr);
     fflush(stderr);
+
+    // Also persist directly to <dataDir>/samp_crash.log via Win32 API (heap-safe)
+    char crashPath[512];
+    if (g_dataDir[0])
+        snprintf(crashPath, sizeof(crashPath), "%ssamp_crash.log", g_dataDir);
+    else
+        snprintf(crashPath, sizeof(crashPath), "samp_crash.log");
+
+    HANDLE hFile = CreateFileA(crashPath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        DWORD written = 0;
+        WriteFile(hFile, buf, (DWORD)pos, &written, NULL);
+        FlushFileBuffers(hFile);
+        CloseHandle(hFile);
+    }
+}
+
+static LONG WINAPI GtasaWinCrashFilter(EXCEPTION_POINTERS *ep)
+{
+    WriteWinCrashReport(ep, "UEF");
     return EXCEPTION_EXECUTE_HANDLER;
 }
-#endif
 
 static LONG WINAPI GtasaWinVectoredFilter(EXCEPTION_POINTERS *ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
-    // Ignore benign debugger/RPC/C++ EH notifications; log all fatal NTSTATUS errors (0xC000xxxx)
-    if ((code & 0xF0000000u) != 0xC0000000u)
+    // Only record genuinely fatal hardware/memory faults here (ignore benign C++/RPC/COM first-chance SEH).
+    bool isFatal = (code == EXCEPTION_ACCESS_VIOLATION ||
+                    code == EXCEPTION_ARRAY_BOUNDS_EXCEEDED ||
+                    code == EXCEPTION_DATATYPE_MISALIGNMENT ||
+                    code == EXCEPTION_ILLEGAL_INSTRUCTION ||
+                    code == EXCEPTION_IN_PAGE_ERROR ||
+                    code == EXCEPTION_INT_DIVIDE_BY_ZERO ||
+                    code == EXCEPTION_PRIV_INSTRUCTION ||
+                    code == EXCEPTION_STACK_OVERFLOW ||
+                    code == 0xC0000374u /* STATUS_HEAP_CORRUPTION */ ||
+                    code == 0xC0000409u /* STATUS_STACK_BUFFER_OVERRUN */);
+    if (!isFatal)
     {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     static volatile LONG logged = 0;
     if (InterlockedCompareExchange(&logged, 1, 0) == 0)
     {
-        GtasaWinCrashFilter(ep);
+        WriteWinCrashReport(ep, "VEH");
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1087,6 +1151,14 @@ int main(int argc, char **argv)
 
     snprintf(StorageRootBuffer, sizeof(StorageRootBuffer), "%s", g_dataDir);
     StorageBaseRootBuffer[0] = '\0';
+
+#ifdef _WIN32
+    {
+        char oldCrashPath[512];
+        snprintf(oldCrashPath, sizeof(oldCrashPath), "%ssamp_crash.log", g_dataDir);
+        DeleteFileA(oldCrashPath);
+    }
+#endif
 
     printf("[GTASA-Win] Data root: %s\n", StorageRootBuffer);
     fflush(stdout);
