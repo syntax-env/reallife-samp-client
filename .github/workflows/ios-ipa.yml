@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: "iOS app version (CFBundleShortVersionString, e.g. 1.0.11)"
+        description: "iOS app version (CFBundleShortVersionString, e.g. 1.0.12)"
         type: string
-        default: "1.0.11"
+        default: "1.0.12"
       build_number:
-        description: "iOS build number (CFBundleVersion, e.g. 11)"
+        description: "iOS build number (CFBundleVersion, e.g. 12)"
         type: string
-        default: "11"
+        default: "12"
       create_release:
         description: "Publish a GitHub Release with the .ipa"
         type: boolean
@@ -72,7 +72,7 @@ jobs:
             elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
               APP_VER="${GITHUB_REF#refs/tags/v}"
             else
-              APP_VER="1.0.11"
+              APP_VER="1.0.12"
             fi
           fi
           if [[ -z "${BUILD_NUM}" ]]; then
