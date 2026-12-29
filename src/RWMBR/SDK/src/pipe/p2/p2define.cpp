@@ -47,6 +47,9 @@
 #include "../../plcore/baerr.h"
 #include "../../plcore/balibtyp.h"
 #include "../../plcore/rwdbgerr.h"
+#ifdef SAMP_BUILD
+#include <stddef.h>
+#endif
 
 #include <stdarg.h>
 #include <string.h>
@@ -139,7 +142,11 @@ static RwBool ReallocAndFixupSuperBlock(RxPipeline *pipeline, RwUInt32 newSize)
     if (newBlock != NULL)
     {
         const RwUInt32 numNodes = pipeline->numNodes;
+#ifdef SAMP_BUILD
+        ptrdiff_t diff;
+#else
         RwInt32 diff;
+#endif
 
         diff = (RwUInt8 *)newBlock - (RwUInt8 *)oldBlock;
 
