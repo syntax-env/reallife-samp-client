@@ -131,6 +131,7 @@ target_compile_options(GTASA PRIVATE
 
 if(GTASA_ARCH STREQUAL "arm64")
   target_compile_options(GTASA PRIVATE -ffp-contract=fast)
+  target_link_options(GTASA PRIVATE -Wl,-z,max-page-size=16384)
 elseif(GTASA_ARCH STREQUAL "armv7")
   target_compile_options(GTASA PRIVATE -mfpu=neon)
 endif()

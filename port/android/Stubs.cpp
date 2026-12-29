@@ -3,11 +3,15 @@
 // Rockstar companion libraries.
 #include <android/log.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include <ucontext.h>
+#include <unistd.h>
 
 #ifdef SAMP_BUILD
 #include "reallife/OmpCefHandshake.h"
@@ -17,35 +21,72 @@
 
 void NvAPKInit(jobject assetManager);
 
+static char g_crashLogPath[512] = {};
+static char g_deviceSummary[256] = {};
+
 static void gtasa_crash_handler(int sig, siginfo_t *info, void *ucontext_ptr) {
     void *pc = nullptr;
     void *lr = nullptr;
 #if defined(__aarch64__)
+    const char *abi = "arm64-v8a";
     if (ucontext_ptr) {
         auto *uc = static_cast<ucontext_t *>(ucontext_ptr);
         pc = reinterpret_cast<void *>(uc->uc_mcontext.pc);
         lr = reinterpret_cast<void *>(uc->uc_mcontext.regs[30]);
     }
 #elif defined(__arm__)
+    const char *abi = "armeabi-v7a";
     if (ucontext_ptr) {
         auto *uc = static_cast<ucontext_t *>(ucontext_ptr);
         pc = reinterpret_cast<void *>(uc->uc_mcontext.arm_pc);
         lr = reinterpret_cast<void *>(uc->uc_mcontext.arm_lr);
     }
+#else
+    const char *abi = "unknown";
 #endif
     Dl_info dli_pc{}, dli_lr{};
     dladdr(pc, &dli_pc);
     dladdr(lr, &dli_lr);
+    unsigned long pcSymOff = (pc && dli_pc.dli_saddr) ? (unsigned long)((char *)pc - (char *)dli_pc.dli_saddr) : 0UL;
+    unsigned long pcBaseOff = (pc && dli_pc.dli_fbase) ? (unsigned long)((char *)pc - (char *)dli_pc.dli_fbase) : 0UL;
+    unsigned long lrSymOff = (lr && dli_lr.dli_saddr) ? (unsigned long)((char *)lr - (char *)dli_lr.dli_saddr) : 0UL;
+    unsigned long lrBaseOff = (lr && dli_lr.dli_fbase) ? (unsigned long)((char *)lr - (char *)dli_lr.dli_fbase) : 0UL;
+
     __android_log_print(
         ANDROID_LOG_ERROR, "GTASACrash",
-        "sig=%d code=%d fault=%p pc=%p (%s+%#lx in %s) lr=%p (%s+%#lx in %s)",
+        "sig=%d code=%d fault=%p pc=%p (%s+%#lx base+%#lx in %s) lr=%p (%s+%#lx base+%#lx in %s)",
         sig, info ? info->si_code : 0, info ? info->si_addr : nullptr,
-        pc, dli_pc.dli_sname ? dli_pc.dli_sname : "?",
-        pc && dli_pc.dli_saddr ? (unsigned long)((char *)pc - (char *)dli_pc.dli_saddr) : 0UL,
+        pc, dli_pc.dli_sname ? dli_pc.dli_sname : "?", pcSymOff, pcBaseOff,
         dli_pc.dli_fname ? dli_pc.dli_fname : "?",
-        lr, dli_lr.dli_sname ? dli_lr.dli_sname : "?",
-        lr && dli_lr.dli_saddr ? (unsigned long)((char *)lr - (char *)dli_lr.dli_saddr) : 0UL,
+        lr, dli_lr.dli_sname ? dli_lr.dli_sname : "?", lrSymOff, lrBaseOff,
         dli_lr.dli_fname ? dli_lr.dli_fname : "?");
+
+    if (g_crashLogPath[0]) {
+        int fd = open(g_crashLogPath, O_WRONLY | O_CREAT | O_TRUNC, 0664);
+        if (fd >= 0) {
+            char buf[1536];
+            int len = snprintf(
+                buf, sizeof(buf),
+                "=== Real Life SA-MP Android Native Crash ===\n"
+                "Device: %s\n"
+                "ABI: %s\n"
+                "Signal: %d  Code: %d  FaultAddr: %p\n"
+                "PC: %p (%s + 0x%lx | base + 0x%lx) in %s\n"
+                "LR: %p (%s + 0x%lx | base + 0x%lx) in %s\n",
+                g_deviceSummary[0] ? g_deviceSummary : "unknown",
+                abi,
+                sig, info ? info->si_code : 0, info ? info->si_addr : nullptr,
+                pc, dli_pc.dli_sname ? dli_pc.dli_sname : "?", pcSymOff, pcBaseOff,
+                dli_pc.dli_fname ? dli_pc.dli_fname : "?",
+                lr, dli_lr.dli_sname ? dli_lr.dli_sname : "?", lrSymOff, lrBaseOff,
+                dli_lr.dli_fname ? dli_lr.dli_fname : "?");
+            if (len > 0) {
+                if ((size_t)len >= sizeof(buf)) len = (int)sizeof(buf) - 1;
+                (void)write(fd, buf, (size_t)len);
+            }
+            close(fd);
+        }
+    }
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -67,6 +108,22 @@ static void Hookless_InitApkAssets(jobject assetManager) {
 #define DEFINE_HOOKLESS_BASE_JNI(PREFIX)                                                         \
     void PREFIX##_initApkAssets(JNIEnv *, jobject, jobject assetManager) {                       \
         Hookless_InitApkAssets(assetManager);                                                    \
+    }                                                                                            \
+    void PREFIX##_nativeSetCrashLogInfo(JNIEnv *env, jobject, jstring logPath, jstring devInfo) {\
+        if (logPath) {                                                                           \
+            const char *p = env->GetStringUTFChars(logPath, nullptr);                            \
+            if (p) {                                                                             \
+                snprintf(g_crashLogPath, sizeof(g_crashLogPath), "%s", p);                       \
+                env->ReleaseStringUTFChars(logPath, p);                                          \
+            }                                                                                    \
+        }                                                                                        \
+        if (devInfo) {                                                                           \
+            const char *d = env->GetStringUTFChars(devInfo, nullptr);                            \
+            if (d) {                                                                             \
+                snprintf(g_deviceSummary, sizeof(g_deviceSummary), "%s", d);                     \
+                env->ReleaseStringUTFChars(devInfo, d);                                          \
+            }                                                                                    \
+        }                                                                                        \
     }
 
 #ifdef SAMP_BUILD

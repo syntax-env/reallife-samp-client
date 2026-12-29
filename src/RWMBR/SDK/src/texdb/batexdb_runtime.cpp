@@ -268,6 +268,19 @@ RwTexture *TextureDatabaseRuntime::GetRWTexture(int entryNum)
 
 unsigned int TextureDatabaseRuntime::LoadFullTexture(unsigned int entryIndex)
 {
+#ifdef SAMP_BUILD
+    if (loadedFormat != DF_UNC && (!streamFile || entryIndex >= fullDataOffsets.n()))
+    {
+        entries[entryIndex].status = S_FullyLoaded;
+        if (entries[entryIndex].instance && entries[entryIndex].instance->raster)
+        {
+            _rwGlRasterExt *rasExt = RASTEREXTFROMRASTER(entries[entryIndex].instance->raster);
+            if (rasExt && rasExt->tex)
+                return rasExt->tex->GetWidth() * rasExt->tex->GetHeight();
+        }
+        return 0;
+    }
+#endif
     if (loadedFormat != DF_UNC)
     {
         TextureListingContainer cont;
@@ -342,9 +355,18 @@ unsigned int TextureDatabaseRuntime::LoadFullTexture(unsigned int entryIndex)
     }
 
     entries[entryIndex].status = S_FullyLoaded;
+#ifdef SAMP_BUILD
+    if (!entries[entryIndex].instance || !entries[entryIndex].instance->raster)
+        return 0;
+    _rwGlRasterExt *rasExt = RASTEREXTFROMRASTER(entries[entryIndex].instance->raster);
+    if (!rasExt || !rasExt->tex)
+        return 0;
+    return rasExt->tex->GetWidth() * rasExt->tex->GetHeight();
+#else
     _rwGlRasterExt *rasExt = RASTEREXTFROMRASTER(entries[entryIndex].instance->raster);
 
     return rasExt->tex->GetWidth() * rasExt->tex->GetHeight();
+#endif
 }
 
 void TextureDatabaseRuntime::FullyLoad()
@@ -363,6 +385,10 @@ void TextureDatabaseRuntime::FullyLoad()
 
 void TextureDatabaseRuntime::StreamFullTexture(unsigned int entryIndex)
 {
+#ifdef SAMP_BUILD
+    if (loadedFormat != DF_UNC && (!streamFile || entryIndex >= fullDataOffsets.n()))
+        return;
+#endif
     if (entries[entryIndex].streamMode == SM_PriorityStreamed)
     {
         priorityStreamingQueue.Insert(entryIndex, 0);
