@@ -927,6 +927,32 @@ static void PumpMicCapture() {
 
     int16_t pcm[kFrameSamples];
     bool haveFrame = false;
+#if !defined(__ANDROID__)
+    // Open mic capture device OUTSIDE alMutex so WASAPI/CoreAudio init never blocks
+    // the main render thread or OpenAL playback.
+    bool needOpenCapture = false;
+    {
+        std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+        if (!g_sv.alCaptureDev && NowMs() >= g_sv.alCaptureRetryAfterMs) {
+            needOpenCapture = true;
+            g_sv.alCaptureRetryAfterMs = NowMs() + 3000;
+        }
+    }
+    if (needOpenCapture) {
+        ALCdevice *opened = alcCaptureOpenDevice(nullptr, kFrequency, AL_FORMAT_MONO16, kFrameSamples * 4);
+        std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+        if (opened) {
+            if (!g_sv.alCaptureDev) {
+                g_sv.alCaptureDev = opened;
+                SV_LOGI("OpenAL 48 kHz mic capture device opened");
+            } else {
+                alcCaptureCloseDevice(opened);
+            }
+        } else {
+            SV_LOGW("OpenAL alcCaptureOpenDevice failed — retrying in 3s");
+        }
+    }
+#endif
     {
         std::lock_guard<std::mutex> alLock(g_sv.alMutex);
 #if defined(__ANDROID__)
@@ -937,18 +963,6 @@ static void PumpMicCapture() {
             haveFrame = g_sv.androidMic.PopFrame(pcm, kFrameSamples);
         }
 #else
-        if (!g_sv.alCaptureDev) {
-            int64_t now = NowMs();
-            if (now >= g_sv.alCaptureRetryAfterMs) {
-                g_sv.alCaptureDev = alcCaptureOpenDevice(nullptr, kFrequency, AL_FORMAT_MONO16, kFrameSamples * 4);
-                if (g_sv.alCaptureDev) {
-                    SV_LOGI("OpenAL 48 kHz mic capture device opened");
-                } else {
-                    SV_LOGW("OpenAL alcCaptureOpenDevice failed — retrying in 3s");
-                    g_sv.alCaptureRetryAfterMs = now + 3000;
-                }
-            }
-        }
         if (g_sv.alCaptureDev && !g_sv.alCapturing) {
             alcCaptureStart(g_sv.alCaptureDev);
             g_sv.alCapturing = true;
@@ -1447,9 +1461,16 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
 }
 
 void UpdateListener(float x, float y, float z) {
-    // Runs on the main game thread every frame: update listener coords, resolve attached
-    // entity world positions safely via SampWorldPools, and update active OpenAL source gains.
-    std::lock_guard<std::mutex> lock(g_sv.mutex);
+    // Runs on the main game thread: throttle to 20 Hz and use try_to_lock so the
+    // render thread NEVER stalls waiting on OpenAL/WASAPI or voice thread mutexes.
+    static int64_t s_lastUpdateMs = 0;
+    int64_t now = NowMs();
+    if (now - s_lastUpdateMs < 50) return;
+    s_lastUpdateMs = now;
+
+    std::unique_lock<std::mutex> lock(g_sv.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+
     g_sv.listenerX = x;
     g_sv.listenerY = y;
     g_sv.listenerZ = z;
@@ -1469,8 +1490,8 @@ void UpdateListener(float x, float y, float z) {
         }
     }
 
-    std::lock_guard<std::mutex> alLock(g_sv.alMutex);
-    if (g_sv.alPlayInit) {
+    std::unique_lock<std::mutex> alLock(g_sv.alMutex, std::try_to_lock);
+    if (alLock.owns_lock() && g_sv.alPlayInit) {
         for (int i = 0; i < g_sv.alChannelCount; ++i) {
             const auto &ch = g_sv.alChannels[i];
             if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
