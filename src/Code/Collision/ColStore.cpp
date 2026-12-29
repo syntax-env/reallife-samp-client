@@ -144,7 +144,13 @@ void CColStore::RemoveCol(int32 index)
 
     pColDef->loaded = false;
 
+#ifdef SAMP_BUILD
+    int32 first = pColDef->firstModel < 0 ? 0 : pColDef->firstModel;
+    int32 last = pColDef->lastModel >= NUM_MODEL_INFOS ? (NUM_MODEL_INFOS - 1) : pColDef->lastModel;
+    for (int32 i = first; i <= last; i++)
+#else
     for (int32 i = pColDef->firstModel; i <= pColDef->lastModel; i++)
+#endif
     {
         CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(i);
         if (pModelInfo)
@@ -181,6 +187,10 @@ CRect &CColStore::GetBoundingBox(int32 index)
 
 void CColStore::IncludeModelIndex(int32 index, int32 modelIndex)
 {
+#ifdef SAMP_BUILD
+    if (modelIndex < 0 || modelIndex >= NUM_MODEL_INFOS)
+        return;
+#endif
     ColDef *pColDef = ms_pColPool->GetSlot(index);
 
     if (modelIndex < pColDef->firstModel)

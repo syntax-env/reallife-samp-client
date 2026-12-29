@@ -44,7 +44,11 @@ struct CColDefAccelItem
 
 // the cache's fixed-size arrays; names ours, not the original's (unconfirmed)
 #define MAX_IPL_SECTIONS 64
+#ifdef SAMP_BUILD
+#define MAX_COL_DEFS NUM_COL_SLOTS
+#else
 #define MAX_COL_DEFS 256
+#endif
 
 class CColAccel
 {

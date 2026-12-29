@@ -19,6 +19,9 @@ int32 *CColAccel::m_iSectionSize;
 IplDef *CColAccel::m_iplDefs;
 CColDefAccelItem *CColAccel::m_colBounds;
 int32 CColAccel::m_iNumColBounds;
+#ifdef SAMP_BUILD
+static int32 s_iLoadedColBounds = 0;
+#endif
 
 void CColAccel::startCache()
 {
@@ -56,6 +59,13 @@ void CColAccel::startCache()
     CFileMgr::ReadEndian(fd, m_iplDefs, MAX_IPLDEFS);
 
     CFileMgr::ReadEndian(fd, &m_iNumColBounds, 1);
+#ifdef SAMP_BUILD
+    if (m_iNumColBounds < 0)
+        m_iNumColBounds = 0;
+    if (m_iNumColBounds > MAX_COL_DEFS)
+        m_iNumColBounds = MAX_COL_DEFS;
+    s_iLoadedColBounds = m_iNumColBounds;
+#endif
     CFileMgr::ReadEndian(fd, m_colBounds, m_iNumColBounds);
 
     CFileMgr::ReadEndian(fd, &m_iNumIPLItems, 1);
@@ -168,6 +178,10 @@ void CColAccel::cacheLoadCol()
 
 void CColAccel::addColDef(ColDef colDef)
 {
+#ifdef SAMP_BUILD
+    if (m_iNumColBounds >= MAX_COL_DEFS)
+        return;
+#endif
     m_colBounds[m_iNumColBounds].bb = colDef.bb;
     m_colBounds[m_iNumColBounds].firstModel = colDef.firstModel;
     m_colBounds[m_iNumColBounds].lastModel = colDef.lastModel;
@@ -179,6 +193,15 @@ void CColAccel::addColDef(ColDef colDef)
 
 void CColAccel::getColDef(ColDef &colDef)
 {
+#ifdef SAMP_BUILD
+    // Custom .col slots (e.g. from reallife.img) are not in stock CINFO.BIN.
+    // Do not overwrite them with uninitialized entries past s_iLoadedColBounds.
+    if (m_iNumColBounds >= s_iLoadedColBounds || m_iNumColBounds >= MAX_COL_DEFS)
+    {
+        m_iNumColBounds++;
+        return;
+    }
+#endif
     CColDefAccelItem ret = m_colBounds[m_iNumColBounds];
 
     colDef.bb = ret.bb;
