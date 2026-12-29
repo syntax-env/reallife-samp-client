@@ -32,3 +32,10 @@ bool IsConnected();
 bool IsServerMuted();
 
 } // namespace SampVoiceClient
+
+extern "C" {
+// Returns [0.20..1.0] smooth game-audio ducking multiplier (1.0 on PC, ducks on mobile while talking)
+float SampVoice_GetGameAudioDuckFactor();
+// Lock-free speaker output reference hook called from Android OpenSL ES mixer callback
+void SampVoice_OnAndroidSpeakerMix(const short *stereoPcm, int frames);
+}

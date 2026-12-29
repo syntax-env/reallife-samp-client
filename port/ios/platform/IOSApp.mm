@@ -1039,11 +1039,14 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
     }
 #endif
 
-    // Configure AVAudioSession for OpenAL playback + SampVoice microphone capture
+    // Configure AVAudioSession for OpenAL playback + SampVoice microphone capture with hardware AEC.
+    // AVAudioSessionModeVideoChat enables Apple's hardware Acoustic Echo Cancellation (AEC) and
+    // noise suppression while preserving full-volume loudspeaker output (unlike VoiceChat earpiece routing).
     AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *err = nil;
     [session setCategory:AVAudioSessionCategoryPlayAndRecord
-             withOptions:(AVAudioSessionCategoryOptionDefaultToSpeaker |
+                    mode:AVAudioSessionModeVideoChat
+                 options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
                           AVAudioSessionCategoryOptionAllowBluetooth |
                           AVAudioSessionCategoryOptionMixWithOthers)
                    error:&err];

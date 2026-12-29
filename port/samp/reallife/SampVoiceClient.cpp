@@ -441,7 +441,27 @@ struct State {
     uint8_t pressedKey = 0x42; // 'B'
 
     OpusEncoder *encoder = nullptr;
-    float micAgcGain = 2.0f;
+
+    // 20 ms sub-frame mic DSP state (HPF + adaptive noise floor + echo-aware VAD/gate + AGC)
+    float hpfX1 = 0.0f, hpfX2 = 0.0f;
+    float hpfY1 = 0.0f, hpfY2 = 0.0f;
+    float noiseFloorRms = 200.0f;
+    float farEndEnvRms = 0.0f;
+    float gateGain = 0.0f;
+    float prevOutGain = 1.0f;
+    int gateHangoverFrames = 0;
+    float micAgcGain = 1.8f;
+
+    // Lock-free far-end speaker energy references (updated by audio threads, read by voice thread)
+    std::atomic<float> farEndSpeakerRms{0.0f};
+    std::atomic<int64_t> farEndSpeakerMs{0};
+    std::atomic<float> farEndVoiceRms{0.0f};
+    std::atomic<int64_t> farEndVoiceMs{0};
+
+    // Smooth mobile game-audio ducking state (1.0 = full volume, 0.20 = ducked while talking)
+    std::atomic<float> gameAudioDuck{1.0f};
+    std::atomic<int64_t> lastDuckUpdateMs{0};
+
     std::unordered_map<uint64_t, SpeakerDecoder> decoders;
     std::unordered_map<uint32_t, VoiceStreamInfo> streams;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
@@ -509,36 +529,163 @@ static float ComputeStreamGainLocked(uint32_t streamId) {
     return std::max(0.0f, std::min(1.0f, atten * baseVol));
 }
 
-// Smooth microphone preamp + AGC + soft limiter so speech is loud and consistent on all platforms.
+static void ResetMicDspState() {
+    g_sv.hpfX1 = g_sv.hpfX2 = 0.0f;
+    g_sv.hpfY1 = g_sv.hpfY2 = 0.0f;
+#if defined(__ANDROID__) || defined(__APPLE__)
+    g_sv.noiseFloorRms = 280.0f;
+#else
+    g_sv.noiseFloorRms = 120.0f;
+#endif
+    g_sv.farEndEnvRms = 0.0f;
+    g_sv.gateGain = 0.0f;
+    g_sv.prevOutGain = 1.0f;
+    g_sv.gateHangoverFrames = 0;
+    g_sv.micAgcGain = 1.8f;
+}
+
+static void FeedFarEndVoicePcm(const int16_t *pcm, int count, float gain) {
+    if (!pcm || count <= 0 || gain <= 0.005f) return;
+    double sumSq = 0.0;
+    for (int i = 0; i < count; i += 2) {
+        double s = (double)pcm[i] * (double)gain;
+        sumSq += s * s;
+    }
+    int n = (count + 1) / 2;
+    float rms = (n > 0) ? (float)sqrt(sumSq / (double)n) : 0.0f;
+    // Account for GTA:SA's alListenerf(AL_GAIN, 0.5f) so scale matches speaker output
+    rms *= 0.5f;
+    int64_t now = NowMs();
+    float cur = g_sv.farEndVoiceRms.load(std::memory_order_relaxed);
+    int64_t prevMs = g_sv.farEndVoiceMs.load(std::memory_order_relaxed);
+    if (now - prevMs > 120 || rms > cur) {
+        g_sv.farEndVoiceRms.store(rms, std::memory_order_relaxed);
+    } else {
+        g_sv.farEndVoiceRms.store(cur * 0.7f + rms * 0.3f, std::memory_order_relaxed);
+    }
+    g_sv.farEndVoiceMs.store(now, std::memory_order_relaxed);
+}
+
+// 20 ms sub-frame voice DSP: 100 Hz Butterworth HPF + speaker-reference echo-aware VAD/gate +
+// echo-safe AGC + per-sample gain interpolation + soft-knee limiter.
 static void ProcessMicPcm(int16_t *pcm, int count) {
     if (!pcm || count <= 0) return;
 
-    double sumSq = 0.0;
-    for (int i = 0; i < count; ++i) {
-        double s = (double)pcm[i];
-        sumSq += s * s;
-    }
-    float rms = (float)sqrt(sumSq / (double)count);
+    // 2nd-order Butterworth high-pass filter @ fc = 100 Hz, fs = 48000 Hz, Q = 0.7071
+    // Strips DC offset, phone handling thumps, wind, and game engine/explosion bass rumble.
+    constexpr float kB0 =  0.9907875f;
+    constexpr float kB1 = -1.9815750f;
+    constexpr float kB2 =  0.9907875f;
+    constexpr float kA1 = -1.9814893f;
+    constexpr float kA2 =  0.9816589f;
 
-    // Target RMS ~7500 (~-12.8 dBFS). Noise gate floor at 120 (~-48 dBFS) avoids boosting silence.
-    constexpr float kNoiseFloorRms = 120.0f;
-    constexpr float kTargetRms = 7500.0f;
-    constexpr float kMinGain = 1.0f;
-    constexpr float kMaxGain = 6.0f;
+#if defined(__ANDROID__) || defined(__APPLE__)
+    constexpr bool kIsMobile = true;
+    constexpr float kBaseNoiseFloor = 260.0f;
+    constexpr float kAcousticCoupling = 0.34f; // expected speaker-to-mic bleed ratio on phone speaker
+    constexpr float kMaxAgcGain = 3.5f;
+    constexpr float kDoubleTalkMaxAgc = 1.6f;
+#else
+    constexpr bool kIsMobile = false;
+    constexpr float kBaseNoiseFloor = 120.0f;
+    constexpr float kAcousticCoupling = 0.08f;
+    constexpr float kMaxAgcGain = 4.5f;
+    constexpr float kDoubleTalkMaxAgc = 2.2f;
+#endif
 
-    float desiredGain = g_sv.micAgcGain;
-    if (rms >= kNoiseFloorRms) {
-        desiredGain = std::max(kMinGain, std::min(kMaxGain, kTargetRms / rms));
-        float alpha = (desiredGain < g_sv.micAgcGain) ? 0.45f : 0.18f;
-        g_sv.micAgcGain += (desiredGain - g_sv.micAgcGain) * alpha;
-    } else {
-        // Gently settle toward 1.5x during silence so background hiss stays quiet
-        g_sv.micAgcGain += (1.5f - g_sv.micAgcGain) * 0.10f;
-    }
+    constexpr float kTargetRms = 5800.0f;
+    constexpr float kMinAgcGain = 0.85f;
+    constexpr float kClosedGateFloor = 0.015f; // -36 dB suppression when no near-end speech
+    constexpr int kHangoverSubFrames = 14;     // 280 ms speech tail hangover (14 x 20 ms)
+    constexpr int kSubFrameSamples = 960;      // 20 ms at 48 kHz
 
-    const float g = g_sv.micAgcGain;
-    for (int i = 0; i < count; ++i) {
-        pcm[i] = SoftClipSample((float)pcm[i] * g);
+    int64_t nowMs = NowMs();
+    float spkRms = (nowMs - g_sv.farEndSpeakerMs.load(std::memory_order_relaxed) <= 180)
+                       ? g_sv.farEndSpeakerRms.load(std::memory_order_relaxed)
+                       : 0.0f;
+    float voxRms = (nowMs - g_sv.farEndVoiceMs.load(std::memory_order_relaxed) <= 180)
+                       ? g_sv.farEndVoiceRms.load(std::memory_order_relaxed)
+                       : 0.0f;
+    float instantFarEnd = std::max(spkRms, voxRms);
+
+    for (int off = 0; off < count; off += kSubFrameSamples) {
+        int n = std::min(kSubFrameSamples, count - off);
+
+        // 1. Apply 100 Hz HPF in-place and measure sub-frame RMS
+        double sumSq = 0.0;
+        float x1 = g_sv.hpfX1, x2 = g_sv.hpfX2;
+        float y1 = g_sv.hpfY1, y2 = g_sv.hpfY2;
+        for (int i = 0; i < n; ++i) {
+            float x0 = (float)pcm[off + i];
+            float y0 = kB0 * x0 + kB1 * x1 + kB2 * x2 - kA1 * y1 - kA2 * y2;
+            x2 = x1; x1 = x0;
+            y2 = y1; y1 = y0;
+            pcm[off + i] = SoftClipSample(y0);
+            sumSq += (double)y0 * (double)y0;
+        }
+        g_sv.hpfX1 = x1; g_sv.hpfX2 = x2;
+        g_sv.hpfY1 = y1; g_sv.hpfY2 = y2;
+
+        float rms = (float)sqrt(sumSq / (double)n);
+
+        // 2. Update far-end echo envelope (instant peak attack, ~240 ms reverb/latency decay tail)
+        if (instantFarEnd > g_sv.farEndEnvRms) {
+            g_sv.farEndEnvRms = instantFarEnd;
+        } else {
+            g_sv.farEndEnvRms *= 0.91f;
+            if (g_sv.farEndEnvRms < 1.0f) g_sv.farEndEnvRms = 0.0f;
+        }
+
+        // 3. Adaptive ambient noise floor (tracks quiet frames, ignores speech & loud echo bursts)
+        if (g_sv.farEndEnvRms < 400.0f) {
+            if (rms < g_sv.noiseFloorRms) {
+                g_sv.noiseFloorRms = g_sv.noiseFloorRms * 0.85f + rms * 0.15f;
+            } else if (rms < g_sv.noiseFloorRms * 2.2f) {
+                g_sv.noiseFloorRms = g_sv.noiseFloorRms * 0.992f + rms * 0.008f;
+            }
+        }
+        g_sv.noiseFloorRms = std::max(kBaseNoiseFloor * 0.5f,
+                                      std::min(kIsMobile ? 1600.0f : 800.0f, g_sv.noiseFloorRms));
+
+        // 4. Echo-aware hysteresis VAD + hangover gate
+        float expectedEchoRms = g_sv.farEndEnvRms * kAcousticCoupling;
+        float openThresh = std::max(kBaseNoiseFloor,
+                                    std::max(g_sv.noiseFloorRms * 2.0f, expectedEchoRms * 1.25f));
+        float holdThresh = openThresh * 0.68f;
+
+        bool speechDetected = (g_sv.gateHangoverFrames > 0) ? (rms >= holdThresh) : (rms >= openThresh);
+        if (speechDetected) {
+            g_sv.gateHangoverFrames = kHangoverSubFrames;
+        } else if (g_sv.gateHangoverFrames > 0) {
+            g_sv.gateHangoverFrames--;
+        }
+
+        bool gateOpen = (g_sv.gateHangoverFrames > 0);
+        float targetGate = gateOpen ? 1.0f : kClosedGateFloor;
+        float gateAlpha = (targetGate > g_sv.gateGain) ? 0.65f : 0.18f;
+        g_sv.gateGain += (targetGate - g_sv.gateGain) * gateAlpha;
+
+        // 5. Echo-safe AGC: only adapt when gate is open; cap gain during far-end double-talk
+        bool farEndLoud = (expectedEchoRms > kBaseNoiseFloor * 0.8f);
+        float maxAllowedAgc = farEndLoud ? kDoubleTalkMaxAgc : kMaxAgcGain;
+        if (gateOpen && rms >= holdThresh) {
+            float desiredGain = std::max(kMinAgcGain, std::min(maxAllowedAgc, kTargetRms / std::max(1.0f, rms)));
+            float agcAlpha = (desiredGain < g_sv.micAgcGain) ? 0.35f : 0.12f;
+            g_sv.micAgcGain += (desiredGain - g_sv.micAgcGain) * agcAlpha;
+        } else if (g_sv.micAgcGain > maxAllowedAgc) {
+            g_sv.micAgcGain += (maxAllowedAgc - g_sv.micAgcGain) * 0.25f;
+        }
+
+        // 6. Apply smoothly interpolated combined gain (AGC * Gate) + soft-knee limiter
+        float targetOutGain = g_sv.micAgcGain * g_sv.gateGain;
+        float startGain = g_sv.prevOutGain;
+        float gainStep = (targetOutGain - startGain) / (float)n;
+        float curGain = startGain;
+        for (int i = 0; i < n; ++i) {
+            pcm[off + i] = SoftClipSample((float)pcm[off + i] * curGain);
+            curGain += gainStep;
+        }
+        g_sv.prevOutGain = targetOutGain;
     }
 }
 
@@ -773,7 +920,7 @@ static void PumpMicCapture() {
         if (wasCapturing) {
             std::lock_guard<std::mutex> lock(g_sv.mutex);
             if (g_sv.encoder) opus_encoder_ctl(g_sv.encoder, OPUS_RESET_STATE);
-            g_sv.micAgcGain = 2.0f;
+            ResetMicDspState();
         }
         return;
     }
@@ -919,10 +1066,12 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
 
     for (int i = 0; i < recoveryCount; ++i) {
         ApplyPlaybackBoost(recoveryPcm[i], recoveryLens[i], kPlaybackPcmBoost);
+        FeedFarEndVoicePcm(recoveryPcm[i], recoveryLens[i], gain);
         QueuePcmToOpenAL(channelKey, hdr.stream, recoveryPcm[i], recoveryLens[i], gain);
     }
     if (decoded > 0) {
         ApplyPlaybackBoost(pcmOut, decoded, kPlaybackPcmBoost);
+        FeedFarEndVoicePcm(pcmOut, decoded, gain);
         QueuePcmToOpenAL(channelKey, hdr.stream, pcmOut, decoded, gain);
     }
 }
@@ -1011,7 +1160,10 @@ static void StopAll() {
         g_sv.udpSock = kInvalidSvSock;
         g_sv.activeKeys.clear();
         g_sv.outPackId = 0;
-        g_sv.micAgcGain = 2.0f;
+        ResetMicDspState();
+        g_sv.farEndSpeakerRms.store(0.0f, std::memory_order_relaxed);
+        g_sv.farEndVoiceRms.store(0.0f, std::memory_order_relaxed);
+        g_sv.gameAudioDuck.store(1.0f, std::memory_order_relaxed);
     }
     if (toClose != kInvalidSvSock) CloseSvSock(toClose);
 
@@ -1347,3 +1499,45 @@ bool IsConnected() { return g_sv.connected.load(); }
 bool IsServerMuted() { return g_sv.serverMuted.load(); }
 
 } // namespace SampVoiceClient
+
+extern "C" float SampVoice_GetGameAudioDuckFactor() {
+#if defined(__ANDROID__) || defined(__APPLE__)
+    const bool activeMic = SampVoiceClient::g_sv.running.load(std::memory_order_relaxed) &&
+                           SampVoiceClient::g_sv.connected.load(std::memory_order_relaxed) &&
+                           !SampVoiceClient::g_sv.serverMuted.load(std::memory_order_relaxed) &&
+                           (SampVoiceClient::g_sv.talking.load(std::memory_order_relaxed) ||
+                            SampVoiceClient::g_sv.serverRecording.load(std::memory_order_relaxed));
+    const float target = activeMic ? 0.20f : 1.0f;
+    const int64_t now = SampVoiceClient::NowMs();
+    const int64_t prev = SampVoiceClient::g_sv.lastDuckUpdateMs.exchange(now, std::memory_order_relaxed);
+    float cur = SampVoiceClient::g_sv.gameAudioDuck.load(std::memory_order_relaxed);
+    if (prev > 0 && now > prev) {
+        float dt = (float)(now - prev) * 0.001f;
+        if (dt > 0.1f) dt = 0.1f;
+        // Fast ~100 ms duck-down when mic opens, smooth ~320 ms restore when mic closes
+        float rate = (target < cur) ? 14.0f : 4.5f;
+        float alpha = 1.0f - expf(-rate * dt);
+        cur += (target - cur) * alpha;
+        if (fabsf(cur - target) < 0.005f) cur = target;
+        SampVoiceClient::g_sv.gameAudioDuck.store(cur, std::memory_order_relaxed);
+    }
+    return cur;
+#else
+    return 1.0f;
+#endif
+}
+
+extern "C" void SampVoice_OnAndroidSpeakerMix(const short *stereoPcm, int frames) {
+    if (!stereoPcm || frames <= 0) return;
+    double sumSq = 0.0;
+    int count = 0;
+    // Stride by 2 stereo frames for ultra-low overhead on real-time OpenSL audio thread
+    for (int i = 0; i < frames; i += 2) {
+        double m = 0.5 * ((double)stereoPcm[i * 2] + (double)stereoPcm[i * 2 + 1]);
+        sumSq += m * m;
+        count++;
+    }
+    float rms = (count > 0) ? (float)sqrt(sumSq / (double)count) : 0.0f;
+    SampVoiceClient::g_sv.farEndSpeakerRms.store(rms, std::memory_order_relaxed);
+    SampVoiceClient::g_sv.farEndSpeakerMs.store(SampVoiceClient::NowMs(), std::memory_order_relaxed);
+}

@@ -166,6 +166,10 @@ static const char *res_str(SLresult result)
         ERR("%s: %s\n", (s), res_str((x)));                                      \
 } while(0)
 
+#ifdef SAMP_BUILD
+extern void SampVoice_OnAndroidSpeakerMix(const short *stereoPcm, int frames);
+#endif
+
 /* this callback handler is called every time a buffer finishes playing */
 static void opensl_callback(SLAndroidSimpleBufferQueueItf bq, void *context)
 {
@@ -174,6 +178,9 @@ static void opensl_callback(SLAndroidSimpleBufferQueueItf bq, void *context)
     SLresult result;
 
     aluMixData(Device, data->buffer, data->bufferSize/data->frameSize);
+#ifdef SAMP_BUILD
+    SampVoice_OnAndroidSpeakerMix((const short *)data->buffer, (int)(data->bufferSize / data->frameSize));
+#endif
 
     result = (*bq)->Enqueue(bq, data->buffer, data->bufferSize);
     PRINTERR(result, "bq->Enqueue");

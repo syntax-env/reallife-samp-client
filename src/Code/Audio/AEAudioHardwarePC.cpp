@@ -11,6 +11,9 @@
 #include "../Maths/Maths.h"
 #include "../../OSWrapper/OAL/Soft/AL/al.h"
 #include "../../OSWrapper/OS_BASE/OS/OSMutex.h"
+#ifdef SAMP_BUILD
+extern "C" float SampVoice_GetGameAudioDuckFactor();
+#endif
 
 CAEAudioHardware AEAudioHardware;
 
@@ -411,6 +414,10 @@ void CAEAudioHardware::RescaleChannelVolumes()
     if (fCompressedHardwareScalingFactor > 16383.0f)
         fCompressedHardwareScalingFactor = 16383.0f;
 
+#ifdef SAMP_BUILD
+    const float fVoiceDuck = SampVoice_GetGameAudioDuckFactor();
+#endif
+
     for (Channel = 0; Channel < m_nNumAudioChannels; Channel++)
     {
         if (m_nRequestedChannelSoundFlagsList[Channel] & 2)
@@ -427,6 +434,10 @@ void CAEAudioHardware::RescaleChannelVolumes()
             m_fLinearChannelVolumeList[Channel] *= m_fStreamFaderScalingFactor;
         else
             m_fLinearChannelVolumeList[Channel] *= m_fNonStreamFaderScalingFactor;
+
+#ifdef SAMP_BUILD
+        m_fLinearChannelVolumeList[Channel] *= fVoiceDuck;
+#endif
 
         if (m_fLinearChannelVolumeList[Channel] == 0.0f)
         {

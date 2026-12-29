@@ -47,6 +47,7 @@
 #include "../../../thirdparty/mpg123-1.13.3/Mobile/mpg123.h"
 #include "Code/Core/World.h"
 #include "Code/Core/player.h"
+#include "reallife/SampVoiceClient.h"
 
 namespace samp {
 
@@ -549,8 +550,9 @@ void StopAudioStream() {
 }
 
 void TickAudioStream() {
+    const float duck = SampVoice_GetGameAudioDuckFactor();
     if (!g_usePos.load()) {
-        g_targetGain.store(1.0f);
+        g_targetGain.store(duck);
         return;
     }
     float radius = g_radius.load();
@@ -564,7 +566,7 @@ void TickAudioStream() {
     float dz = pos.z - g_posZ.load();
     float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     float gain = (dist >= radius) ? 0.0f : (1.0f - (dist / radius));
-    g_targetGain.store(std::max(0.0f, std::min(1.0f, gain)));
+    g_targetGain.store(std::max(0.0f, std::min(1.0f, gain * duck)));
 }
 
 }  // namespace samp
