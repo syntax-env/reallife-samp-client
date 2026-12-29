@@ -382,6 +382,10 @@ struct TextureDatabaseRuntime : public TextureDatabase
 
     TextureDatabaseRuntime(const char *withName)
         : TextureDatabase(withName)
+#ifdef SAMP_BUILD
+          , streamFile(NULL),
+          numHashes(0)
+#endif
     {
     }
     virtual ~TextureDatabaseRuntime();  // vtable 0

@@ -716,6 +716,12 @@ struct EntryIndex
 
 void TextureDatabaseRuntime::SortEntries(bool justEntries)
 {
+#ifdef SAMP_BUILD
+    if (entries.n() == 0)
+        return;
+    const bool copyThumbs = !justEntries && thumbs[loadedFormat].n() >= entries.n();
+    const bool copyOffsets = !justEntries && fullDataOffsets.n() >= entries.n();
+#endif
     numHashes = 1;
 
     unsigned int sizeCrawl = entries.n() >> 4;
@@ -754,8 +760,15 @@ void TextureDatabaseRuntime::SortEntries(bool justEntries)
 
         if (!justEntries)
         {
+#ifdef SAMP_BUILD
+            if (copyThumbs)
+                memcpy(&newThumbs[i], &thumbs[loadedFormat][sortedArray[i].index], sizeof(TextureListingContainer));
+            if (copyOffsets)
+                memcpy(&newDataOffsets[i], &fullDataOffsets[sortedArray[i].index], sizeof(unsigned int));
+#else
             memcpy(&newThumbs[i], &thumbs[loadedFormat][sortedArray[i].index], sizeof(TextureListingContainer));
             memcpy(&newDataOffsets[i], &fullDataOffsets[sortedArray[i].index], sizeof(unsigned int));
+#endif
         }
     }
 
@@ -763,8 +776,15 @@ void TextureDatabaseRuntime::SortEntries(bool justEntries)
 
     if (!justEntries)
     {
+#ifdef SAMP_BUILD
+        if (copyThumbs)
+            memcpy(&thumbs[loadedFormat][0], &newThumbs[0], sizeof(TextureListingContainer) * entries.n());
+        if (copyOffsets)
+            memcpy(&fullDataOffsets[0], &newDataOffsets[0], sizeof(unsigned int) * entries.n());
+#else
         memcpy(&thumbs[loadedFormat][0], &newThumbs[0], sizeof(TextureListingContainer) * entries.n());
         memcpy(&fullDataOffsets[0], &newDataOffsets[0], sizeof(unsigned int) * entries.n());
+#endif
     }
 
     hashOffsets.Clear();
@@ -784,8 +804,15 @@ void TextureDatabaseRuntime::SortEntries(bool justEntries)
 
     if (!justEntries)
     {
+#ifdef SAMP_BUILD
+        if (copyThumbs)
+            thumbs[loadedFormat].Shrink();
+        if (copyOffsets)
+            fullDataOffsets.Shrink();
+#else
         thumbs[loadedFormat].Shrink();
         fullDataOffsets.Shrink();
+#endif
     }
 
     for (unsigned int i = 0; i < sortedArray.n(); i++)
@@ -898,22 +925,94 @@ TextureDatabaseRuntime *TextureDatabaseRuntime::Load(const char *withName, bool 
         loadedDB->loadedFormat = forcedFormat;
 
     if (!loadedDB->LoadEntries(true, false))
+    {
+#ifdef SAMP_BUILD
+        printf("[TEXDB] Failed to load entries for '%s'\n", withName ? withName : "");
+        delete loadedDB;
+#endif
         return NULL;  // original bug: leaks loadedDB
+    }
+
+#ifdef SAMP_BUILD
+    if (loadedDB->entries.n() == 0)
+    {
+        printf("[TEXDB] Empty entries list for '%s'\n", withName ? withName : "");
+        delete loadedDB;
+        return NULL;
+    }
 
     {
-        bool ret = loadedDB->LoadThumbs(loadedDB->loadedFormat, true);
-#ifdef SAMP_BUILD
-        if (!ret && loadedDB->loadedFormat != DF_ETC)
+        // Try preferred format first, then fallbacks, requiring BOTH thumbs and data offsets to succeed.
+        // Without this check, a missing/truncated .dat leaves fullDataOffsets empty and crashes in SortEntries().
+        TextureDatabaseFormat candidates[4];
+        int numCandidates = 0;
+        candidates[numCandidates++] = loadedDB->loadedFormat;
+        auto addCandidate = [&](TextureDatabaseFormat fmt) {
+            for (int i = 0; i < numCandidates; ++i)
+                if (candidates[i] == fmt)
+                    return;
+            if (numCandidates < 4)
+                candidates[numCandidates++] = fmt;
+        };
+        if (RQHasCap(RQC_PVR))
+            addCandidate(DF_PVR);
+        addCandidate(DF_ETC);
+        if (RQHasCap(RQC_DXT) || RQHasCap(RQC_ATC))
+            addCandidate(DF_DXT);
+        addCandidate(DF_PVR);
+
+        bool loadedOk = false;
+        TextureDatabaseFormat initialFmt = loadedDB->loadedFormat;
+        for (int i = 0; i < numCandidates; ++i)
         {
-            loadedDB->loadedFormat = DF_ETC;
-            ret = loadedDB->LoadThumbs(loadedDB->loadedFormat, true);
+            TextureDatabaseFormat fmt = candidates[i];
+            loadedDB->loadedFormat = fmt;
+            bool thumbsOk = loadedDB->LoadThumbs(fmt, true);
+            bool offsetsOk = false;
+            if (thumbsOk)
+            {
+                offsetsOk = loadedDB->LoadDataOffsets(fmt, loadedDB->fullDataOffsets, loadedDB->streamFile, false);
+            }
+            if (thumbsOk && offsetsOk &&
+                loadedDB->thumbs[fmt].n() >= loadedDB->entries.n() &&
+                loadedDB->fullDataOffsets.n() >= loadedDB->entries.n())
+            {
+                if (fmt != initialFmt)
+                {
+                    printf("[TEXDB] '%s': fell back from fmt=%d to fmt=%d (entries=%u)\n",
+                           withName ? withName : "", (int)initialFmt, (int)fmt, loadedDB->entries.n());
+                }
+                loadedOk = true;
+                break;
+            }
+            printf("[TEXDB] '%s' fmt=%d incomplete (thumbsOk=%d[%u], offsetsOk=%d[%u], entries=%u)\n",
+                   withName ? withName : "", (int)fmt,
+                   thumbsOk ? 1 : 0, loadedDB->thumbs[fmt].n(),
+                   offsetsOk ? 1 : 0, loadedDB->fullDataOffsets.n(),
+                   loadedDB->entries.n());
+            loadedDB->thumbs[fmt].Dealloc();
+            loadedDB->fullDataOffsets.Dealloc();
+            if (loadedDB->streamFile)
+            {
+                OS_FileClose(loadedDB->streamFile);
+                loadedDB->streamFile = NULL;
+            }
         }
-        if (!ret)
+        if (!loadedOk)
+        {
+            printf("[TEXDB] Failed to load '%s' in any format — skipping database\n",
+                   withName ? withName : "");
+            delete loadedDB;
             return NULL;
-#endif
+        }
+    }
+#else
+    {
+        bool ret = loadedDB->LoadThumbs(loadedDB->loadedFormat, true);
         if (ret)
             loadedDB->LoadDataOffsets(loadedDB->loadedFormat, loadedDB->fullDataOffsets, loadedDB->streamFile, false);
     }
+#endif
 
     loadedDB->SortEntries(false);
 

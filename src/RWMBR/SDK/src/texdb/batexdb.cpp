@@ -840,6 +840,9 @@ bool TextureDatabase::LoadDataOffsets(TextureDatabaseFormat forFormat, TDBArray<
         {
             offsets.Dealloc();
             OS_FileClose(filePointer);
+#ifdef SAMP_BUILD
+            filePointer = NULL;
+#endif
             return false;
         }
 
