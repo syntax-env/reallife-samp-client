@@ -4079,6 +4079,48 @@ static void SendSampVoiceControl(uint16_t packetType, const void *data, uint16_t
     g_rakClient->Send(&bs, HIGH_PRIORITY, RELIABLE, 0);
 }
 
+static bool ResolveSampVoiceEntityPos(SampVoiceClient::EntityType type, uint32_t entityId,
+                                      float &outX, float &outY, float &outZ) {
+    switch (type) {
+        case SampVoiceClient::EntityType::Player: {
+            if (entityId == (uint32_t)g_localPlayerId) {
+                if (CPlayerPed *local = GetLocalPed()) {
+                    CVector p = local->GetPosition();
+                    outX = p.x; outY = p.y; outZ = p.z;
+                    return true;
+                }
+                return false;
+            }
+            if (entityId < (uint32_t)SampWorldPools::kMaxPlayers) {
+                if (CPed *ped = SampWorldPools::GetRemotePlayerPed((uint16_t)entityId)) {
+                    CVector p = ped->GetPosition();
+                    outX = p.x; outY = p.y; outZ = p.z;
+                    return true;
+                }
+            }
+            return false;
+        }
+        case SampVoiceClient::EntityType::Vehicle: {
+            if (entityId < (uint32_t)SampWorldPools::kMaxVehicles) {
+                if (CVehicle *veh = SampWorldPools::GetVehicle((uint16_t)entityId)) {
+                    CVector p = veh->GetPosition();
+                    outX = p.x; outY = p.y; outZ = p.z;
+                    return true;
+                }
+            }
+            return false;
+        }
+        case SampVoiceClient::EntityType::Object: {
+            if (entityId < (uint32_t)SampWorldPools::kMaxObjects) {
+                return SampWorldPools::GetObjectPos((uint16_t)entityId, outX, outY, outZ);
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
 static void OnGameInitOnce() {
     SAMP_LOGI("SampClient::OnGameInitOnce");
     LoadSettingsIni();
@@ -4089,6 +4131,7 @@ static void OnGameInitOnce() {
     SampOverlay::SetClassSelectCallback(OnClassSelectAction);
     SampWorldPools::SetPickupCallback(SendPickedUpPickup);
     SampVoiceClient::SetSendControlCallback(SendSampVoiceControl);
+    SampVoiceClient::SetEntityPosCallback(ResolveSampVoiceEntityPos);
     SampOverlay::AddChatMessage(0x88CCFFFF, "Hookless SA-MP 0.3.7 Client (Decompiled GTA:SA v2.10)");
 }
 

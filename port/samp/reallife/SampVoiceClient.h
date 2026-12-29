@@ -5,13 +5,22 @@
 // Cross-platform SampVoice v3.1 client (CyberMor/sampvoice wire-compatible):
 // - RakNet Packet 222 control channel
 // - 48 kHz mono Opus UDP voice packets with CRC32C header
-// - OpenAL streaming playback & OpenAL capture mic (Windows + Android)
+// - OpenAL streaming playback with jitter pre-buffering, Opus FEC/PLC, and proximity attenuation
+// - Cross-platform mic capture (OpenAL capture on Windows/iOS, OpenSL ES on Android) with AGC
 
 namespace SampVoiceClient {
 
+enum class EntityType : uint8_t {
+    Player = 0,
+    Vehicle = 1,
+    Object = 2,
+};
+
 using SendControlFn = void (*)(uint16_t packetType, const void *data, uint16_t len);
+using EntityPosFn = bool (*)(EntityType type, uint32_t entityId, float &outX, float &outY, float &outZ);
 
 void SetSendControlCallback(SendControlFn fn);
+void SetEntityPosCallback(EntityPosFn fn);
 void OnConnect(const char *host, uint16_t gamePort);
 void OnDisconnect();
 void OnControlPacket(const uint8_t *payload, uint32_t length);

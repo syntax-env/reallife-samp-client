@@ -24,6 +24,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #include "../../../port/samp/samp_engine_hooks.h"
 #include "../../../port/samp/core/SampClient.h"
 #include "../../../port/samp/reallife/OmpCefHandshake.h"
+#include "../../../port/samp/reallife/SampVoiceClient.h"
 #include "../../../port/samp/ui/SampOverlay.h"
 #include "../../../port/samp/ui/SampPauseMenu.h"
 #endif
@@ -599,6 +600,7 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
                 if (CefOsrWin::IsActive()) CefOsrWin::OnWindowFocusChanged(false);
                 // Release all held game & modifier keys on Alt+Tab / focus loss so WASD never stick
                 ReleaseAllGameKeys();
+                SampVoiceClient::SetTalking(false);
             }
 #endif
             if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)

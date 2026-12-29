@@ -16,6 +16,11 @@
 #include "AL/alc.h"
 #include "opus.h"
 
+#if defined(__ANDROID__)
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
+#endif
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -52,7 +57,15 @@ constexpr uint32_t kVoiceRateMs = 100;
 constexpr int kFrameSamples = (kFrequency / 1000) * kVoiceRateMs; // 4800 samples (100 ms)
 constexpr int kMaxVoicePacketSize = 1400;
 constexpr int64_t kKeepAliveIntervalMs = 2000;
-constexpr int kAlNumBuffers = 24;
+
+// Jitter pre-buffering: hold 2 frames (200 ms) before starting a fresh/underrun source,
+// or start after 120 ms so short single-packet utterances still play promptly.
+constexpr int kPreBufferFrames = 2;
+constexpr int64_t kPreBufferMaxWaitMs = 120;
+
+// Compensate for GTA:SA's alListenerf(AL_GAIN, 0.5f) so voice playback is loud and clear
+// across Windows, Android, and iOS even when OpenAL clamps AL_GAIN to 1.0f.
+constexpr float kPlaybackPcmBoost = 2.2f;
 
 enum SVControlType : uint16_t {
     kCtrlServerInfo = 0,
@@ -74,11 +87,29 @@ enum SVControlType : uint16_t {
     kCtrlDeleteStream = 16,
     kCtrlPressKey = 17,
     kCtrlReleaseKey = 18,
+    kCtrlSetStreamParameter = 19,
+    kCtrlSlideStreamParameter = 20,
+    kCtrlCreateEffect = 21,
+    kCtrlDeleteEffect = 22,
+};
+
+enum SVStreamParameter : uint32_t {
+    kParamFrequency = 0,
+    kParamPanning = 1,
+    kParamVolume = 2,
 };
 
 enum SVVoiceType : uint32_t {
     kVoiceKeepAlive = 0,
     kVoiceAudioPacket = 1,
+};
+
+enum class StreamAttach : uint8_t {
+    None = 0,
+    Point = 1,
+    Player = 2,
+    Vehicle = 3,
+    Object = 4,
 };
 
 #pragma pack(push, 1)
@@ -130,6 +161,29 @@ static int64_t NowMs() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+// Soft-knee limiter: linear up to 28000, smoothly compresses peaks into [28000, 32700)
+// so boosted voice audio never harsh-clips.
+static inline int16_t SoftClipSample(float v) {
+    constexpr float kKnee = 28000.0f;
+    constexpr float kHead = 4700.0f;
+    float av = fabsf(v);
+    if (av > kKnee) {
+        float excess = av - kKnee;
+        av = kKnee + (kHead * excess) / (kHead + excess);
+        v = (v >= 0.0f) ? av : -av;
+    }
+    if (v > 32767.0f) v = 32767.0f;
+    else if (v < -32768.0f) v = -32768.0f;
+    return (int16_t)v;
+}
+
+static void ApplyPlaybackBoost(int16_t *pcm, int count, float boost) {
+    if (!pcm || count <= 0 || fabsf(boost - 1.0f) < 0.01f) return;
+    for (int i = 0; i < count; ++i) {
+        pcm[i] = SoftClipSample((float)pcm[i] * boost);
+    }
+}
+
 struct SpeakerDecoder {
     OpusDecoder *decoder = nullptr;
     uint32_t expectedPackId = 0;
@@ -139,14 +193,236 @@ struct SpeakerDecoder {
 
 struct VoiceStreamInfo {
     bool isLocal = false;
+    StreamAttach attach = StreamAttach::None;
+    uint32_t targetId = 0;
     float distance = 30.0f;
+    float volume = 1.0f;
     float x = 0.0f, y = 0.0f, z = 0.0f;
     bool hasPosition = false;
 };
 
+#if defined(__ANDROID__)
+// Native Android OpenSL ES 48 kHz mono 16-bit PCM microphone capture
+struct AndroidMicCapture {
+    static constexpr int kBufSamples = 960; // 20 ms at 48 kHz
+    static constexpr int kNumBufs = 4;
+    static constexpr int kRingCap = kFrameSamples * 4; // 400 ms ring buffer
+
+    SLObjectItf engineObj = nullptr;
+    SLEngineItf engineItf = nullptr;
+    SLObjectItf recorderObj = nullptr;
+    SLRecordItf recordItf = nullptr;
+    SLAndroidSimpleBufferQueueItf bqItf = nullptr;
+
+    int16_t recBufs[kNumBufs][kBufSamples] = {};
+    int nextBufIdx = 0;
+
+    std::mutex ringMutex;
+    int16_t ring[kRingCap] = {};
+    int ringRead = 0;
+    int ringWrite = 0;
+    int ringAvail = 0;
+
+    bool initialized = false;
+    bool recording = false;
+    int64_t retryAfterMs = 0;
+
+    static void BufferQueueCallback(SLAndroidSimpleBufferQueueItf bq, void *ctx) {
+        auto *self = static_cast<AndroidMicCapture *>(ctx);
+        if (!self || !self->recording) return;
+
+        int completedIdx = self->nextBufIdx;
+        const int16_t *src = self->recBufs[completedIdx];
+        {
+            std::lock_guard<std::mutex> lk(self->ringMutex);
+            for (int i = 0; i < kBufSamples; ++i) {
+                if (self->ringAvail >= kRingCap) {
+                    self->ringRead = (self->ringRead + 1) % kRingCap;
+                    self->ringAvail--;
+                }
+                self->ring[self->ringWrite] = src[i];
+                self->ringWrite = (self->ringWrite + 1) % kRingCap;
+                self->ringAvail++;
+            }
+        }
+        (*bq)->Enqueue(bq, self->recBufs[completedIdx], sizeof(self->recBufs[completedIdx]));
+        self->nextBufIdx = (self->nextBufIdx + 1) % kNumBufs;
+    }
+
+    bool Init() {
+        if (initialized) return true;
+        int64_t now = NowMs();
+        if (now < retryAfterMs) return false;
+
+        SLresult res = slCreateEngine(&engineObj, 0, nullptr, 0, nullptr, nullptr);
+        if (res != SL_RESULT_SUCCESS || !engineObj) {
+            SV_LOGW("OpenSL ES slCreateEngine failed (%u)", (unsigned)res);
+            retryAfterMs = now + 3000;
+            return false;
+        }
+        res = (*engineObj)->Realize(engineObj, SL_BOOLEAN_FALSE);
+        if (res != SL_RESULT_SUCCESS) {
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+        res = (*engineObj)->GetInterface(engineObj, SL_IID_ENGINE, &engineItf);
+        if (res != SL_RESULT_SUCCESS || !engineItf) {
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+
+        SLDataLocator_IODevice locDev = {
+            SL_DATALOCATOR_IODEVICE,
+            SL_IODEVICE_AUDIOINPUT,
+            SL_DEFAULTDEVICEID_AUDIOINPUT,
+            nullptr
+        };
+        SLDataSource audioSrc = { &locDev, nullptr };
+
+        SLDataLocator_AndroidSimpleBufferQueue locBq = {
+            SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE,
+            (SLuint32)kNumBufs
+        };
+        SLDataFormat_PCM fmtPcm = {
+            SL_DATAFORMAT_PCM,
+            1,
+            SL_SAMPLINGRATE_48,
+            SL_PCMSAMPLEFORMAT_FIXED_16,
+            SL_PCMSAMPLEFORMAT_FIXED_16,
+            SL_SPEAKER_FRONT_CENTER,
+            SL_BYTEORDER_LITTLEENDIAN
+        };
+        SLDataSink audioSnk = { &locBq, &fmtPcm };
+
+        const SLInterfaceID ids[2] = { SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION };
+        const SLboolean req[2] = { SL_BOOLEAN_TRUE, SL_BOOLEAN_FALSE };
+        res = (*engineItf)->CreateAudioRecorder(engineItf, &recorderObj, &audioSrc, &audioSnk, 2, ids, req);
+        if (res != SL_RESULT_SUCCESS || !recorderObj) {
+            SV_LOGW("OpenSL ES CreateAudioRecorder failed (%u) — check RECORD_AUDIO permission", (unsigned)res);
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+
+        // Request VOICE_COMMUNICATION preset for Android hardware AEC/NS/AGC
+        SLAndroidConfigurationItf cfgItf = nullptr;
+        if ((*recorderObj)->GetInterface(recorderObj, SL_IID_ANDROIDCONFIGURATION, &cfgItf) == SL_RESULT_SUCCESS && cfgItf) {
+            SLint32 preset = SL_ANDROID_RECORDING_PRESET_VOICE_COMMUNICATION;
+            (*cfgItf)->SetConfiguration(cfgItf, SL_ANDROID_KEY_RECORDING_PRESET, &preset, sizeof(preset));
+        }
+
+        res = (*recorderObj)->Realize(recorderObj, SL_BOOLEAN_FALSE);
+        if (res != SL_RESULT_SUCCESS) {
+            SV_LOGW("OpenSL ES recorder Realize failed (%u)", (unsigned)res);
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+
+        res = (*recorderObj)->GetInterface(recorderObj, SL_IID_RECORD, &recordItf);
+        if (res != SL_RESULT_SUCCESS || !recordItf) {
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+
+        res = (*recorderObj)->GetInterface(recorderObj, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &bqItf);
+        if (res != SL_RESULT_SUCCESS || !bqItf) {
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+
+        res = (*bqItf)->RegisterCallback(bqItf, BufferQueueCallback, this);
+        if (res != SL_RESULT_SUCCESS) {
+            Destroy();
+            retryAfterMs = now + 3000;
+            return false;
+        }
+
+        initialized = true;
+        SV_LOGI("Android OpenSL ES 48 kHz mic capture initialized (VOICE_COMMUNICATION)");
+        return true;
+    }
+
+    bool Start() {
+        if (!initialized && !Init()) return false;
+        if (recording) return true;
+
+        (*recordItf)->SetRecordState(recordItf, SL_RECORDSTATE_STOPPED);
+        (*bqItf)->Clear(bqItf);
+        {
+            std::lock_guard<std::mutex> lk(ringMutex);
+            ringRead = ringWrite = ringAvail = 0;
+        }
+        nextBufIdx = 0;
+        recording = true;
+        for (int i = 0; i < kNumBufs; ++i) {
+            std::memset(recBufs[i], 0, sizeof(recBufs[i]));
+            (*bqItf)->Enqueue(bqItf, recBufs[i], sizeof(recBufs[i]));
+        }
+        SLresult res = (*recordItf)->SetRecordState(recordItf, SL_RECORDSTATE_RECORDING);
+        if (res != SL_RESULT_SUCCESS) {
+            SV_LOGW("OpenSL ES SetRecordState(RECORDING) failed (%u)", (unsigned)res);
+            recording = false;
+            return false;
+        }
+        SV_LOGI("Android OpenSL ES mic capture started");
+        return true;
+    }
+
+    void Stop() {
+        if (!initialized || !recording) return;
+        recording = false;
+        if (recordItf) (*recordItf)->SetRecordState(recordItf, SL_RECORDSTATE_STOPPED);
+        if (bqItf) (*bqItf)->Clear(bqItf);
+        std::lock_guard<std::mutex> lk(ringMutex);
+        ringRead = ringWrite = ringAvail = 0;
+    }
+
+    bool PopFrame(int16_t *out, int samples) {
+        std::lock_guard<std::mutex> lk(ringMutex);
+        if (ringAvail < samples) return false;
+        for (int i = 0; i < samples; ++i) {
+            out[i] = ring[ringRead];
+            ringRead = (ringRead + 1) % kRingCap;
+        }
+        ringAvail -= samples;
+        return true;
+    }
+
+    void Destroy() {
+        recording = false;
+        if (recordItf) {
+            (*recordItf)->SetRecordState(recordItf, SL_RECORDSTATE_STOPPED);
+            recordItf = nullptr;
+        }
+        if (bqItf) {
+            (*bqItf)->Clear(bqItf);
+            bqItf = nullptr;
+        }
+        if (recorderObj) {
+            (*recorderObj)->Destroy(recorderObj);
+            recorderObj = nullptr;
+        }
+        if (engineObj) {
+            (*engineObj)->Destroy(engineObj);
+            engineObj = nullptr;
+            engineItf = nullptr;
+        }
+        initialized = false;
+        std::lock_guard<std::mutex> lk(ringMutex);
+        ringRead = ringWrite = ringAvail = 0;
+    }
+};
+#endif
+
 struct State {
     std::mutex mutex;
     SendControlFn sendControl = nullptr;
+    EntityPosFn entityPosFn = nullptr;
     std::string serverHost;
     uint32_t serverKey = 0;
     uint16_t voicePort = 0;
@@ -165,19 +441,23 @@ struct State {
     uint8_t pressedKey = 0x42; // 'B'
 
     OpusEncoder *encoder = nullptr;
+    float micAgcGain = 2.0f;
     std::unordered_map<uint64_t, SpeakerDecoder> decoders;
     std::unordered_map<uint32_t, VoiceStreamInfo> streams;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
 
     // Multi-speaker OpenAL playback pool (up to 8 simultaneous speakers mixed natively by OpenAL)
     static constexpr int kMaxVoiceSources = 8;
-    static constexpr int kBuffersPerSource = 8;
+    static constexpr int kBuffersPerSource = 16;
     struct VoiceChannel {
         ALuint source = 0;
         ALuint buffers[kBuffersPerSource] = {};
         std::vector<ALuint> freeBuffers;
         uint64_t ownerKey = 0;
+        uint32_t streamId = 0;
         int64_t lastUsedMs = 0;
+        int64_t firstQueuedMs = 0;
+        bool pendingStart = false;
         bool valid = false;
     };
 
@@ -185,10 +465,82 @@ struct State {
     bool alPlayInit = false;
     VoiceChannel alChannels[kMaxVoiceSources];
     int alChannelCount = 0;
+
+#if !defined(__ANDROID__)
     ALCdevice *alCaptureDev = nullptr;
+    bool alCapturing = false;
+    int64_t alCaptureRetryAfterMs = 0;
+#else
+    AndroidMicCapture androidMic;
+#endif
 };
 
 State g_sv;
+
+// Compute proximity + server volume gain for a stream (caller holds g_sv.mutex).
+static float ComputeStreamGainLocked(uint32_t streamId) {
+    auto sit = g_sv.streams.find(streamId);
+    if (sit == g_sv.streams.end()) return 1.0f;
+    const VoiceStreamInfo &si = sit->second;
+    float baseVol = std::max(0.0f, std::min(2.0f, si.volume));
+    if (!si.isLocal) {
+        return std::min(1.0f, baseVol);
+    }
+    if (!si.hasPosition) {
+        // Local stream attached to an entity that is not streamed in (out of range): mute it
+        // instead of blasting at full volume.
+        return (si.attach == StreamAttach::None) ? std::min(1.0f, baseVol) : 0.0f;
+    }
+    float dx = si.x - g_sv.listenerX;
+    float dy = si.y - g_sv.listenerY;
+    float dz = si.z - g_sv.listenerZ;
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    float maxD = std::max(1.0f, si.distance);
+    if (dist >= maxD) return 0.0f;
+
+    // Natural proximity curve: full volume within close inner radius (15% of maxDist),
+    // then smooth rolloff to 0 at maxDist so medium-range speech stays clear and audible.
+    float innerD = maxD * 0.15f;
+    float atten = 1.0f;
+    if (dist > innerD) {
+        float t = (dist - innerD) / (maxD - innerD);
+        atten = (1.0f - t) * (1.0f - 0.35f * t);
+    }
+    return std::max(0.0f, std::min(1.0f, atten * baseVol));
+}
+
+// Smooth microphone preamp + AGC + soft limiter so speech is loud and consistent on all platforms.
+static void ProcessMicPcm(int16_t *pcm, int count) {
+    if (!pcm || count <= 0) return;
+
+    double sumSq = 0.0;
+    for (int i = 0; i < count; ++i) {
+        double s = (double)pcm[i];
+        sumSq += s * s;
+    }
+    float rms = (float)sqrt(sumSq / (double)count);
+
+    // Target RMS ~7500 (~-12.8 dBFS). Noise gate floor at 120 (~-48 dBFS) avoids boosting silence.
+    constexpr float kNoiseFloorRms = 120.0f;
+    constexpr float kTargetRms = 7500.0f;
+    constexpr float kMinGain = 1.0f;
+    constexpr float kMaxGain = 6.0f;
+
+    float desiredGain = g_sv.micAgcGain;
+    if (rms >= kNoiseFloorRms) {
+        desiredGain = std::max(kMinGain, std::min(kMaxGain, kTargetRms / rms));
+        float alpha = (desiredGain < g_sv.micAgcGain) ? 0.45f : 0.18f;
+        g_sv.micAgcGain += (desiredGain - g_sv.micAgcGain) * alpha;
+    } else {
+        // Gently settle toward 1.5x during silence so background hiss stays quiet
+        g_sv.micAgcGain += (1.5f - g_sv.micAgcGain) * 0.10f;
+    }
+
+    const float g = g_sv.micAgcGain;
+    for (int i = 0; i < count; ++i) {
+        pcm[i] = SoftClipSample((float)pcm[i] * g);
+    }
+}
 
 static void EnsureAlPlaybackLocked() {
     if (g_sv.alPlayInit) return;
@@ -201,7 +553,10 @@ static void EnsureAlPlaybackLocked() {
         auto &ch = g_sv.alChannels[i];
         ch.valid = false;
         ch.ownerKey = 0;
+        ch.streamId = 0;
         ch.lastUsedMs = 0;
+        ch.firstQueuedMs = 0;
+        ch.pendingStart = false;
         ch.source = 0;
         alGenSources(1, &ch.source);
 #if !defined(__ANDROID__)
@@ -252,15 +607,18 @@ static void TeardownAlPlaybackLocked() {
         std::memset(ch.buffers, 0, sizeof(ch.buffers));
         ch.freeBuffers.clear();
         ch.ownerKey = 0;
+        ch.streamId = 0;
         ch.lastUsedMs = 0;
+        ch.firstQueuedMs = 0;
+        ch.pendingStart = false;
         ch.valid = false;
     }
     g_sv.alChannelCount = 0;
     g_sv.alPlayInit = false;
 }
 
-static void QueuePcmToOpenAL(uint64_t channelKey, const int16_t *samples, int count, float gain) {
-    if (!samples || count <= 0 || gain <= 0.01f) return;
+static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16_t *samples, int count, float gain) {
+    if (!samples || count <= 0 || gain <= 0.005f) return;
     std::lock_guard<std::mutex> alLock(g_sv.alMutex);
     EnsureAlPlaybackLocked();
     if (!g_sv.alPlayInit || g_sv.alChannelCount <= 0) return;
@@ -285,8 +643,10 @@ static void QueuePcmToOpenAL(uint64_t channelKey, const int16_t *samples, int co
         }
         ALint st = 0;
         alGetSourcei(ch.source, AL_SOURCE_STATE, &st);
-        if (st != AL_PLAYING && ch.freeBuffers.size() == (size_t)State::kBuffersPerSource) {
+        if (st != AL_PLAYING && !ch.pendingStart &&
+            ch.freeBuffers.size() == (size_t)State::kBuffersPerSource) {
             ch.ownerKey = 0;
+            ch.streamId = 0;
         }
         if (ch.ownerKey == channelKey && channelKey != 0) {
             matchIdx = i;
@@ -309,6 +669,11 @@ static void QueuePcmToOpenAL(uint64_t channelKey, const int16_t *samples, int co
             ch.freeBuffers.assign(ch.buffers, ch.buffers + State::kBuffersPerSource);
         }
         ch.ownerKey = channelKey;
+        ch.streamId = streamId;
+        ch.pendingStart = false;
+        ch.firstQueuedMs = 0;
+    } else {
+        ch.streamId = streamId;
     }
     ch.lastUsedMs = nowMs;
 
@@ -324,31 +689,92 @@ static void QueuePcmToOpenAL(uint64_t channelKey, const int16_t *samples, int co
     ALint state = 0;
     alGetSourcei(ch.source, AL_SOURCE_STATE, &state);
     if (state != AL_PLAYING) {
-        alSourcePlay(ch.source);
+        int queued = State::kBuffersPerSource - (int)ch.freeBuffers.size();
+        if (!ch.pendingStart) {
+            ch.pendingStart = true;
+            ch.firstQueuedMs = nowMs;
+        }
+        if (queued >= kPreBufferFrames) {
+            alSourcePlay(ch.source);
+            ch.pendingStart = false;
+        }
+    } else {
+        ch.pendingStart = false;
     }
 }
 
-static void StopMicCaptureLocked() {
-#if !defined(__ANDROID__)
-    if (g_sv.alCaptureDev) {
+static void FlushPreBufferedChannels() {
+    std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+    if (!g_sv.alPlayInit || g_sv.alChannelCount <= 0) return;
+    int64_t nowMs = NowMs();
+    for (int i = 0; i < g_sv.alChannelCount; ++i) {
+        auto &ch = g_sv.alChannels[i];
+        if (!ch.valid || !ch.pendingStart) continue;
+        if (nowMs - ch.firstQueuedMs >= kPreBufferMaxWaitMs) {
+            ALint state = 0;
+            alGetSourcei(ch.source, AL_SOURCE_STATE, &state);
+            if (state != AL_PLAYING) {
+                int queued = State::kBuffersPerSource - (int)ch.freeBuffers.size();
+                if (queued > 0) {
+                    alSourcePlay(ch.source);
+                }
+            }
+            ch.pendingStart = false;
+        }
+    }
+}
+
+static void PauseMicCaptureLocked() {
+#if defined(__ANDROID__)
+    g_sv.androidMic.Stop();
+#else
+    if (g_sv.alCaptureDev && g_sv.alCapturing) {
         alcCaptureStop(g_sv.alCaptureDev);
-        alcCaptureCloseDevice(g_sv.alCaptureDev);
-        g_sv.alCaptureDev = nullptr;
+        // Drain any leftover samples so next utterance starts fresh
+        ALCint avail = 0;
+        alcGetIntegerv(g_sv.alCaptureDev, ALC_CAPTURE_SAMPLES, 1, &avail);
+        if (avail > 0) {
+            std::vector<int16_t> discard((size_t)avail);
+            alcCaptureSamples(g_sv.alCaptureDev, discard.data(), avail);
+        }
+        g_sv.alCapturing = false;
     }
 #endif
     g_sv.outPackId = 0;
 }
 
-static void PumpMicCapture() {
+static void CloseMicCaptureLocked() {
+    PauseMicCaptureLocked();
 #if defined(__ANDROID__)
-    // GTA:SA Android uses a minimal OpenAL Soft playback wrapper without alcCapture*.
-    return;
+    g_sv.androidMic.Destroy();
 #else
+    if (g_sv.alCaptureDev) {
+        alcCaptureCloseDevice(g_sv.alCaptureDev);
+        g_sv.alCaptureDev = nullptr;
+    }
+    g_sv.alCaptureRetryAfterMs = 0;
+#endif
+}
+
+static void PumpMicCapture() {
     bool wantCap = g_sv.running && g_sv.connected && !g_sv.serverMuted &&
                    (g_sv.talking || g_sv.serverRecording);
     if (!wantCap) {
-        std::lock_guard<std::mutex> alLock(g_sv.alMutex);
-        if (g_sv.alCaptureDev) StopMicCaptureLocked();
+        bool wasCapturing = false;
+        {
+            std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+#if defined(__ANDROID__)
+            wasCapturing = g_sv.androidMic.recording;
+#else
+            wasCapturing = g_sv.alCapturing;
+#endif
+            if (wasCapturing) PauseMicCaptureLocked();
+        }
+        if (wasCapturing) {
+            std::lock_guard<std::mutex> lock(g_sv.mutex);
+            if (g_sv.encoder) opus_encoder_ctl(g_sv.encoder, OPUS_RESET_STATE);
+            g_sv.micAgcGain = 2.0f;
+        }
         return;
     }
 
@@ -356,14 +782,32 @@ static void PumpMicCapture() {
     bool haveFrame = false;
     {
         std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+#if defined(__ANDROID__)
+        if (!g_sv.androidMic.recording) {
+            g_sv.androidMic.Start();
+        }
+        if (g_sv.androidMic.recording) {
+            haveFrame = g_sv.androidMic.PopFrame(pcm, kFrameSamples);
+        }
+#else
         if (!g_sv.alCaptureDev) {
-            g_sv.alCaptureDev = alcCaptureOpenDevice(nullptr, kFrequency, AL_FORMAT_MONO16, kFrameSamples * 4);
-            if (g_sv.alCaptureDev) {
-                alcCaptureStart(g_sv.alCaptureDev);
-                SV_LOGI("OpenAL 48 kHz mic capture started");
+            int64_t now = NowMs();
+            if (now >= g_sv.alCaptureRetryAfterMs) {
+                g_sv.alCaptureDev = alcCaptureOpenDevice(nullptr, kFrequency, AL_FORMAT_MONO16, kFrameSamples * 4);
+                if (g_sv.alCaptureDev) {
+                    SV_LOGI("OpenAL 48 kHz mic capture device opened");
+                } else {
+                    SV_LOGW("OpenAL alcCaptureOpenDevice failed — retrying in 3s");
+                    g_sv.alCaptureRetryAfterMs = now + 3000;
+                }
             }
         }
-        if (g_sv.alCaptureDev) {
+        if (g_sv.alCaptureDev && !g_sv.alCapturing) {
+            alcCaptureStart(g_sv.alCaptureDev);
+            g_sv.alCapturing = true;
+            SV_LOGI("OpenAL 48 kHz mic capture started");
+        }
+        if (g_sv.alCaptureDev && g_sv.alCapturing) {
             ALCint avail = 0;
             alcGetIntegerv(g_sv.alCaptureDev, ALC_CAPTURE_SAMPLES, 1, &avail);
             if (avail >= kFrameSamples) {
@@ -371,8 +815,11 @@ static void PumpMicCapture() {
                 haveFrame = true;
             }
         }
+#endif
     }
     if (!haveFrame) return;
+
+    ProcessMicPcm(pcm, kFrameSamples);
 
     uint8_t pktBuf[kMaxVoicePacketSize];
     int encodedLen = 0;
@@ -401,27 +848,23 @@ static void PumpMicCapture() {
     hdr.hash = ComputeVoiceHash(hdr);
     std::memcpy(pktBuf, &hdr, sizeof(hdr));
     send(sock, (const char *)pktBuf, (int)(sizeof(hdr) + encodedLen), 0);
-#endif
 }
 
 static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *opusData, uint16_t opusLen) {
     if (opusLen == 0) return;
     const uint64_t channelKey = ((uint64_t)hdr.sender << 32) | (uint64_t)hdr.stream;
+
+    int16_t recoveryPcm[2][kFrameSamples];
+    int recoveryLens[2] = {0, 0};
+    int recoveryCount = 0;
+
     int16_t pcmOut[kFrameSamples];
     int decoded = 0;
     float gain = 1.0f;
 
     {
         std::lock_guard<std::mutex> lock(g_sv.mutex);
-        auto sit = g_sv.streams.find(hdr.stream);
-        if (sit != g_sv.streams.end() && sit->second.isLocal && sit->second.hasPosition) {
-            float dx = sit->second.x - g_sv.listenerX;
-            float dy = sit->second.y - g_sv.listenerY;
-            float dz = sit->second.z - g_sv.listenerZ;
-            float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-            float maxD = std::max(1.0f, sit->second.distance);
-            gain = std::max(0.0f, std::min(1.0f, 1.0f - (dist / maxD)));
-        }
+        gain = ComputeStreamGainLocked(hdr.stream);
 
         int64_t nowMs = NowMs();
         SpeakerDecoder &spk = g_sv.decoders[channelKey];
@@ -430,21 +873,57 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
             spk.decoder = opus_decoder_create(kFrequency, 1, &err);
             if (!spk.decoder || err != OPUS_OK) return;
         }
+
+        // Reset decoder on first packet, new utterance (packid == 0), long pause (>400 ms),
+        // or big backwards jump (e.g. packet 0 of a new utterance was dropped).
+        bool newSequence = !spk.initialized || hdr.packid == 0 ||
+                           (spk.lastUsedMs > 0 && (nowMs - spk.lastUsedMs) > 400) ||
+                           (spk.expectedPackId > hdr.packid + 8);
         spk.lastUsedMs = nowMs;
-        if (!spk.initialized || hdr.packid == 0) {
+
+        if (newSequence) {
             opus_decoder_ctl(spk.decoder, OPUS_RESET_STATE);
             spk.initialized = true;
             spk.expectedPackId = hdr.packid;
         } else if (hdr.packid < spk.expectedPackId) {
+            // Stale / duplicate / slightly out-of-order packet
             return;
         }
-        int fec = (hdr.packid > spk.expectedPackId) ? 1 : 0;
-        decoded = opus_decode(spk.decoder, opusData, opusLen, pcmOut, kFrameSamples, fec);
+
+        uint32_t lost = hdr.packid - spk.expectedPackId;
+        if (lost == 1) {
+            // Recover the 1 lost frame using Opus in-band FEC, then decode current frame below
+            int nFec = opus_decode(spk.decoder, opusData, opusLen, recoveryPcm[0], kFrameSamples, 1);
+            if (nFec > 0) {
+                recoveryLens[0] = nFec;
+                recoveryCount = 1;
+            }
+        } else if (lost > 1) {
+            // Conceal up to 2 lost frames via Opus PLC
+            int plcFrames = (lost > 2) ? 2 : (int)lost;
+            for (int i = 0; i < plcFrames; ++i) {
+                int nPlc = opus_decode(spk.decoder, nullptr, 0, recoveryPcm[i], kFrameSamples, 0);
+                if (nPlc > 0) {
+                    recoveryLens[recoveryCount] = nPlc;
+                    recoveryCount++;
+                }
+            }
+        }
+
+        // Always decode the current packet's actual audio with fec=0
+        decoded = opus_decode(spk.decoder, opusData, opusLen, pcmOut, kFrameSamples, 0);
         spk.expectedPackId = hdr.packid + 1;
     }
 
+    if (gain <= 0.005f) return;
+
+    for (int i = 0; i < recoveryCount; ++i) {
+        ApplyPlaybackBoost(recoveryPcm[i], recoveryLens[i], kPlaybackPcmBoost);
+        QueuePcmToOpenAL(channelKey, hdr.stream, recoveryPcm[i], recoveryLens[i], gain);
+    }
     if (decoded > 0) {
-        QueuePcmToOpenAL(channelKey, pcmOut, decoded, gain);
+        ApplyPlaybackBoost(pcmOut, decoded, kPlaybackPcmBoost);
+        QueuePcmToOpenAL(channelKey, hdr.stream, pcmOut, decoded, gain);
     }
 }
 
@@ -497,7 +976,9 @@ static void VoiceLoop() {
             HandleIncomingVoicePacket(hdr, recvBuf + sizeof(SVVoiceHeader), hdr.length);
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        FlushPreBufferedChannels();
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 }
 
@@ -530,12 +1011,13 @@ static void StopAll() {
         g_sv.udpSock = kInvalidSvSock;
         g_sv.activeKeys.clear();
         g_sv.outPackId = 0;
+        g_sv.micAgcGain = 2.0f;
     }
     if (toClose != kInvalidSvSock) CloseSvSock(toClose);
 
     {
         std::lock_guard<std::mutex> alLock(g_sv.alMutex);
-        StopMicCaptureLocked();
+        CloseMicCaptureLocked();
         TeardownAlPlaybackLocked();
     }
 
@@ -548,6 +1030,11 @@ static void StopAll() {
 void SetSendControlCallback(SendControlFn fn) {
     std::lock_guard<std::mutex> lock(g_sv.mutex);
     g_sv.sendControl = fn;
+}
+
+void SetEntityPosCallback(EntityPosFn fn) {
+    std::lock_guard<std::mutex> lock(g_sv.mutex);
+    g_sv.entityPosFn = fn;
 }
 
 void OnConnect(const char *host, uint16_t /*gamePort*/) {
@@ -634,8 +1121,11 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 if (g_sv.encoder && err == OPUS_OK) {
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_BITRATE(g_sv.bitrate));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
-                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_COMPLEXITY(6));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_COMPLEXITY(8));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_PREDICTION_DISABLED(0));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_LSB_DEPTH(16));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_FORCE_CHANNELS(1));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_DTX(0));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_INBAND_FEC(1));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_PACKET_LOSS_PERC(10));
                 }
@@ -685,7 +1175,9 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
             if (ch.length >= 4) {
                 uint32_t sid = 0; std::memcpy(&sid, data, 4);
                 std::lock_guard<std::mutex> lock(g_sv.mutex);
-                VoiceStreamInfo si{}; si.isLocal = false;
+                VoiceStreamInfo si{};
+                si.isLocal = false;
+                si.attach = StreamAttach::None;
                 g_sv.streams[sid] = si;
             }
             break;
@@ -698,8 +1190,12 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 std::memcpy(&py, data + 12, 4);
                 std::memcpy(&pz, data + 16, 4);
                 std::lock_guard<std::mutex> lock(g_sv.mutex);
-                VoiceStreamInfo si{}; si.isLocal = true; si.distance = dist;
-                si.x = px; si.y = py; si.z = pz; si.hasPosition = true;
+                VoiceStreamInfo si{};
+                si.isLocal = true;
+                si.attach = StreamAttach::Point;
+                si.distance = dist;
+                si.x = px; si.y = py; si.z = pz;
+                si.hasPosition = true;
                 g_sv.streams[sid] = si;
             }
             break;
@@ -707,11 +1203,19 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
         case kCtrlCreateLStreamAtPlayer:
         case kCtrlCreateLStreamAtObject:
             if (ch.length >= 12) {
-                uint32_t sid = 0; float dist = 30.0f;
+                uint32_t sid = 0; float dist = 30.0f; uint32_t target = 0;
                 std::memcpy(&sid, data, 4);
                 std::memcpy(&dist, data + 4, 4);
+                std::memcpy(&target, data + 8, 4);
                 std::lock_guard<std::mutex> lock(g_sv.mutex);
-                VoiceStreamInfo si{}; si.isLocal = true; si.distance = dist;
+                VoiceStreamInfo si{};
+                si.isLocal = true;
+                si.distance = dist;
+                si.targetId = target;
+                si.attach = (ch.packet == kCtrlCreateLStreamAtPlayer)  ? StreamAttach::Player :
+                            (ch.packet == kCtrlCreateLStreamAtVehicle) ? StreamAttach::Vehicle :
+                                                                         StreamAttach::Object;
+                si.hasPosition = false;
                 g_sv.streams[sid] = si;
             }
             break;
@@ -740,6 +1244,36 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 }
             }
             break;
+        case kCtrlSetStreamParameter:
+            if (ch.length >= 12) {
+                uint32_t sid = 0, param = 0; float val = 1.0f;
+                std::memcpy(&sid, data, 4);
+                std::memcpy(&param, data + 4, 4);
+                std::memcpy(&val, data + 8, 4);
+                if (param == kParamVolume) {
+                    std::lock_guard<std::mutex> lock(g_sv.mutex);
+                    auto it = g_sv.streams.find(sid);
+                    if (it != g_sv.streams.end()) {
+                        it->second.volume = std::max(0.0f, std::min(2.0f, val));
+                    }
+                }
+            }
+            break;
+        case kCtrlSlideStreamParameter:
+            if (ch.length >= 20) {
+                uint32_t sid = 0, param = 0; float endVal = 1.0f;
+                std::memcpy(&sid, data, 4);
+                std::memcpy(&param, data + 4, 4);
+                std::memcpy(&endVal, data + 12, 4);
+                if (param == kParamVolume) {
+                    std::lock_guard<std::mutex> lock(g_sv.mutex);
+                    auto it = g_sv.streams.find(sid);
+                    if (it != g_sv.streams.end()) {
+                        it->second.volume = std::max(0.0f, std::min(2.0f, endVal));
+                    }
+                }
+            }
+            break;
         case kCtrlDeleteStream:
             if (ch.length >= 4) {
                 uint32_t sid = 0; std::memcpy(&sid, data, 4);
@@ -761,10 +1295,36 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
 }
 
 void UpdateListener(float x, float y, float z) {
+    // Runs on the main game thread every frame: update listener coords, resolve attached
+    // entity world positions safely via SampWorldPools, and update active OpenAL source gains.
     std::lock_guard<std::mutex> lock(g_sv.mutex);
     g_sv.listenerX = x;
     g_sv.listenerY = y;
     g_sv.listenerZ = z;
+
+    EntityPosFn resolver = g_sv.entityPosFn;
+    if (resolver) {
+        for (auto &kv : g_sv.streams) {
+            VoiceStreamInfo &si = kv.second;
+            if (!si.isLocal) continue;
+            if (si.attach == StreamAttach::Player) {
+                si.hasPosition = resolver(EntityType::Player, si.targetId, si.x, si.y, si.z);
+            } else if (si.attach == StreamAttach::Vehicle) {
+                si.hasPosition = resolver(EntityType::Vehicle, si.targetId, si.x, si.y, si.z);
+            } else if (si.attach == StreamAttach::Object) {
+                si.hasPosition = resolver(EntityType::Object, si.targetId, si.x, si.y, si.z);
+            }
+        }
+    }
+
+    std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+    if (g_sv.alPlayInit) {
+        for (int i = 0; i < g_sv.alChannelCount; ++i) {
+            const auto &ch = g_sv.alChannels[i];
+            if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
+            alSourcef(ch.source, AL_GAIN, ComputeStreamGainLocked(ch.streamId));
+        }
+    }
 }
 
 void SetTalking(bool talking) {
