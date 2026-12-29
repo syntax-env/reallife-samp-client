@@ -25,6 +25,7 @@
 
 #include "Code/Animation/AnimManager.h"
 #include "Code/Animation/RpAnimBlend.h"
+#include "Code/Collision/ColModel.h"
 #include "Code/Control/carctrl.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/ModelIds.h"
@@ -361,7 +362,23 @@ static bool EnsureModelLoaded(int modelId, bool requireColModel = false) {
         return false;
     }
     if (requireColModel && !mi->HasColModel()) {
-        return false;
+        // Visual-only custom objects (e.g. garage marker model 15391 mn_deposit_anim)
+        // have a valid DFF/TXD/IFP but no .col entry. Attach a shared non-collidable
+        // bounding-box CColModel so CWorld::Add / GetBoundCentre never null-deref and
+        // the object renders normally in-world.
+        static CColModel s_fallbackVisualCol;
+        static bool s_fallbackColInited = false;
+        if (!s_fallbackColInited) {
+            s_fallbackColInited = true;
+            s_fallbackVisualCol.SetBoundBoxMin(CVector(-2.0f, -2.0f, -2.0f));
+            s_fallbackVisualCol.SetBoundBoxMax(CVector(2.0f, 2.0f, 2.0f));
+            s_fallbackVisualCol.SetBoundOffset(CVector(0.0f, 0.0f, 0.0f));
+            s_fallbackVisualCol.SetBoundRadius(3.5f);
+            s_fallbackVisualCol.m_hasCollisionVolumes = 0;
+            s_fallbackVisualCol.m_pColData = nullptr;
+        }
+        mi->SetColModel(&s_fallbackVisualCol, false);
+        POOL_LOGI("EnsureModelLoaded: attached fallback visual CColModel for model %d", modelId);
     }
     return true;
 }
