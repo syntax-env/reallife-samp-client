@@ -1036,41 +1036,136 @@ void Render3D() {
         }
     }
 
-    // 4. 3D Voice Range Ground Ring (FiveM / Reduto style, fades on range change & glows softly while talking)
+    // 4. 3D Voice Range Ring (elevated waist-height double-helix additive neon wave ring,
+    //    matching Berry Project / FiveM style with smooth radius/color transition across ranges)
     if (drawVoiceRing && CWorld::Players[0].pPed) {
         const CVector pp = CWorld::Players[0].pPed->GetPosition();
-        const float baseZ = pp.z - 0.90f;
-        const float topZ  = baseZ + 0.32f;
-        const float r = std::max(1.5f, std::min(120.0f, voiceRingR));
-        const float pulse = 0.88f + 0.12f * sinf((float)now * 5.0f);
-        const uint8_t aBase = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 165.0f * pulse)));
-        const uint8_t aLine = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 235.0f * pulse)));
+        const float targetR = std::max(1.2f, std::min(120.0f, voiceRingR));
 
-        constexpr int kSegs = 48;
-        RwIm3DVertex ribbon[(kSegs + 1) * 2];
-        RwIm3DVertex outline[kSegs + 1];
-        for (int s = 0; s <= kSegs; ++s) {
-            float ang = (float)s / (float)kSegs * 6.2831853f;
-            float px = pp.x + cosf(ang) * r;
-            float py = pp.y + sinf(ang) * r;
+        // Smooth radius & color interpolation when cycling voice levels
+        static float s_curR = 0.0f;
+        static float s_curCol[3] = {70.0f, 225.0f, 255.0f};
+        static double s_lastRingSec = 0.0;
+        float rDt = (s_lastRingSec > 0.0 && now > s_lastRingSec)
+                        ? std::min(0.05f, (float)(now - s_lastRingSec))
+                        : 0.016f;
+        s_lastRingSec = now;
+        if (s_curR < 0.5f) s_curR = targetR;
+        float rAlpha = 1.0f - expf(-10.0f * rDt);
+        s_curR += (targetR - s_curR) * rAlpha;
 
-            RwIm3DVertexSetPos(&ribbon[s * 2],     px, py, baseZ);
-            RwIm3DVertexSetRGBA(&ribbon[s * 2],    56, 232, 140, aBase);
-            RwIm3DVertexSetPos(&ribbon[s * 2 + 1], px, py, topZ);
-            RwIm3DVertexSetRGBA(&ribbon[s * 2 + 1], 56, 232, 140, 0);
-
-            RwIm3DVertexSetPos(&outline[s],  px, py, baseZ + 0.02f);
-            RwIm3DVertexSetRGBA(&outline[s], 92, 255, 175, aLine);
+        // Distinct vibrant neon palette by voice range tier
+        float tCol[3];
+        if (targetR <= 4.5f) {
+            tCol[0] = 235.0f; tCol[1] = 245.0f; tCol[2] = 255.0f; // Bright White / Silver (Whisper)
+        } else if (targetR <= 8.5f) {
+            tCol[0] = 70.0f;  tCol[1] = 225.0f; tCol[2] = 255.0f; // Cyan / Ice-Blue
+        } else if (targetR <= 14.5f) {
+            tCol[0] = 255.0f; tCol[1] = 215.0f; tCol[2] = 70.0f;  // Warm Yellow / Gold
+        } else if (targetR <= 22.5f) {
+            tCol[0] = 255.0f; tCol[1] = 105.0f; tCol[2] = 180.0f; // Pink / Rose
+        } else {
+            tCol[0] = 185.0f; tCol[1] = 110.0f; tCol[2] = 255.0f; // Purple / Violet (Shout)
         }
+        for (int c = 0; c < 3; ++c) {
+            s_curCol[c] += (tCol[c] - s_curCol[c]) * rAlpha;
+        }
+
+        const uint8_t cr = (uint8_t)std::max(0.0f, std::min(255.0f, s_curCol[0]));
+        const uint8_t cg = (uint8_t)std::max(0.0f, std::min(255.0f, s_curCol[1]));
+        const uint8_t cb = (uint8_t)std::max(0.0f, std::min(255.0f, s_curCol[2]));
+        // Near-white hot neon core tint
+        const uint8_t hr = (uint8_t)std::min(255, (int)cr + (255 - (int)cr) * 7 / 10);
+        const uint8_t hg = (uint8_t)std::min(255, (int)cg + (255 - (int)cg) * 7 / 10);
+        const uint8_t hb = (uint8_t)std::min(255, (int)cb + (255 - (int)cb) * 7 / 10);
+
+        const float centerZ = pp.z + 0.05f; // Floating waist-to-chest height
+        const float auraHalfH = 0.24f;
+        const float waveAmp = 0.085f;
+        const float waveCycles = (s_curR < 3.0f) ? 4.0f : ((s_curR < 10.0f) ? 6.0f : 10.0f);
+        const float flowPhase = (float)now * 2.2f;
+
+        const uint8_t aAura = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 115.0f)));
+        const uint8_t aGlow = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 175.0f)));
+        const uint8_t aCore = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 245.0f)));
+
+        constexpr int kSegs = 72;
+        RwIm3DVertex auraTop[(kSegs + 1) * 2];
+        RwIm3DVertex auraBot[(kSegs + 1) * 2];
+        RwIm3DVertex waveBandA[(kSegs + 1) * 2];
+        RwIm3DVertex waveBandB[(kSegs + 1) * 2];
+        RwIm3DVertex waveCoreA[kSegs + 1];
+        RwIm3DVertex waveCoreB[kSegs + 1];
+
+        for (int s = 0; s <= kSegs; ++s) {
+            float u = (float)s / (float)kSegs;
+            float ang = u * 6.2831853f;
+            float px = pp.x + cosf(ang) * s_curR;
+            float py = pp.y + sinf(ang) * s_curR;
+
+            // Soft vertical neon bloom aura (fades to 0 at top & bottom edges)
+            RwIm3DVertexSetPos(&auraTop[s * 2],     px, py, centerZ);
+            RwIm3DVertexSetRGBA(&auraTop[s * 2],    cr, cg, cb, aAura);
+            RwIm3DVertexSetPos(&auraTop[s * 2 + 1], px, py, centerZ + auraHalfH);
+            RwIm3DVertexSetRGBA(&auraTop[s * 2 + 1], cr, cg, cb, 0);
+
+            RwIm3DVertexSetPos(&auraBot[s * 2],     px, py, centerZ);
+            RwIm3DVertexSetRGBA(&auraBot[s * 2],    cr, cg, cb, aAura);
+            RwIm3DVertexSetPos(&auraBot[s * 2 + 1], px, py, centerZ - auraHalfH);
+            RwIm3DVertexSetRGBA(&auraBot[s * 2 + 1], cr, cg, cb, 0);
+
+            // Two intertwined 3D sine waves (180 deg out of phase -> double-helix silhouette)
+            float wA = sinf(ang * waveCycles + flowPhase) * waveAmp;
+            float wB = sinf(ang * waveCycles + flowPhase + 3.14159265f) * waveAmp;
+            constexpr float kBandHalf = 0.022f;
+
+            RwIm3DVertexSetPos(&waveBandA[s * 2],     px, py, centerZ + wA - kBandHalf);
+            RwIm3DVertexSetRGBA(&waveBandA[s * 2],    cr, cg, cb, aGlow);
+            RwIm3DVertexSetPos(&waveBandA[s * 2 + 1], px, py, centerZ + wA + kBandHalf);
+            RwIm3DVertexSetRGBA(&waveBandA[s * 2 + 1], cr, cg, cb, aGlow);
+
+            RwIm3DVertexSetPos(&waveBandB[s * 2],     px, py, centerZ + wB - kBandHalf);
+            RwIm3DVertexSetRGBA(&waveBandB[s * 2],    cr, cg, cb, aGlow);
+            RwIm3DVertexSetPos(&waveBandB[s * 2 + 1], px, py, centerZ + wB + kBandHalf);
+            RwIm3DVertexSetRGBA(&waveBandB[s * 2 + 1], cr, cg, cb, aGlow);
+
+            // Crisp near-white hot core lines along both intertwined waves
+            RwIm3DVertexSetPos(&waveCoreA[s],  px, py, centerZ + wA);
+            RwIm3DVertexSetRGBA(&waveCoreA[s], hr, hg, hb, aCore);
+            RwIm3DVertexSetPos(&waveCoreB[s],  px, py, centerZ + wB);
+            RwIm3DVertexSetRGBA(&waveCoreB[s], hr, hg, hb, aCore);
+        }
+
+        // Additive blending for authentic neon glow
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
-        if (RwIm3DTransform(ribbon, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+
+        if (RwIm3DTransform(auraTop, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
             RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
             RwIm3DEnd();
         }
-        if (RwIm3DTransform(outline, kSegs + 1, nullptr, rwIM3D_VERTEXRGBA)) {
+        if (RwIm3DTransform(auraBot, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+            RwIm3DEnd();
+        }
+        if (RwIm3DTransform(waveBandA, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+            RwIm3DEnd();
+        }
+        if (RwIm3DTransform(waveBandB, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+            RwIm3DEnd();
+        }
+        if (RwIm3DTransform(waveCoreA, kSegs + 1, nullptr, rwIM3D_VERTEXRGBA)) {
             RwIm3DRenderPrimitive(rwPRIMTYPEPOLYLINE);
             RwIm3DEnd();
         }
+        if (RwIm3DTransform(waveCoreB, kSegs + 1, nullptr, rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPEPOLYLINE);
+            RwIm3DEnd();
+        }
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
     }
 
     DefinedState();
