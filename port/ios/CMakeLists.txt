@@ -108,6 +108,7 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   "${ROOT}/port/samp/reallife/OmpCefCrypto.cpp"
   "${ROOT}/port/samp/reallife/OmpCefKcp.cpp"
   "${ROOT}/port/samp/reallife/OmpCefHandshake.cpp"
+  "${ROOT}/port/samp/reallife/VoiceAec.cpp"
   "${ROOT}/port/samp/reallife/SampVoiceClient.cpp"
 )
 

@@ -80,6 +80,7 @@ add_executable(gtasa
   "${ROOT}/port/samp/reallife/OmpCefCrypto.cpp"
   "${ROOT}/port/samp/reallife/OmpCefKcp.cpp"
   "${ROOT}/port/samp/reallife/OmpCefHandshake.cpp"
+  "${ROOT}/port/samp/reallife/VoiceAec.cpp"
   "${ROOT}/port/samp/reallife/SampVoiceClient.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefWebView2Win.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefOsrWin.cpp"

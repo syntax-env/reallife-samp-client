@@ -1,4 +1,5 @@
 #include "SampVoiceClient.h"
+#include "VoiceAec.h"
 
 #include <algorithm>
 #include <atomic>
@@ -572,10 +573,12 @@ static void ResetMicDspState() {
     g_sv.prevOutGain = 2.0f;
     g_sv.gateHangoverFrames = 0;
     g_sv.micAgcGain = 2.5f;
+    VoiceAec::Reset();
 }
 
 static void FeedFarEndVoicePcm(const int16_t *pcm, int count, float gain) {
     if (!pcm || count <= 0 || gain <= 0.005f) return;
+    VoiceAec::FeedFarEndMono48k(pcm, count, gain);
     double sumSq = 0.0;
     for (int i = 0; i < count; i += 2) {
         double s = (double)pcm[i] * (double)gain;
@@ -859,6 +862,13 @@ static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16
     ch.freeBuffers.pop_back();
 
     float g = std::max(0.0f, std::min(1.0f, gain));
+#if defined(__ANDROID__) || defined(__APPLE__)
+    // While holding PTT on mobile speakerphone, gently duck incoming voice to 0.45x (-7 dB)
+    // to break any residual speaker-to-mic double-talk feedback loop while keeping speakers audible.
+    if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
+        g *= 0.45f;
+    }
+#endif
     alSourcef(ch.source, AL_GAIN, g);
 
     // Duplicate mono to stereo (L=R) to bypass OpenAL's -3 dB mono-to-stereo pan law
@@ -1022,6 +1032,9 @@ static void PumpMicCapture() {
     }
     if (!haveFrame) return;
 
+    // 1. Real-time PBFDAF Acoustic Echo Cancellation + Residual Echo Suppression
+    VoiceAec::ProcessMicFrame48k(pcm, kFrameSamples);
+    // 2. HPF + adaptive noise gate + echo-safe AGC + soft-knee limiter
     ProcessMicPcm(pcm, kFrameSamples);
 
     uint8_t pktBuf[kMaxVoicePacketSize];
@@ -1548,7 +1561,13 @@ void UpdateListener(float x, float y, float z) {
         for (int i = 0; i < g_sv.alChannelCount; ++i) {
             const auto &ch = g_sv.alChannels[i];
             if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
-            alSourcef(ch.source, AL_GAIN, std::min(1.0f, ComputeStreamGainLocked(ch.streamId)));
+            float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
+#if defined(__ANDROID__) || defined(__APPLE__)
+            if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
+                g *= 0.45f;
+            }
+#endif
+            alSourcef(ch.source, AL_GAIN, g);
         }
     }
 }
@@ -1575,28 +1594,21 @@ bool IsServerMuted() { return g_sv.serverMuted.load(); }
 } // namespace SampVoiceClient
 
 extern "C" float SampVoice_GetGameAudioDuckFactor() {
+    // Keep GTA:SA SFX/game audio ON at full volume while talking (VoiceAec cancels speaker SFX bleed).
+    // Gently dip game audio to 0.75x only while another player is speaking so voices stay crisp over engines.
     const int64_t now = SampVoiceClient::NowMs();
     const bool connected = SampVoiceClient::g_sv.running.load(std::memory_order_relaxed) &&
                            SampVoiceClient::g_sv.connected.load(std::memory_order_relaxed);
     const bool activeRxVoice = connected &&
                                (now - SampVoiceClient::g_sv.farEndVoiceMs.load(std::memory_order_relaxed) <= 350) &&
                                (SampVoiceClient::g_sv.farEndVoiceRms.load(std::memory_order_relaxed) >= 150.0f);
-#if defined(__ANDROID__) || defined(__APPLE__)
-    const bool activeMic = connected &&
-                           !SampVoiceClient::g_sv.serverMuted.load(std::memory_order_relaxed) &&
-                           (SampVoiceClient::g_sv.talking.load(std::memory_order_relaxed) ||
-                            SampVoiceClient::g_sv.serverRecording.load(std::memory_order_relaxed));
-    const float target = activeMic ? 0.20f : (activeRxVoice ? 0.45f : 1.0f);
-#else
-    const float target = activeRxVoice ? 0.55f : 1.0f;
-#endif
+    const float target = activeRxVoice ? 0.75f : 1.0f;
     const int64_t prev = SampVoiceClient::g_sv.lastDuckUpdateMs.exchange(now, std::memory_order_relaxed);
     float cur = SampVoiceClient::g_sv.gameAudioDuck.load(std::memory_order_relaxed);
     if (prev > 0 && now > prev) {
         float dt = (float)(now - prev) * 0.001f;
         if (dt > 0.1f) dt = 0.1f;
-        // Fast ~100 ms duck-down when voice starts, smooth ~320 ms restore when voice stops
-        float rate = (target < cur) ? 14.0f : 4.5f;
+        float rate = (target < cur) ? 10.0f : 4.5f;
         float alpha = 1.0f - expf(-rate * dt);
         cur += (target - cur) * alpha;
         if (fabsf(cur - target) < 0.005f) cur = target;
@@ -1607,6 +1619,8 @@ extern "C" float SampVoice_GetGameAudioDuckFactor() {
 
 extern "C" void SampVoice_OnAndroidSpeakerMix(const short *stereoPcm, int frames) {
     if (!stereoPcm || frames <= 0) return;
+    // Feed exact 44.1 kHz mixed OpenAL speaker output (game SFX + all voices) to lock-free AEC reference
+    VoiceAec::FeedSpeakerStereo44k(stereoPcm, frames);
     double sumSq = 0.0;
     int count = 0;
     // Stride by 2 stereo frames for ultra-low overhead on real-time OpenSL audio thread
