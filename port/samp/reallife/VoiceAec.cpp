@@ -318,12 +318,13 @@ struct AecState {
         }
         Fft256(echoSpec, false);
 
-        const float minResGain = doubleTalk ? 0.22f : 0.04f;
+        const float minResGain = doubleTalk ? 0.25f : 0.04f;
+        const float invPartitions = 1.0f / (float)kPartitions;
         for (int k = 0; k < kBins; ++k) {
             float ePow = resSpec[k].r * resSpec[k].r + resSpec[k].i * resSpec[k].i;
             float yPow = (echoSpec[k].r * echoSpec[k].r + echoSpec[k].i * echoSpec[k].i) * leakEst;
-            // Also account for direct far-end leakage before filter fully converges
-            float refLeak = powerX[k] * (doubleTalk ? 0.004f : 0.015f);
+            // Normalized per-partition far-end leakage (only meaningful before filter converges)
+            float refLeak = (powerX[k] * invPartitions) * (doubleTalk ? 0.002f : 0.02f);
             float resEchoPow = farEndActive ? std::max(yPow, refLeak) : 0.0f;
 
             float g = 1.0f;
