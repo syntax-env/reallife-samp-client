@@ -1913,9 +1913,7 @@ static void DrawNametags() {
 
         // Obsidian glass name capsule
         const ImU32 pillBg = IM_COL32(10, 14, 21, a(168));
-        const ImU32 pillBorder = isSpeaking
-                                     ? IM_COL32(56, 232, 140, a((int)(185 + voiceLvl * 70)))
-                                     : IM_COL32(255, 255, 255, a(38));
+        const ImU32 pillBorder = IM_COL32(255, 255, 255, a(38));
         const float rounding = 5.5f * scale;
 
         // Soft drop shadow behind capsule
@@ -1928,7 +1926,7 @@ static void DrawNametags() {
                           ImVec2(pillX + pillW - 2.0f, pillY + pillH * 0.42f),
                           IM_COL32(255, 255, 255, a(14)), rounding * 0.7f);
         dl->AddRect(ImVec2(pillX, pillY), ImVec2(pillX + pillW, pillY + pillH),
-                    pillBorder, rounding, 0, (isSpeaking ? 1.35f : 1.0f) * scale);
+                    pillBorder, rounding, 0, 1.0f * scale);
 
         // Player name (SA-MP color with subtle drop shadow)
         uint8_t r = (e.rgbaColor >> 24) & 0xFF;
