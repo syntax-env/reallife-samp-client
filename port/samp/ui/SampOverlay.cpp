@@ -1817,6 +1817,42 @@ static void DrawChatWindow(float sw, float sh) {
     ImGui::PopStyleColor(2);
 }
 
+// Pure RenderWare/ImGui vector speaking icon (speaker cone + pulsing soundwave arcs)
+static void DrawVoiceSpeakerIcon(ImDrawList *dl, float cx, float cy, float level) {
+    const float r = 10.0f + level * 1.6f;
+    const ImU32 bgCol = IM_COL32(10, 14, 18, 205);
+    const ImU32 ringCol = IM_COL32(56, 232, 140, (int)(170 + level * 85));
+    const ImU32 iconCol = IM_COL32(72, 245, 152, 255);
+
+    // Subtle outer pulse glow scaled by live voice loudness
+    if (level > 0.12f) {
+        dl->AddCircle(ImVec2(cx, cy), r + 2.0f + level * 3.0f,
+                      IM_COL32(56, 232, 140, (int)(45 + level * 80)), 20, 1.5f);
+    }
+    dl->AddCircleFilled(ImVec2(cx, cy), r, bgCol, 20);
+    dl->AddCircle(ImVec2(cx, cy), r, ringCol, 20, 1.3f);
+
+    // Speaker body (small rectangle on left) + cone (trapezoid/triangle)
+    dl->AddRectFilled(ImVec2(cx - 5.5f, cy - 2.3f), ImVec2(cx - 2.6f, cy + 2.3f), iconCol, 0.8f);
+    ImVec2 cone[4] = {
+        ImVec2(cx - 2.8f, cy - 2.3f),
+        ImVec2(cx + 0.6f, cy - 4.8f),
+        ImVec2(cx + 0.6f, cy + 4.8f),
+        ImVec2(cx - 2.8f, cy + 2.3f),
+    };
+    dl->AddConvexPolyFilled(cone, 4, iconCol);
+
+    // 1 to 2 live soundwave arcs reacting to voice level
+    constexpr float kArcMin = -0.68f;
+    constexpr float kArcMax =  0.68f;
+    dl->PathArcTo(ImVec2(cx + 0.4f, cy), 3.2f, kArcMin, kArcMax, 8);
+    dl->PathStroke(iconCol, 0, 1.4f);
+    if (level > 0.22f) {
+        dl->PathArcTo(ImVec2(cx + 0.4f, cy), 5.6f, kArcMin, kArcMax, 10);
+        dl->PathStroke(IM_COL32(72, 245, 152, (int)(130 + level * 125)), 0, 1.4f);
+    }
+}
+
 static void DrawNametags() {
     if (g_nametagCount <= 0) return;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
@@ -1824,6 +1860,15 @@ static void DrawNametags() {
 
     for (int i = 0; i < g_nametagCount; ++i) {
         const SampNametagEntry &e = g_nametags[i];
+        const float voiceLvl = SampVoiceClient::GetRemoteVoiceLevel(e.playerId);
+
+        if (!e.showNametag) {
+            if (voiceLvl > 0.02f) {
+                DrawVoiceSpeakerIcon(dl, e.screenX, e.screenY - 26.0f, voiceLvl);
+            }
+            continue;
+        }
+
         char label[64];
         snprintf(label, sizeof(label), "%s (%u)", e.name[0] ? e.name : "Player", e.playerId);
 
@@ -1839,6 +1884,10 @@ static void DrawNametags() {
 
         dl->AddText(ImVec2(tx + 1.0f, ty + 1.0f), shadowCol, label);
         dl->AddText(ImVec2(tx, ty), textCol, label);
+
+        if (voiceLvl > 0.02f) {
+            DrawVoiceSpeakerIcon(dl, tx - 14.0f, ty + textSz.y * 0.5f, voiceLvl);
+        }
 
         // Health bar
         float barW = 54.0f;

@@ -786,23 +786,13 @@ void ApplyVoiceLipSyncOnPed(void *pedPtr) {
     RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!mats) return;
 
-    // Smooth time phase for natural syllable rhythm + subtle conversational head emphasis
+    // Smooth time phase for natural syllable rhythm on artist-rigged jaw meshes
     using namespace std::chrono;
     double tSec = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count() * 0.001;
     float phase = (float)tSec + (float)(slot * 1.37f);
 
-    // 1. Subtle audio-driven head emphasis on BONETAG_HEAD (5) so talking is visible at 3-5m RP distance
-    int headIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_HEAD);
-    if (headIdx >= 0) {
-        static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f}; // pitch nod
-        static const RwV3d kLocalX = {1.0f, 0.0f, 0.0f}; // slight yaw turn
-        float nodDeg = cur * (3.2f + 2.8f * sinf(phase * 9.5f));
-        float yawDeg = cur * (2.5f * sinf(phase * 4.7f));
-        RwMatrixRotate(&mats[headIdx], &kLocalZ, nodDeg, rwCOMBINEPRECONCAT);
-        RwMatrixRotate(&mats[headIdx], &kLocalX, yawDeg, rwCOMBINEPRECONCAT);
-    }
-
-    // 2. Audio-driven jaw opening on BONETAG_JAW (8) around local Z (ear-to-ear) hinge axis
+    // Audio-driven jaw opening on BONETAG_JAW (8) around local Z (ear-to-ear) hinge axis.
+    // Only affects meshes with real Jaw weights (stock GTA:SA skins & artist-rigged heads).
     int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
     if (jawIdx >= 0) {
         static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f};

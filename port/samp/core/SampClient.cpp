@@ -4434,9 +4434,13 @@ static void OnGameProcess() {
         }
     }
 
-    // Project 3D nametags & 3D text labels
+    // Project 3D nametags & 3D text labels (always gather head positions so 3D voice icon
+    // still renders above speaking players even when the server hides default SA-MP nametags).
     SampNametagEntry nametags[64];
-    int ntCount = g_showPlayerTags ? SampWorldPools::GatherNametags(nametags, 64, g_nameTagDrawDist, g_nameTagLOS) : 0;
+    int ntCount = SampWorldPools::GatherNametags(nametags, 64, g_nameTagDrawDist, g_nameTagLOS);
+    for (int i = 0; i < ntCount; ++i) {
+        nametags[i].showNametag = g_showPlayerTags;
+    }
     SampOverlay::SetNametags(nametags, ntCount);
 
     SampTextLabel3DEntry labels3D[64];
