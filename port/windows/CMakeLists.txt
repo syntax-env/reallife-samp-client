@@ -151,6 +151,7 @@ target_link_libraries(gtasa PRIVATE
   ${OPENAL_LIBRARIES}
   pthread
   ws2_32
+  winhttp
   winmm
   ole32
   dwmapi
