@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 45
 
     steps:
@@ -76,7 +76,7 @@ jobs:
             fi
           fi
           if [[ -z "${BUILD_NUM}" ]]; then
-            BUILD_NUM="11"
+            BUILD_NUM="12"
           fi
           echo "Building iOS IPA version=${APP_VER} (build ${BUILD_NUM})"
           cmake -S port/ios -B build/ios-arm64 -G Ninja \
