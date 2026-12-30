@@ -984,99 +984,6 @@ RpAtomic* GrabFirstAtomicCallback(RpAtomic* atomic, void* data) {
     return atomic;
 }
 
-// Auto-injects smooth BONETAG_JAW (bone index 6) weights onto lower-jaw/chin vertices
-// for OutfitSystem head DFFs that were exported with 100% BONETAG_HEAD (index 5) weights.
-// If the artist already weighted bone 6, this is a no-op.
-static void EnsureHeadJawSkinWeights(RpGeometry* geom, const std::string& keyLower) {
-    if (!geom || !geom->morphTarget || !geom->morphTarget[0].verts) return;
-    if (keyLower.find("head") == std::string::npos || keyLower.find("hair") != std::string::npos) return;
-    RpSkin* skin = RpSkinGeometryGetSkin(geom);
-    if (!skin || RpSkinIsSplit(skin)) return;
-    if (RpSkinGetNumBones(skin) < 7) return;
-
-    const int numVerts = geom->numVertices;
-    if (numVerts <= 0) return;
-
-    auto* indices = const_cast<RwUInt32*>(RpSkinGetVertexBoneIndices(skin));
-    auto* weights = const_cast<RwMatrixWeights*>(RpSkinGetVertexBoneWeights(skin));
-    if (!indices || !weights) return;
-
-    constexpr uint32_t kHeadBoneIdx = 5; // BONETAG_HEAD
-    constexpr uint32_t kJawBoneIdx  = 6; // BONETAG_JAW (ID 8)
-
-    // Check if artist already weighted BONETAG_JAW
-    for (int i = 0; i < numVerts; ++i) {
-        uint32_t idx = indices[i];
-        const RwMatrixWeights& w = weights[i];
-        if (((idx & 0xFFu) == kJawBoneIdx && w.w0 > 0.05f) ||
-            (((idx >> 8) & 0xFFu) == kJawBoneIdx && w.w1 > 0.05f) ||
-            (((idx >> 16) & 0xFFu) == kJawBoneIdx && w.w2 > 0.05f) ||
-            (((idx >> 24) & 0xFFu) == kJawBoneIdx && w.w3 > 0.05f)) {
-            return;
-        }
-    }
-
-    const RwV3d* verts = geom->morphTarget[0].verts;
-    float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
-    for (int i = 0; i < numVerts; ++i) {
-        if ((indices[i] & 0xFFu) == kHeadBoneIdx && weights[i].w0 > 0.5f) {
-            minX = std::min(minX, verts[i].x);
-            maxX = std::max(maxX, verts[i].x);
-            minY = std::min(minY, verts[i].y);
-            maxY = std::max(maxY, verts[i].y);
-        }
-    }
-    const float spanX = maxX - minX;
-    const float spanY = maxY - minY;
-    if (spanX < 0.08f || spanY < 0.05f) return;
-
-    int modified = 0;
-    for (int i = 0; i < numVerts; ++i) {
-        uint32_t idx = indices[i];
-        if ((idx & 0xFFu) != kHeadBoneIdx || weights[i].w0 < 0.5f) continue;
-
-        // Normalized head coordinates: nx=0 (neck) -> 1 (crown), ny=0 (back) -> 1 (nose/chin front)
-        float nx = (verts[i].x - minX) / spanX;
-        float ny = (verts[i].y - minY) / spanY;
-        if (nx < 0.12f || nx > 0.45f || ny < 0.48f) continue;
-
-        // Smooth bell curve centered on lower lip & chin (nx ~ 0.28, front face ny > 0.55)
-        float wx = 0.0f;
-        if (nx < 0.28f) {
-            wx = (nx - 0.12f) / 0.16f;
-        } else {
-            wx = (0.45f - nx) / 0.17f;
-        }
-        wx = std::max(0.0f, std::min(1.0f, wx));
-        float wy = std::max(0.0f, std::min(1.0f, (ny - 0.48f) / 0.30f));
-        float jawFrac = wx * wy * 0.85f;
-        if (jawFrac < 0.03f) continue;
-
-        RwMatrixWeights& w = weights[i];
-        float jawW = w.w0 * jawFrac;
-        w.w0 -= jawW;
-
-        // Place jaw weight into first unused slot (usually slot 1)
-        if (w.w1 < 0.001f) {
-            w.w1 = jawW;
-            indices[i] = (idx & 0xFFFF00FFu) | (kJawBoneIdx << 8);
-        } else if (w.w2 < 0.001f) {
-            w.w2 = jawW;
-            indices[i] = (idx & 0xFF00FFFFu) | (kJawBoneIdx << 16);
-        } else if (w.w3 < 0.001f) {
-            w.w3 = jawW;
-            indices[i] = (idx & 0x00FFFFFFu) | (kJawBoneIdx << 24);
-        } else {
-            w.w0 += jawW; // all 4 slots occupied, revert safely
-            continue;
-        }
-        modified++;
-    }
-    if (modified > 0) {
-        FLog("OutfitSystem: auto-rigged %d jaw vertices on '%s' for voice lip-sync", modified, keyLower.c_str());
-    }
-}
-
 CachedClump* GetCachedClump(const std::string& relPath) {
     std::string key = ToLower(relPath);
     auto it = g_clumpCache.find(key);
@@ -1132,9 +1039,6 @@ CachedClump* GetCachedClump(const std::string& relPath) {
             entry.origFrame = reinterpret_cast<RwFrame*>(entry.atomic->object.object.parent);
             entry.isSkinned = (entry.atomic->geometry &&
                                RpSkinGeometryGetSkin(entry.atomic->geometry) != nullptr);
-            if (entry.isSkinned) {
-                EnsureHeadJawSkinWeights(entry.atomic->geometry, key);
-            }
         }
     }
 
