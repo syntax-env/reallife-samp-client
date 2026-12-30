@@ -2469,6 +2469,7 @@ static void DrawGameText(float sw, float sh) {
 #if defined(GTASA_WINDOWS) || defined(_WIN32)
 static char g_dvcToastText[256] = {};
 static float g_dvcToastTimer = 0.0f;
+static bool g_dvcHasMembers = false;
 
 static void ShowDvcToast(const char *msg, float seconds = 5.0f) {
     if (!msg) return;
@@ -2552,12 +2553,14 @@ static void DrawDiscordVcOverlay(float sw, float sh) {
         dl->AddText(font, fSize, ImVec2(x + padX, y + padY), IM_COL32(255, 255, 255, a), g_dvcToastText);
     }
 
+    g_dvcHasMembers = false;
     DiscordRpc::VoiceOverlayConfig cfg = DiscordRpc::GetVoiceOverlayConfig();
     if (!cfg.enabled) return;
 
     DiscordRpc::VoiceMember members[DiscordRpc::kMaxVoiceMembers];
     int count = DiscordRpc::GetVoiceMembers(members, cfg.maxUsers);
     if (count <= 0) return;
+    g_dvcHasMembers = true;
 
     const float uiScale = (sh / 720.0f) * cfg.scale;
     const float avatarSize = 34.0f * uiScale;
@@ -3750,6 +3753,11 @@ void Render(int screenWidth, int screenHeight) {
 
     bool imguiOnTop = g_dialog.active || g_chatInputOpen || g_scoreboardOpen || g_objEdit.active ||
                       SampPauseMenu::IsOpen();
+#if defined(GTASA_WINDOWS) || defined(_WIN32)
+    if (g_dvcToastTimer > 0.0f || g_dvcHasMembers) {
+        imguiOnTop = true;
+    }
+#endif
     if (imguiOnTop) {
         SampHook_OnRenderCef2D(screenWidth, screenHeight);
         RenderDrawDataRW(ImGui::GetDrawData());

@@ -968,6 +968,28 @@ static void WorkerLoop() {
         }
 
         auto now = std::chrono::steady_clock::now();
+        if (g_forceAuthReq.exchange(false)) {
+            LoadDiscordVcIni(cfgCopy, g_appId);
+            if (!cfgCopy.enabled) {
+                cfgCopy.enabled = true;
+                SaveDiscordVcIni(cfgCopy);
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_mtx);
+                g_vcCfg = cfgCopy;
+            }
+            vcAuthenticated = false;
+            authInFlight = false;
+            triedRefresh = false;
+            if (pipe == INVALID_HANDLE_VALUE) {
+                lastRetry = now - std::chrono::seconds(10);
+                std::lock_guard<std::mutex> lock(g_mtx);
+                g_vcStatus = "Searching for Discord Desktop...";
+            } else {
+                startVcAuth(cfgCopy, true);
+            }
+        }
+
         if (pipe == INVALID_HANDLE_VALUE) {
             if (!appId.empty() &&
                 std::chrono::duration_cast<std::chrono::seconds>(now - lastRetry).count() >= 5) {
@@ -977,6 +999,9 @@ static void WorkerLoop() {
                     lastSentVer = 0;
                     std::lock_guard<std::mutex> lock(g_mtx);
                     g_vcStatus = "Connected to Discord IPC";
+                } else {
+                    std::lock_guard<std::mutex> lock(g_mtx);
+                    g_vcStatus = "Discord Desktop not detected (open Discord)";
                 }
             }
         } else {
@@ -1160,23 +1185,6 @@ static void WorkerLoop() {
             }
 
             if (pipe == INVALID_HANDLE_VALUE) continue;
-
-            if (g_forceAuthReq.exchange(false)) {
-                // Reload INI so edits to client_secret take effect without restarting gtasa.exe
-                LoadDiscordVcIni(cfgCopy, g_appId);
-                if (!cfgCopy.enabled) {
-                    cfgCopy.enabled = true;
-                    SaveDiscordVcIni(cfgCopy);
-                }
-                {
-                    std::lock_guard<std::mutex> lock(g_mtx);
-                    g_vcCfg = cfgCopy;
-                }
-                vcAuthenticated = false;
-                authInFlight = false;
-                triedRefresh = false;
-                startVcAuth(cfgCopy, true);
-            }
 
             bool needSend = handshakeReady &&
                             ((snap.version != lastSentVer) ||
