@@ -1723,6 +1723,8 @@ bool GetLocalVoiceRange(float &outRadius, float &outAlpha) {
     outAlpha = 0.0f;
     if (!g_sv.connected.load(std::memory_order_relaxed)) return false;
 
+    // Only display the 3D voice range ring briefly (~1.8s) when the player changes voice distance,
+    // NOT every time they hold PTT (B / Mic) to talk.
     float alpha = 0.0f;
     int64_t changedMs = g_sv.voiceRangeChangedMs.load(std::memory_order_relaxed);
     if (changedMs > 0) {
@@ -1736,11 +1738,6 @@ bool GetLocalVoiceRange(float &outRadius, float &outAlpha) {
                 alpha = 1.0f - (float)(age - 1150) / 650.0f;
             }
         }
-    }
-    // Also show a subtle ground ring while actively holding PTT so players can see their reach
-    if (!g_sv.serverMuted.load(std::memory_order_relaxed) &&
-        (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed))) {
-        alpha = std::max(alpha, 0.32f);
     }
     outAlpha = std::max(0.0f, std::min(1.0f, alpha));
     return outAlpha > 0.01f;
