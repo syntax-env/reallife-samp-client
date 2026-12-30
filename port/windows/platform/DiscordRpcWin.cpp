@@ -1326,7 +1326,10 @@ VoiceOverlayConfig GetVoiceOverlayConfig() {
 
 bool ToggleVoiceOverlay() {
     std::lock_guard<std::mutex> lock(g_mtx);
-    g_vcCfg.enabled = !g_vcCfg.enabled;
+    bool wasEnabled = g_vcCfg.enabled;
+    // Reload INI first so any edits to client_secret/pos made while running are preserved
+    LoadDiscordVcIni(g_vcCfg, g_appId);
+    g_vcCfg.enabled = !wasEnabled;
     SaveDiscordVcIni(g_vcCfg);
     return g_vcCfg.enabled;
 }
