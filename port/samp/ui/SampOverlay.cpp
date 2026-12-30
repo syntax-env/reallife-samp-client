@@ -1817,41 +1817,42 @@ static void DrawChatWindow(float sw, float sh) {
     ImGui::PopStyleColor(2);
 }
 
-// Pure RenderWare/ImGui vector speaking icon (speaker cone + pulsing soundwave arcs)
+// Pure RenderWare/ImGui vector pulsing microphone icon (mic capsule + cradle + live pulse rings)
 static void DrawVoiceSpeakerIcon(ImDrawList *dl, float cx, float cy, float level, float scale = 1.0f, float alphaMul = 1.0f) {
-    const float r = (9.5f + level * 1.4f) * scale;
+    const float r = (10.0f + level * 1.6f) * scale;
     const auto a = [&](int v) -> int { return std::max(0, std::min(255, (int)(v * alphaMul))); };
-    const ImU32 bgCol = IM_COL32(10, 15, 22, a(215));
-    const ImU32 ringCol = IM_COL32(56, 232, 140, a((int)(180 + level * 75)));
-    const ImU32 iconCol = IM_COL32(76, 248, 158, a(255));
+    const ImU32 bgCol = IM_COL32(10, 15, 22, a(220));
+    const ImU32 ringCol = IM_COL32(56, 232, 140, a((int)(185 + level * 70)));
+    const ImU32 iconCol = IM_COL32(82, 250, 162, a(255));
 
-    if (level > 0.10f) {
-        dl->AddCircle(ImVec2(cx, cy), r + (2.0f + level * 3.2f) * scale,
-                      IM_COL32(56, 232, 140, a((int)(45 + level * 85))), 20, 1.4f * scale);
+    // Dual pulsing outer glow rings driven by live voice loudness
+    if (level > 0.08f) {
+        dl->AddCircle(ImVec2(cx, cy), r + (2.0f + level * 3.8f) * scale,
+                      IM_COL32(56, 232, 140, a((int)(55 + level * 95))), 24, 1.5f * scale);
     }
-    dl->AddCircleFilled(ImVec2(cx, cy), r, bgCol, 20);
-    dl->AddCircle(ImVec2(cx, cy), r, ringCol, 20, 1.25f * scale);
+    if (level > 0.35f) {
+        dl->AddCircle(ImVec2(cx, cy), r + (4.5f + level * 5.2f) * scale,
+                      IM_COL32(56, 232, 140, a((int)(25 + level * 55))), 24, 1.1f * scale);
+    }
+    dl->AddCircleFilled(ImVec2(cx, cy), r, bgCol, 24);
+    dl->AddCircle(ImVec2(cx, cy), r, ringCol, 24, 1.3f * scale);
 
-    // Speaker body + cone
-    dl->AddRectFilled(ImVec2(cx - 5.2f * scale, cy - 2.1f * scale),
-                      ImVec2(cx - 2.4f * scale, cy + 2.1f * scale), iconCol, 0.8f);
-    ImVec2 cone[4] = {
-        ImVec2(cx - 2.6f * scale, cy - 2.1f * scale),
-        ImVec2(cx + 0.5f * scale, cy - 4.5f * scale),
-        ImVec2(cx + 0.5f * scale, cy + 4.5f * scale),
-        ImVec2(cx - 2.6f * scale, cy + 2.1f * scale),
-    };
-    dl->AddConvexPolyFilled(cone, 4, iconCol);
+    // Microphone capsule (rounded pill centered slightly above midpoint)
+    const float capW = 2.3f * scale;
+    const float capTop = cy - 5.4f * scale;
+    const float capBot = cy + 0.6f * scale;
+    dl->AddRectFilled(ImVec2(cx - capW, capTop), ImVec2(cx + capW, capBot), iconCol, capW);
 
-    // 1-2 live soundwave arcs reacting to voice level
-    constexpr float kArcMin = -0.68f;
-    constexpr float kArcMax =  0.68f;
-    dl->PathArcTo(ImVec2(cx + 0.4f * scale, cy), 3.0f * scale, kArcMin, kArcMax, 8);
+    // U-shaped mic cradle arc around lower half of capsule
+    constexpr float kArcStart = 0.20f;
+    constexpr float kArcEnd   = 3.14159265f - 0.20f;
+    dl->PathArcTo(ImVec2(cx, cy - 1.2f * scale), 4.0f * scale, kArcStart, kArcEnd, 12);
     dl->PathStroke(iconCol, 0, 1.35f * scale);
-    if (level > 0.22f) {
-        dl->PathArcTo(ImVec2(cx + 0.4f * scale, cy), 5.3f * scale, kArcMin, kArcMax, 10);
-        dl->PathStroke(IM_COL32(76, 248, 158, a((int)(135 + level * 120))), 0, 1.35f * scale);
-    }
+
+    // Mic stem + base
+    dl->AddLine(ImVec2(cx, cy + 2.8f * scale), ImVec2(cx, cy + 5.2f * scale), iconCol, 1.35f * scale);
+    dl->AddLine(ImVec2(cx - 2.6f * scale, cy + 5.2f * scale),
+                ImVec2(cx + 2.6f * scale, cy + 5.2f * scale), iconCol, 1.4f * scale);
 }
 
 static void DrawNametags() {
@@ -1861,14 +1862,20 @@ static void DrawNametags() {
     if (!dl || !font) return;
 
     const float baseFontSize = ImGui::GetFontSize();
+#if defined(__ANDROID__) || defined(__APPLE__)
+    const float sh = ImGui::GetIO().DisplaySize.y;
+    const float platformScale = std::max(1.20f, std::min(1.55f, (sh / 1080.0f) * 1.34f));
+#else
+    const float platformScale = 1.0f;
+#endif
 
     for (int i = 0; i < g_nametagCount; ++i) {
         const SampNametagEntry &e = g_nametags[i];
         const float voiceLvl = SampVoiceClient::GetRemoteVoiceLevel(e.playerId);
         const bool isSpeaking = (voiceLvl > 0.02f);
 
-        // Smooth distance-based scale & gentle far-edge alpha fade
-        const float scale = std::max(0.76f, std::min(1.04f, 1.04f - e.distance * 0.0085f));
+        // Smooth distance-based scale (DPI-boosted on mobile phones) & gentle far-edge alpha fade
+        const float scale = std::max(0.76f, std::min(1.04f, 1.04f - e.distance * 0.0085f)) * platformScale;
         const float alphaMul = (e.distance > 28.0f)
                                    ? std::max(0.35f, 1.0f - (e.distance - 28.0f) / 35.0f)
                                    : 1.0f;
