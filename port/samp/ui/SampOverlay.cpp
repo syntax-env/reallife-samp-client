@@ -831,6 +831,46 @@ static void DrawVoiceMicHud(float sw, float sh) {
                  ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
                  IM_COL32(255, 255, 255, 255));
 
+    // Live 5-bar local mic equalizer + voice range tag right below the mic icon while talking
+    if (talking && !muted && !editing) {
+        const float lvl = SampVoiceClient::GetLocalVoiceLevel();
+        float rangeM = 15.0f, rangeA = 0.0f;
+        SampVoiceClient::GetLocalVoiceRange(rangeM, rangeA);
+
+        const float eqW = std::max(34.0f, drawSz * 0.72f);
+        const float eqH = 11.0f;
+        const float eqX = g_voiceMicHud.cx - eqW * 0.5f;
+        const float eqY = pMax.y + 4.0f;
+
+        dl->AddRectFilled(ImVec2(eqX - 4.0f, eqY - 2.0f), ImVec2(eqX + eqW + 4.0f, eqY + eqH + 2.0f),
+                          IM_COL32(10, 14, 21, 185), 4.0f);
+        static constexpr float kBarWeights[5] = {0.55f, 0.85f, 1.0f, 0.82f, 0.58f};
+        const float bw = (eqW - 8.0f) / 5.0f;
+        const float tNow = (float)ImGui::GetTime();
+        for (int b = 0; b < 5; ++b) {
+            float wave = 0.78f + 0.22f * sinf(tNow * 14.0f + (float)b * 1.35f);
+            float hFrac = std::max(0.18f, std::min(1.0f, lvl * kBarWeights[b] * wave + 0.14f));
+            float bh = eqH * hFrac;
+            float bx0 = eqX + (float)b * (bw + 2.0f);
+            float by0 = eqY + (eqH - bh);
+            ImU32 barCol = (lvl > 0.05f) ? IM_COL32(72, 248, 158, 245) : IM_COL32(110, 145, 130, 165);
+            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + bw, eqY + eqH), barCol, 1.5f);
+        }
+
+        // Tiny voice range tag ("15m") below equalizer
+        char rBuf[16];
+        snprintf(rBuf, sizeof(rBuf), "%.0fm", rangeM);
+        ImFont *fnt = ImGui::GetFont();
+        if (fnt) {
+            float fSz = ImGui::GetFontSize() * 0.75f;
+            ImVec2 rSz = fnt->CalcTextSizeA(fSz, FLT_MAX, 0.0f, rBuf);
+            float rx = g_voiceMicHud.cx - rSz.x * 0.5f;
+            float ry = eqY + eqH + 3.0f;
+            dl->AddText(fnt, fSz, ImVec2(rx + 1.0f, ry + 1.0f), IM_COL32(0, 0, 0, 200), rBuf);
+            dl->AddText(fnt, fSz, ImVec2(rx, ry), IM_COL32(175, 245, 210, 235), rBuf);
+        }
+    }
+
     // Real-time Edit Mode overlay: selection guide around icon + live Size / X / Y panel
     g_voiceMicHud.panelOpen = false;
     if (editing) {
@@ -1891,11 +1931,13 @@ static void DrawNametags() {
         const char *nameStr = e.name[0] ? e.name : "Player";
         char idStr[16];
         snprintf(idStr, sizeof(idStr), "ID %u", (unsigned)e.playerId);
+        const char *statusStr = e.isDead ? "INJURED" : (e.isAfk ? "AFK" : nullptr);
 
         const float nameFontSz = baseFontSize * scale;
         const float idFontSz   = baseFontSize * scale * 0.80f;
         ImVec2 nameSz = font->CalcTextSizeA(nameFontSz, FLT_MAX, 0.0f, nameStr);
         ImVec2 idSz   = font->CalcTextSizeA(idFontSz,   FLT_MAX, 0.0f, idStr);
+        ImVec2 stSz   = statusStr ? font->CalcTextSizeA(idFontSz, FLT_MAX, 0.0f, statusStr) : ImVec2(0, 0);
 
         const float padX = 7.0f * scale;
         const float padY = 3.5f * scale;
@@ -1904,8 +1946,10 @@ static void DrawNametags() {
         const float gapNameId = 5.5f * scale;
         const float idBadgeW = idSz.x + idPadX * 2.0f;
         const float idBadgeH = idSz.y + idPadY * 2.0f;
+        const float stBadgeW = statusStr ? (stSz.x + idPadX * 2.0f) : 0.0f;
+        const float gapIdSt  = statusStr ? (4.0f * scale) : 0.0f;
 
-        const float pillW = padX + nameSz.x + gapNameId + idBadgeW + padX;
+        const float pillW = padX + nameSz.x + gapNameId + idBadgeW + gapIdSt + stBadgeW + padX;
         const float pillH = std::max(nameSz.y, idBadgeH) + padY * 2.0f;
 
         // Health + Armour bars layout below the name capsule
@@ -1955,6 +1999,16 @@ static void DrawNametags() {
         dl->AddText(font, idFontSz, ImVec2(idBoxX + idPadX, idBoxY + idPadY),
                     isSpeaking ? IM_COL32(195, 255, 222, a(255)) : IM_COL32(205, 218, 235, a(235)), idStr);
 
+        // Optional AFK (amber) or INJURED (crimson) status pill
+        if (statusStr) {
+            const float stBoxX = idBoxX + idBadgeW + gapIdSt;
+            const ImU32 stBg = e.isDead ? IM_COL32(165, 32, 42, a(190)) : IM_COL32(180, 125, 24, a(185));
+            const ImU32 stFg = e.isDead ? IM_COL32(255, 210, 215, a(255)) : IM_COL32(255, 240, 195, a(255));
+            dl->AddRectFilled(ImVec2(stBoxX, idBoxY), ImVec2(stBoxX + stBadgeW, idBoxY + idBadgeH),
+                              stBg, 3.5f * scale);
+            dl->AddText(font, idFontSz, ImVec2(stBoxX + idPadX, idBoxY + idPadY), stFg, statusStr);
+        }
+
         // Live pulsing speaking icon badge cleanly anchored to the left of the capsule
         if (isSpeaking) {
             DrawVoiceSpeakerIcon(dl, pillX - 13.0f * scale, pillY + pillH * 0.5f, voiceLvl, scale, alphaMul);
@@ -1991,8 +2045,13 @@ static void DrawNametags() {
             curBarY += barH + barGap;
         }
 
-        // Health bar (rich crimson -> coral red, shifts warm amber when low)
-        const float hpFrac = std::max(0.0f, std::min(1.0f, e.health / 100.0f));
+        // Health bar (rich crimson -> coral red, shifts warm amber + subtle pulse glow when < 25% HP)
+        const float hpFrac = e.isDead ? 0.0f : std::max(0.0f, std::min(1.0f, e.health / 100.0f));
+        if (!e.isDead && hpFrac < 0.25f) {
+            float hpPulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 7.0f);
+            dl->AddRect(ImVec2(bx - 2.0f, curBarY - 2.0f), ImVec2(bx + barW + 2.0f, curBarY + barH + 2.0f),
+                        IM_COL32(255, 70, 55, a((int)(85 + hpPulse * 145))), barH * 0.6f, 0, 1.4f * scale);
+        }
         const ImU32 hpLeft  = (hpFrac < 0.35f) ? IM_COL32(215, 70, 35, a(245)) : IM_COL32(195, 38, 52, a(245));
         const ImU32 hpRight = (hpFrac < 0.35f) ? IM_COL32(255, 145, 55, a(250)) : IM_COL32(248, 82, 92, a(250));
         drawBar(bx, curBarY, barW, barH, hpFrac, hpLeft, hpRight, IM_COL32(55, 18, 22, a(205)));

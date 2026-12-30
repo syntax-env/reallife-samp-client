@@ -942,8 +942,12 @@ void Render3D() {
     std::lock_guard<std::mutex> lk(g_fxMutex);
     const double now = NowSec();
 
-    bool anyWork = false;
-    for (int i = 0; i < kMaxZones; ++i) if (g_zones[i].active) { anyWork = true; break; }
+    float voiceRingR = 0.0f, voiceRingAlpha = 0.0f;
+    const bool drawVoiceRing = SampVoiceClient::GetLocalVoiceRange(voiceRingR, voiceRingAlpha) &&
+                               (CWorld::Players[0].pPed != nullptr);
+
+    bool anyWork = drawVoiceRing;
+    for (int i = 0; i < kMaxZones && !anyWork; ++i) if (g_zones[i].active) { anyWork = true; break; }
     if (!anyWork) {
         for (int i = 0; i < kMaxBursts; ++i) if (g_bursts[i].active) { anyWork = true; break; }
     }
@@ -1028,6 +1032,43 @@ void Render3D() {
         SetIm3DVert(line[1], tr.hx, tr.hy, tr.hz, col);
         if (RwIm3DTransform(line, 2, nullptr, rwIM3D_VERTEXRGBA)) {
             RwIm3DRenderPrimitive(rwPRIMTYPELINELIST);
+            RwIm3DEnd();
+        }
+    }
+
+    // 4. 3D Voice Range Ground Ring (FiveM / Reduto style, fades on range change & glows softly while talking)
+    if (drawVoiceRing && CWorld::Players[0].pPed) {
+        const CVector pp = CWorld::Players[0].pPed->GetPosition();
+        const float baseZ = pp.z - 0.90f;
+        const float topZ  = baseZ + 0.32f;
+        const float r = std::max(1.5f, std::min(120.0f, voiceRingR));
+        const float pulse = 0.88f + 0.12f * sinf((float)now * 5.0f);
+        const uint8_t aBase = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 165.0f * pulse)));
+        const uint8_t aLine = (uint8_t)std::max(0, std::min(255, (int)(voiceRingAlpha * 235.0f * pulse)));
+
+        constexpr int kSegs = 48;
+        RwIm3DVertex ribbon[(kSegs + 1) * 2];
+        RwIm3DVertex outline[kSegs + 1];
+        for (int s = 0; s <= kSegs; ++s) {
+            float ang = (float)s / (float)kSegs * 6.2831853f;
+            float px = pp.x + cosf(ang) * r;
+            float py = pp.y + sinf(ang) * r;
+
+            RwIm3DVertexSetPos(&ribbon[s * 2],     px, py, baseZ);
+            RwIm3DVertexSetRGBA(&ribbon[s * 2],    56, 232, 140, aBase);
+            RwIm3DVertexSetPos(&ribbon[s * 2 + 1], px, py, topZ);
+            RwIm3DVertexSetRGBA(&ribbon[s * 2 + 1], 56, 232, 140, 0);
+
+            RwIm3DVertexSetPos(&outline[s],  px, py, baseZ + 0.02f);
+            RwIm3DVertexSetRGBA(&outline[s], 92, 255, 175, aLine);
+        }
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+        if (RwIm3DTransform(ribbon, (kSegs + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+            RwIm3DEnd();
+        }
+        if (RwIm3DTransform(outline, kSegs + 1, nullptr, rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPEPOLYLINE);
             RwIm3DEnd();
         }
     }

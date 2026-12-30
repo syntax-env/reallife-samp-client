@@ -26,14 +26,17 @@ void OnDisconnect();
 void OnControlPacket(const uint8_t *payload, uint32_t length);
 
 void UpdateListener(float x, float y, float z);
+void SetLocalPlayerId(uint16_t playerId);
 void SetTalking(bool talking);
 bool IsTalking();
 bool IsConnected();
 bool IsServerMuted();
 
-// Lock-free real-time voice loudness [0.0..1.0] for jaw lip-sync (safe on render thread)
+// Lock-free real-time voice loudness [0.0..1.0] for jaw lip-sync & HUD meter (safe on render thread)
 float GetLocalVoiceLevel();
 float GetRemoteVoiceLevel(uint16_t playerId);
+// Returns true if the 3D ground voice-range ring should be drawn (with radius in meters and alpha [0..1])
+bool GetLocalVoiceRange(float &outRadius, float &outAlpha);
 
 } // namespace SampVoiceClient
 

@@ -3626,6 +3626,8 @@ int GatherNametags(SampNametagEntry *out, int maxCount, float maxDist, bool test
         e.distance = sqrtf(distSq);
         e.health = ped->m_nHealth;
         e.armour = ped->m_nArmour;
+        e.isAfk = (!slot.isNpc && slot.hasSync && (g_worldAnimTime - slot.lastSyncTime) > 5.0f);
+        e.isDead = slot.isDead || (ped->m_nHealth <= 0.5f);
     }
     return count;
 }

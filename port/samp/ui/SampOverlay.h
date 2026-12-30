@@ -40,6 +40,8 @@ struct SampNametagEntry {
     float health = 100.0f;
     float armour = 0.0f;
     bool showNametag = true;
+    bool isAfk = false;
+    bool isDead = false;
 };
 
 struct SampScoreboardEntry {

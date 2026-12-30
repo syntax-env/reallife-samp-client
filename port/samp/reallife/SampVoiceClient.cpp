@@ -501,6 +501,12 @@ struct State {
     VoiceEnvelope localVoiceEnv;
     VoiceEnvelope remoteVoiceEnv[kMaxVoicePlayers];
 
+    // Local player voice range tracking for 3D ground ring & HUD badge
+    std::atomic<uint16_t> localPlayerId{0xFFFF};
+    uint32_t localStreamId = 0;
+    std::atomic<float> localVoiceRange{15.0f};
+    std::atomic<int64_t> voiceRangeChangedMs{0};
+
     std::unordered_map<uint64_t, SpeakerDecoder> decoders;
     std::unordered_map<uint32_t, VoiceStreamInfo> streams;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
@@ -1509,6 +1515,14 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                                                                          StreamAttach::Object;
                 si.hasPosition = false;
                 g_sv.streams[sid] = si;
+                if (ch.packet == kCtrlCreateLStreamAtPlayer &&
+                    target == (uint32_t)g_sv.localPlayerId.load(std::memory_order_relaxed)) {
+                    g_sv.localStreamId = sid;
+                    if (dist >= 1.0f && dist <= 150.0f) {
+                        g_sv.localVoiceRange.store(dist, std::memory_order_relaxed);
+                        g_sv.voiceRangeChangedMs.store(NowMs(), std::memory_order_relaxed);
+                    }
+                }
             }
             break;
         case kCtrlUpdateLStreamDistance:
@@ -1518,7 +1532,17 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 std::memcpy(&dist, data + 4, 4);
                 std::lock_guard<std::mutex> lock(g_sv.mutex);
                 auto it = g_sv.streams.find(sid);
-                if (it != g_sv.streams.end()) it->second.distance = dist;
+                if (it != g_sv.streams.end()) {
+                    it->second.distance = dist;
+                    bool isLocalStream = (sid == g_sv.localStreamId) ||
+                                         (it->second.attach == StreamAttach::Player &&
+                                          it->second.targetId == (uint32_t)g_sv.localPlayerId.load(std::memory_order_relaxed));
+                    if (isLocalStream && dist >= 1.0f && dist <= 150.0f) {
+                        g_sv.localStreamId = sid;
+                        g_sv.localVoiceRange.store(dist, std::memory_order_relaxed);
+                        g_sv.voiceRangeChangedMs.store(NowMs(), std::memory_order_relaxed);
+                    }
+                }
             }
             break;
         case kCtrlUpdateLPStreamPosition:
@@ -1634,6 +1658,10 @@ void UpdateListener(float x, float y, float z) {
     }
 }
 
+void SetLocalPlayerId(uint16_t playerId) {
+    g_sv.localPlayerId.store(playerId, std::memory_order_relaxed);
+}
+
 void SetTalking(bool talking) {
     if (talking == g_sv.talking.load()) return;
     g_sv.talking = talking;
@@ -1688,6 +1716,34 @@ float GetRemoteVoiceLevel(uint16_t playerId) {
         return 0.0f;
     }
     return SampleVoiceEnvelope(g_sv.remoteVoiceEnv[playerId], NowMs());
+}
+
+bool GetLocalVoiceRange(float &outRadius, float &outAlpha) {
+    outRadius = g_sv.localVoiceRange.load(std::memory_order_relaxed);
+    outAlpha = 0.0f;
+    if (!g_sv.connected.load(std::memory_order_relaxed)) return false;
+
+    float alpha = 0.0f;
+    int64_t changedMs = g_sv.voiceRangeChangedMs.load(std::memory_order_relaxed);
+    if (changedMs > 0) {
+        int64_t age = NowMs() - changedMs;
+        if (age >= 0 && age < 1800) {
+            if (age < 150) {
+                alpha = (float)age / 150.0f;
+            } else if (age < 1150) {
+                alpha = 1.0f;
+            } else {
+                alpha = 1.0f - (float)(age - 1150) / 650.0f;
+            }
+        }
+    }
+    // Also show a subtle ground ring while actively holding PTT so players can see their reach
+    if (!g_sv.serverMuted.load(std::memory_order_relaxed) &&
+        (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed))) {
+        alpha = std::max(alpha, 0.32f);
+    }
+    outAlpha = std::max(0.0f, std::min(1.0f, alpha));
+    return outAlpha > 0.01f;
 }
 
 } // namespace SampVoiceClient

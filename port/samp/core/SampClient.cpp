@@ -4547,6 +4547,7 @@ static void OnGameProcess() {
         stats.posX = p.x;
         stats.posY = p.y;
         stats.posZ = p.z;
+        SampVoiceClient::SetLocalPlayerId(g_localPlayerId);
         SampVoiceClient::UpdateListener(p.x, p.y, p.z);
     }
     SampOverlay::UpdateStats(stats);
