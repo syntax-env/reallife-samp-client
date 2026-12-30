@@ -491,6 +491,13 @@ struct State {
     std::atomic<float> gameAudioDuck{1.0f};
     std::atomic<int64_t> lastDuckUpdateMs{0};
 
+    // Lock-free per-player live voice loudness [0.0..1.0] for jaw lip-sync animation
+    static constexpr int kMaxVoicePlayers = 1004;
+    std::atomic<float> localVoiceLevel{0.0f};
+    std::atomic<int64_t> localVoiceMs{0};
+    std::atomic<float> remoteVoiceLevel[kMaxVoicePlayers];
+    std::atomic<int64_t> remoteVoiceMs[kMaxVoicePlayers];
+
     std::unordered_map<uint64_t, SpeakerDecoder> decoders;
     std::unordered_map<uint32_t, VoiceStreamInfo> streams;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
@@ -714,11 +721,22 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
         float startGain = g_sv.prevOutGain;
         float gainStep = (targetOutGain - startGain) / (float)n;
         float curGain = startGain;
+        double outSumSq = 0.0;
         for (int i = 0; i < n; ++i) {
-            pcm[off + i] = SoftClipSample((float)pcm[off + i] * curGain);
+            int16_t s = SoftClipSample((float)pcm[off + i] * curGain);
+            pcm[off + i] = s;
+            outSumSq += (double)s * (double)s;
             curGain += gainStep;
         }
         g_sv.prevOutGain = targetOutGain;
+
+        // Publish smoothed local voice level [0..1] for real-time jaw lip-sync
+        float outRms = (float)sqrt(outSumSq / (double)n);
+        float lvl = gateOpen ? std::max(0.0f, std::min(1.0f, (outRms - 350.0f) / 5500.0f)) : 0.0f;
+        float prevLvl = g_sv.localVoiceLevel.load(std::memory_order_relaxed);
+        float smoothLvl = prevLvl + (lvl - prevLvl) * (lvl > prevLvl ? 0.55f : 0.30f);
+        g_sv.localVoiceLevel.store(smoothLvl, std::memory_order_relaxed);
+        g_sv.localVoiceMs.store(nowMs, std::memory_order_relaxed);
     }
 }
 
@@ -1155,6 +1173,20 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
     if (decoded > 0) {
         FeedFarEndVoicePcm(pcmOut, decoded, alGain);
         QueuePcmToOpenAL(channelKey, hdr.stream, pcmOut, decoded, alGain);
+
+        // Publish remote speaker loudness [0..1] for real-time jaw lip-sync
+        if (hdr.sender < State::kMaxVoicePlayers) {
+            double sumSq = 0.0;
+            for (int i = 0; i < decoded; i += 2) {
+                double s = (double)pcmOut[i];
+                sumSq += s * s;
+            }
+            int n = (decoded + 1) / 2;
+            float rms = (n > 0) ? (float)sqrt(sumSq / (double)n) : 0.0f;
+            float lvl = std::max(0.0f, std::min(1.0f, (rms - 400.0f) / 7000.0f));
+            g_sv.remoteVoiceLevel[hdr.sender].store(lvl, std::memory_order_relaxed);
+            g_sv.remoteVoiceMs[hdr.sender].store(NowMs(), std::memory_order_relaxed);
+        }
     }
 }
 
@@ -1246,6 +1278,12 @@ static void StopAll() {
         g_sv.farEndSpeakerRms.store(0.0f, std::memory_order_relaxed);
         g_sv.farEndVoiceRms.store(0.0f, std::memory_order_relaxed);
         g_sv.gameAudioDuck.store(1.0f, std::memory_order_relaxed);
+        g_sv.localVoiceLevel.store(0.0f, std::memory_order_relaxed);
+        g_sv.localVoiceMs.store(0, std::memory_order_relaxed);
+        for (int i = 0; i < State::kMaxVoicePlayers; ++i) {
+            g_sv.remoteVoiceLevel[i].store(0.0f, std::memory_order_relaxed);
+            g_sv.remoteVoiceMs[i].store(0, std::memory_order_relaxed);
+        }
     }
     if (toClose != kInvalidSvSock) CloseSvSock(toClose);
 
@@ -1594,6 +1632,34 @@ void SetTalking(bool talking) {
 bool IsTalking() { return g_sv.talking.load(); }
 bool IsConnected() { return g_sv.connected.load(); }
 bool IsServerMuted() { return g_sv.serverMuted.load(); }
+
+float GetLocalVoiceLevel() {
+    if (!g_sv.connected.load(std::memory_order_relaxed) ||
+        g_sv.serverMuted.load(std::memory_order_relaxed) ||
+        (!g_sv.talking.load(std::memory_order_relaxed) && !g_sv.serverRecording.load(std::memory_order_relaxed))) {
+        return 0.0f;
+    }
+    int64_t age = NowMs() - g_sv.localVoiceMs.load(std::memory_order_relaxed);
+    if (age > 260) return 0.0f;
+    float lvl = g_sv.localVoiceLevel.load(std::memory_order_relaxed);
+    if (age > 140) {
+        lvl *= 1.0f - (float)(age - 140) / 120.0f;
+    }
+    return std::max(0.0f, std::min(1.0f, lvl));
+}
+
+float GetRemoteVoiceLevel(uint16_t playerId) {
+    if (playerId >= State::kMaxVoicePlayers || !g_sv.connected.load(std::memory_order_relaxed)) {
+        return 0.0f;
+    }
+    int64_t age = NowMs() - g_sv.remoteVoiceMs[playerId].load(std::memory_order_relaxed);
+    if (age > 280) return 0.0f;
+    float lvl = g_sv.remoteVoiceLevel[playerId].load(std::memory_order_relaxed);
+    if (age > 140) {
+        lvl *= 1.0f - (float)(age - 140) / 140.0f;
+    }
+    return std::max(0.0f, std::min(1.0f, lvl));
+}
 
 } // namespace SampVoiceClient
 

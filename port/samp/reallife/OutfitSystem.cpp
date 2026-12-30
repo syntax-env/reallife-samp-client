@@ -1,4 +1,5 @@
 #include "OutfitSystem.h"
+#include "RealLifeProtocols.h"
 #include "Code/Core/fileMgr.h"
 #include "Code/Peds/Ped.h"
 #include "Code/RwStuff/handy.h"
@@ -1381,6 +1382,9 @@ bool COutfitSystem::RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit
     if (!EnsureCatalogLoaded()) return false;
 
     ped->UpdateRpHAnim();
+    if (!g_outfitShadowPass) {
+        RealLifeProtocols::ApplyVoiceLipSyncOnPed(ped);
+    }
     RpClump* clump = reinterpret_cast<RpClump*>(ped->m_pRwObject);
     RpHAnimHierarchy* hierarchy = GetAnimHierarchyFromSkinClump(clump);
     RwFrame* pedFrame = reinterpret_cast<RwFrame*>(clump->object.parent);

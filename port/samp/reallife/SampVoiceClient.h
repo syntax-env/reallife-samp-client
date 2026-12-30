@@ -31,6 +31,10 @@ bool IsTalking();
 bool IsConnected();
 bool IsServerMuted();
 
+// Lock-free real-time voice loudness [0.0..1.0] for jaw lip-sync (safe on render thread)
+float GetLocalVoiceLevel();
+float GetRemoteVoiceLevel(uint16_t playerId);
+
 } // namespace SampVoiceClient
 
 extern "C" {

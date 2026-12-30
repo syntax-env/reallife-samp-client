@@ -19,14 +19,18 @@
 #endif
 
 // Decompiled GTA:SA & RenderWare headers (zero binary hooks)
+#include "Code/Animation/AnimManagerData.h"
 #include "Code/Clothes/clothes.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/World.h"
 #include "Code/Core/fileMgr.h"
 #include "Code/Core/player.h"
 #include "Code/Peds/PlayerPed.h"
+#include "Code/RwStuff/handy.h"
+#include "RWMBR/SDK/plugin/hanim/rphanim.h"
 #include "RWMBR/SDK/src/pipe/p2/baim3d.h"
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
+#include "RWMBR/SDK/src/plcore/bamatrix.h"
 #include "RWMBR/SDK/src/plcore/bavector.h"
 #include "AL/al.h"
 #include "AL/alc.h"
@@ -749,6 +753,48 @@ void OnPedClothesPacket(const uint8_t *data, size_t len) {
     }
 }
 
+void ApplyVoiceLipSyncOnPed(void *pedPtr) {
+    if (!pedPtr) return;
+    CPed *ped = reinterpret_cast<CPed *>(pedPtr);
+    if (!ped->m_pRwObject || ped->m_pRwObject->type != rpCLUMP) return;
+
+    float targetLvl = 0.0f;
+    int slot = -1;
+    if (ped == CWorld::Players[0].pPed) {
+        targetLvl = SampVoiceClient::GetLocalVoiceLevel();
+        slot = SampWorldPools::kMaxPlayers;
+    } else {
+        uint16_t pid = SampWorldPools::FindPlayerId(ped);
+        if (pid < SampWorldPools::kMaxPlayers) {
+            targetLvl = SampVoiceClient::GetRemoteVoiceLevel(pid);
+            slot = (int)pid;
+        }
+    }
+    if (slot < 0) return;
+
+    static float s_smoothMouth[SampWorldPools::kMaxPlayers + 1] = {};
+    float cur = s_smoothMouth[slot];
+    float alpha = (targetLvl > cur) ? 0.35f : 0.22f;
+    cur += (targetLvl - cur) * alpha;
+    if (cur < 0.005f) cur = 0.0f;
+    s_smoothMouth[slot] = cur;
+    if (cur <= 0.005f) return;
+
+    RpClump *clump = reinterpret_cast<RpClump *>(ped->m_pRwObject);
+    RpHAnimHierarchy *hierarchy = GetAnimHierarchyFromSkinClump(clump);
+    if (!hierarchy) return;
+    RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hierarchy);
+    if (!mats) return;
+
+    // Rotate BONETAG_JAW (8) downward around its local Z (ear-to-ear) hinge axis
+    int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
+    if (jawIdx >= 0) {
+        static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f};
+        float jawAngleDeg = cur * 22.0f;
+        RwMatrixRotate(&mats[jawIdx], &kLocalZ, jawAngleDeg, rwCOMBINEPRECONCAT);
+    }
+}
+
 bool OnRenderPed(void *pedPtr) {
     if (!pedPtr) return false;
     CPed *ped = reinterpret_cast<CPed *>(pedPtr);
@@ -770,7 +816,11 @@ bool OnRenderPed(void *pedPtr) {
             }
         }
     }
-    return active ? COutfitSystem::RenderOutfitOnPed(ped, outfitCopy) : false;
+    if (active) {
+        return COutfitSystem::RenderOutfitOnPed(ped, outfitCopy);
+    }
+    ApplyVoiceLipSyncOnPed(pedPtr);
+    return false;
 }
 
 bool OnRenderPedShadow(void *pedPtr) {
