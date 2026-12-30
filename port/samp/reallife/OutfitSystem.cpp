@@ -1145,7 +1145,10 @@ static void EnsureHeadJawSkinWeights(RpGeometry* geom, const std::string& keyLow
 
     int modified = 0;
 
-    // 3. Weight lower teeth, tongue, lower inner mouth cavity, and outer lower lip + chin
+    RwV3d* vertsMut = geom->morphTarget[0].verts;
+
+    // 3. Hide low-poly jagged teeth sub-meshes (collapse to zero-area point inside head),
+    //    keep the clean dark inner mouth cavity, and weight the lower lip + chin to BONETAG_JAW.
     for (int i = 0; i < numVerts; ++i) {
         int cid = compId[(size_t)i];
         const RwV3d& v = verts[i];
@@ -1153,15 +1156,17 @@ static void EnsureHeadJawSkinWeights(RpGeometry* geom, const std::string& keyLow
         if (cid != mainComp) {
             // Skip eyes / lashes (well above mouth)
             if (compMinX[(size_t)cid] > lipMidX + 0.025f) continue;
-            // Skip upper teeth (strictly at/above lip seam)
-            if (compMinX[(size_t)cid] >= lipMidX - 0.005f && compMaxX[(size_t)cid] > lipMidX + 0.010f) continue;
 
             int sz = compSize[(size_t)cid];
-            if (compMaxX[(size_t)cid] <= lipMidX + 0.010f && sz >= 30 && sz <= 70) {
-                // Lower teeth
-                if (assignJawWeight(i, 1.0f)) modified++;
-            } else if (compMaxX[(size_t)cid] <= lipMidX + 0.012f && sz >= 8 && sz <= 28) {
-                // Tongue
+            if (sz >= 30 && sz <= 70) {
+                // Upper & lower teeth sub-meshes: collapse inside head so mouth opens cleanly without jagged teeth
+                vertsMut[i].x = lipMidX;
+                vertsMut[i].y = 0.020f;
+                vertsMut[i].z = 0.0f;
+                continue;
+            }
+            if (compMaxX[(size_t)cid] <= lipMidX + 0.012f && sz >= 8 && sz <= 28) {
+                // Tongue: tuck cleanly with jaw
                 if (assignJawWeight(i, 0.85f)) modified++;
             } else if (sz >= 50 && sz <= 140) {
                 // Inner mouth cavity: only lower floor moves with jaw

@@ -798,8 +798,8 @@ void ApplyVoiceLipSyncOnPed(void *pedPtr, bool isOutfitHead) {
     int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
     if (jawIdx < 0) return;
 
-    // Real 50 Hz audio-driven jaw opening (0 deg = 100% closed, up to 11.5 deg on loud vowels)
-    float jawAngleDeg = cur * 11.5f;
+    // Real 50 Hz audio-driven jaw opening (0 deg = 100% closed, up to 9.5 deg natural lip sync)
+    float jawAngleDeg = cur * 9.5f;
 
     if (isOutfitHead) {
         int headIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_HEAD);
