@@ -1818,102 +1818,179 @@ static void DrawChatWindow(float sw, float sh) {
 }
 
 // Pure RenderWare/ImGui vector speaking icon (speaker cone + pulsing soundwave arcs)
-static void DrawVoiceSpeakerIcon(ImDrawList *dl, float cx, float cy, float level) {
-    const float r = 10.0f + level * 1.6f;
-    const ImU32 bgCol = IM_COL32(10, 14, 18, 205);
-    const ImU32 ringCol = IM_COL32(56, 232, 140, (int)(170 + level * 85));
-    const ImU32 iconCol = IM_COL32(72, 245, 152, 255);
+static void DrawVoiceSpeakerIcon(ImDrawList *dl, float cx, float cy, float level, float scale = 1.0f, float alphaMul = 1.0f) {
+    const float r = (9.5f + level * 1.4f) * scale;
+    const auto a = [&](int v) -> int { return std::max(0, std::min(255, (int)(v * alphaMul))); };
+    const ImU32 bgCol = IM_COL32(10, 15, 22, a(215));
+    const ImU32 ringCol = IM_COL32(56, 232, 140, a((int)(180 + level * 75)));
+    const ImU32 iconCol = IM_COL32(76, 248, 158, a(255));
 
-    // Subtle outer pulse glow scaled by live voice loudness
-    if (level > 0.12f) {
-        dl->AddCircle(ImVec2(cx, cy), r + 2.0f + level * 3.0f,
-                      IM_COL32(56, 232, 140, (int)(45 + level * 80)), 20, 1.5f);
+    if (level > 0.10f) {
+        dl->AddCircle(ImVec2(cx, cy), r + (2.0f + level * 3.2f) * scale,
+                      IM_COL32(56, 232, 140, a((int)(45 + level * 85))), 20, 1.4f * scale);
     }
     dl->AddCircleFilled(ImVec2(cx, cy), r, bgCol, 20);
-    dl->AddCircle(ImVec2(cx, cy), r, ringCol, 20, 1.3f);
+    dl->AddCircle(ImVec2(cx, cy), r, ringCol, 20, 1.25f * scale);
 
-    // Speaker body (small rectangle on left) + cone (trapezoid/triangle)
-    dl->AddRectFilled(ImVec2(cx - 5.5f, cy - 2.3f), ImVec2(cx - 2.6f, cy + 2.3f), iconCol, 0.8f);
+    // Speaker body + cone
+    dl->AddRectFilled(ImVec2(cx - 5.2f * scale, cy - 2.1f * scale),
+                      ImVec2(cx - 2.4f * scale, cy + 2.1f * scale), iconCol, 0.8f);
     ImVec2 cone[4] = {
-        ImVec2(cx - 2.8f, cy - 2.3f),
-        ImVec2(cx + 0.6f, cy - 4.8f),
-        ImVec2(cx + 0.6f, cy + 4.8f),
-        ImVec2(cx - 2.8f, cy + 2.3f),
+        ImVec2(cx - 2.6f * scale, cy - 2.1f * scale),
+        ImVec2(cx + 0.5f * scale, cy - 4.5f * scale),
+        ImVec2(cx + 0.5f * scale, cy + 4.5f * scale),
+        ImVec2(cx - 2.6f * scale, cy + 2.1f * scale),
     };
     dl->AddConvexPolyFilled(cone, 4, iconCol);
 
-    // 1 to 2 live soundwave arcs reacting to voice level
+    // 1-2 live soundwave arcs reacting to voice level
     constexpr float kArcMin = -0.68f;
     constexpr float kArcMax =  0.68f;
-    dl->PathArcTo(ImVec2(cx + 0.4f, cy), 3.2f, kArcMin, kArcMax, 8);
-    dl->PathStroke(iconCol, 0, 1.4f);
+    dl->PathArcTo(ImVec2(cx + 0.4f * scale, cy), 3.0f * scale, kArcMin, kArcMax, 8);
+    dl->PathStroke(iconCol, 0, 1.35f * scale);
     if (level > 0.22f) {
-        dl->PathArcTo(ImVec2(cx + 0.4f, cy), 5.6f, kArcMin, kArcMax, 10);
-        dl->PathStroke(IM_COL32(72, 245, 152, (int)(130 + level * 125)), 0, 1.4f);
+        dl->PathArcTo(ImVec2(cx + 0.4f * scale, cy), 5.3f * scale, kArcMin, kArcMax, 10);
+        dl->PathStroke(IM_COL32(76, 248, 158, a((int)(135 + level * 120))), 0, 1.35f * scale);
     }
 }
 
 static void DrawNametags() {
     if (g_nametagCount <= 0) return;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
-    if (!dl) return;
+    ImFont *font = ImGui::GetFont();
+    if (!dl || !font) return;
+
+    const float baseFontSize = ImGui::GetFontSize();
 
     for (int i = 0; i < g_nametagCount; ++i) {
         const SampNametagEntry &e = g_nametags[i];
         const float voiceLvl = SampVoiceClient::GetRemoteVoiceLevel(e.playerId);
+        const bool isSpeaking = (voiceLvl > 0.02f);
+
+        // Smooth distance-based scale & gentle far-edge alpha fade
+        const float scale = std::max(0.76f, std::min(1.04f, 1.04f - e.distance * 0.0085f));
+        const float alphaMul = (e.distance > 28.0f)
+                                   ? std::max(0.35f, 1.0f - (e.distance - 28.0f) / 35.0f)
+                                   : 1.0f;
+        const auto a = [&](int v) -> int { return std::max(0, std::min(255, (int)(v * alphaMul))); };
 
         if (!e.showNametag) {
-            if (voiceLvl > 0.02f) {
-                DrawVoiceSpeakerIcon(dl, e.screenX, e.screenY - 26.0f, voiceLvl);
+            if (isSpeaking) {
+                DrawVoiceSpeakerIcon(dl, e.screenX, e.screenY - 26.0f * scale, voiceLvl, scale, alphaMul);
             }
             continue;
         }
 
-        char label[64];
-        snprintf(label, sizeof(label), "%s (%u)", e.name[0] ? e.name : "Player", e.playerId);
+        const char *nameStr = e.name[0] ? e.name : "Player";
+        char idStr[16];
+        snprintf(idStr, sizeof(idStr), "ID %u", (unsigned)e.playerId);
 
-        ImVec2 textSz = ImGui::CalcTextSize(label);
-        float tx = e.screenX - textSz.x * 0.5f;
-        float ty = e.screenY - textSz.y - 14.0f;
+        const float nameFontSz = baseFontSize * scale;
+        const float idFontSz   = baseFontSize * scale * 0.80f;
+        ImVec2 nameSz = font->CalcTextSizeA(nameFontSz, FLT_MAX, 0.0f, nameStr);
+        ImVec2 idSz   = font->CalcTextSizeA(idFontSz,   FLT_MAX, 0.0f, idStr);
 
+        const float padX = 7.0f * scale;
+        const float padY = 3.5f * scale;
+        const float idPadX = 5.0f * scale;
+        const float idPadY = 1.5f * scale;
+        const float gapNameId = 5.5f * scale;
+        const float idBadgeW = idSz.x + idPadX * 2.0f;
+        const float idBadgeH = idSz.y + idPadY * 2.0f;
+
+        const float pillW = padX + nameSz.x + gapNameId + idBadgeW + padX;
+        const float pillH = std::max(nameSz.y, idBadgeH) + padY * 2.0f;
+
+        // Health + Armour bars layout below the name capsule
+        const float barW = std::max(68.0f * scale, pillW * 0.72f);
+        const float barH = 4.5f * scale;
+        const float barGap = 2.5f * scale;
+        const bool hasArmour = (e.armour > 0.5f);
+        const float barsTotalH = hasArmour ? (barH * 2.0f + barGap) : barH;
+
+        const float pillX = e.screenX - pillW * 0.5f;
+        const float pillY = e.screenY - pillH - barsTotalH - 12.0f * scale;
+
+        // Obsidian glass name capsule
+        const ImU32 pillBg = IM_COL32(10, 14, 21, a(168));
+        const ImU32 pillBorder = isSpeaking
+                                     ? IM_COL32(56, 232, 140, a((int)(185 + voiceLvl * 70)))
+                                     : IM_COL32(255, 255, 255, a(38));
+        const float rounding = 5.5f * scale;
+
+        // Soft drop shadow behind capsule
+        dl->AddRectFilled(ImVec2(pillX + 1.0f, pillY + 2.0f),
+                          ImVec2(pillX + pillW + 1.0f, pillY + pillH + 2.0f),
+                          IM_COL32(0, 0, 0, a(95)), rounding);
+        dl->AddRectFilled(ImVec2(pillX, pillY), ImVec2(pillX + pillW, pillY + pillH), pillBg, rounding);
+        // Subtle top glass sheen
+        dl->AddRectFilled(ImVec2(pillX + 2.0f, pillY + 1.0f),
+                          ImVec2(pillX + pillW - 2.0f, pillY + pillH * 0.42f),
+                          IM_COL32(255, 255, 255, a(14)), rounding * 0.7f);
+        dl->AddRect(ImVec2(pillX, pillY), ImVec2(pillX + pillW, pillY + pillH),
+                    pillBorder, rounding, 0, (isSpeaking ? 1.35f : 1.0f) * scale);
+
+        // Player name (SA-MP color with subtle drop shadow)
         uint8_t r = (e.rgbaColor >> 24) & 0xFF;
         uint8_t g = (e.rgbaColor >> 16) & 0xFF;
         uint8_t b = (e.rgbaColor >> 8) & 0xFF;
-        ImU32 textCol = IM_COL32(r, g, b, 255);
-        ImU32 shadowCol = IM_COL32(0, 0, 0, 210);
+        // Lift very dark player colors slightly so names stay legible on dark obsidian pill
+        if (r < 55 && g < 55 && b < 55) { r = 235; g = 240; b = 248; }
+        const float nameX = pillX + padX;
+        const float nameY = pillY + (pillH - nameSz.y) * 0.5f;
+        dl->AddText(font, nameFontSz, ImVec2(nameX + 1.0f, nameY + 1.0f), IM_COL32(0, 0, 0, a(210)), nameStr);
+        dl->AddText(font, nameFontSz, ImVec2(nameX, nameY), IM_COL32(r, g, b, a(255)), nameStr);
 
-        dl->AddText(ImVec2(tx + 1.0f, ty + 1.0f), shadowCol, label);
-        dl->AddText(ImVec2(tx, ty), textCol, label);
+        // Compact frosted ID badge on the right side of the capsule
+        const float idBoxX = nameX + nameSz.x + gapNameId;
+        const float idBoxY = pillY + (pillH - idBadgeH) * 0.5f;
+        dl->AddRectFilled(ImVec2(idBoxX, idBoxY), ImVec2(idBoxX + idBadgeW, idBoxY + idBadgeH),
+                          isSpeaking ? IM_COL32(36, 130, 82, a(165)) : IM_COL32(255, 255, 255, a(24)),
+                          3.5f * scale);
+        dl->AddText(font, idFontSz, ImVec2(idBoxX + idPadX, idBoxY + idPadY),
+                    isSpeaking ? IM_COL32(195, 255, 222, a(255)) : IM_COL32(205, 218, 235, a(235)), idStr);
 
-        if (voiceLvl > 0.02f) {
-            DrawVoiceSpeakerIcon(dl, tx - 14.0f, ty + textSz.y * 0.5f, voiceLvl);
+        // Live pulsing speaking icon badge cleanly anchored to the left of the capsule
+        if (isSpeaking) {
+            DrawVoiceSpeakerIcon(dl, pillX - 13.0f * scale, pillY + pillH * 0.5f, voiceLvl, scale, alphaMul);
         }
 
-        // Health bar
-        float barW = 54.0f;
-        float barH = 5.0f;
-        float bx = e.screenX - barW * 0.5f;
-        float by = ty + textSz.y + 3.0f;
-        float hpFrac = e.health / 100.0f;
-        if (hpFrac < 0.0f) hpFrac = 0.0f;
-        if (hpFrac > 1.0f) hpFrac = 1.0f;
+        // Helper for sleek recessed gradient bars with top highlight
+        auto drawBar = [&](float bx, float by, float bw, float bh, float frac,
+                           ImU32 colLeft, ImU32 colRight, ImU32 trackBg) {
+            frac = std::max(0.0f, std::min(1.0f, frac));
+            const float br = bh * 0.45f;
+            dl->AddRectFilled(ImVec2(bx - 1.0f, by - 1.0f), ImVec2(bx + bw + 1.0f, by + bh + 1.0f),
+                              IM_COL32(6, 9, 14, a(215)), br + 1.0f);
+            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), trackBg, br);
+            if (frac > 0.005f) {
+                float fillW = std::max(bh, bw * frac);
+                if (fillW > bw) fillW = bw;
+                dl->AddRectFilledMultiColor(ImVec2(bx, by), ImVec2(bx + fillW, by + bh),
+                                            colLeft, colRight, colRight, colLeft);
+                // Crisp top specular sheen
+                dl->AddLine(ImVec2(bx + 1.0f, by + 0.8f), ImVec2(bx + fillW - 1.0f, by + 0.8f),
+                            IM_COL32(255, 255, 255, a(60)), 1.0f);
+            }
+        };
 
-        dl->AddRectFilled(ImVec2(bx - 1.0f, by - 1.0f), ImVec2(bx + barW + 1.0f, by + barH + 1.0f),
-                          IM_COL32(0, 0, 0, 190), 2.0f);
-        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + barW, by + barH), IM_COL32(70, 20, 20, 210), 1.0f);
-        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + barW * hpFrac, by + barH),
-                          IM_COL32(220, 50, 50, 240), 1.0f);
+        const float bx = e.screenX - barW * 0.5f;
+        float curBarY = pillY + pillH + 4.0f * scale;
 
-        // Armour bar (if > 0)
-        if (e.armour > 0.5f) {
-            float armFrac = e.armour / 100.0f;
-            if (armFrac > 1.0f) armFrac = 1.0f;
-            float ay = by - barH - 2.0f;
-            dl->AddRectFilled(ImVec2(bx - 1.0f, ay - 1.0f), ImVec2(bx + barW + 1.0f, ay + barH + 1.0f),
-                              IM_COL32(0, 0, 0, 190), 2.0f);
-            dl->AddRectFilled(ImVec2(bx, ay), ImVec2(bx + barW * armFrac, ay + barH),
-                              IM_COL32(215, 225, 240, 240), 1.0f);
+        // Armour bar (top, ice-blue / silver gradient)
+        if (hasArmour) {
+            drawBar(bx, curBarY, barW, barH, e.armour / 100.0f,
+                    IM_COL32(130, 195, 255, a(245)),
+                    IM_COL32(220, 240, 255, a(250)),
+                    IM_COL32(22, 34, 48, a(205)));
+            curBarY += barH + barGap;
         }
+
+        // Health bar (rich crimson -> coral red, shifts warm amber when low)
+        const float hpFrac = std::max(0.0f, std::min(1.0f, e.health / 100.0f));
+        const ImU32 hpLeft  = (hpFrac < 0.35f) ? IM_COL32(215, 70, 35, a(245)) : IM_COL32(195, 38, 52, a(245));
+        const ImU32 hpRight = (hpFrac < 0.35f) ? IM_COL32(255, 145, 55, a(250)) : IM_COL32(248, 82, 92, a(250));
+        drawBar(bx, curBarY, barW, barH, hpFrac, hpLeft, hpRight, IM_COL32(55, 18, 22, a(205)));
     }
 }
 
