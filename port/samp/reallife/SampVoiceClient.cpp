@@ -59,18 +59,18 @@ constexpr int kFrameSamples = (kFrequency / 1000) * kVoiceRateMs; // 4800 sample
 constexpr int kMaxVoicePacketSize = 1400;
 constexpr int64_t kKeepAliveIntervalMs = 2000;
 
-// Jitter pre-buffering: hold 2 frames (200 ms) before starting a fresh/underrun source,
-// or start after 120 ms so short single-packet utterances still play promptly.
-constexpr int kPreBufferFrames = 2;
-constexpr int64_t kPreBufferMaxWaitMs = 120;
+// Low-latency jitter pre-buffering: start on the first 100 ms frame so AEC delay stays
+// tightly aligned and conversational latency is minimal.
+constexpr int kPreBufferFrames = 1;
+constexpr int64_t kPreBufferMaxWaitMs = 80;
 
-// Compensate for GTA:SA's alListenerf(AL_GAIN, 0.5f) so voice playback is loud and clear
-// across Windows, Android, and iOS even when OpenAL clamps AL_GAIN to 1.0f.
-constexpr float kRxDefaultGain = 2.8f;
-constexpr float kRxMinGain = 1.0f;
-constexpr float kRxMaxGain = 8.0f;
-constexpr float kRxTargetRms = 13500.0f;
-constexpr float kRxSpeechFloorRms = 120.0f;
+// Compensate for GTA:SA's alListenerf(AL_GAIN, 0.5f) at a comfortable, clear speech level
+// without over-amplifying room noise or speaker-to-mic echo.
+constexpr float kRxDefaultGain = 1.9f;
+constexpr float kRxMinGain = 0.9f;
+constexpr float kRxMaxGain = 3.2f;
+constexpr float kRxTargetRms = 8200.0f;
+constexpr float kRxSpeechFloorRms = 350.0f;
 
 enum SVControlType : uint16_t {
     kCtrlServerInfo = 0,
@@ -564,15 +564,15 @@ static void ResetMicDspState() {
     g_sv.hpfX1 = g_sv.hpfX2 = 0.0f;
     g_sv.hpfY1 = g_sv.hpfY2 = 0.0f;
 #if defined(__ANDROID__) || defined(__APPLE__)
-    g_sv.noiseFloorRms = 70.0f;
+    g_sv.noiseFloorRms = 110.0f;
 #else
-    g_sv.noiseFloorRms = 50.0f;
+    g_sv.noiseFloorRms = 80.0f;
 #endif
     g_sv.farEndEnvRms = 0.0f;
-    g_sv.gateGain = 0.25f;
-    g_sv.prevOutGain = 2.0f;
+    g_sv.gateGain = 0.05f;
+    g_sv.prevOutGain = 1.5f;
     g_sv.gateHangoverFrames = 0;
-    g_sv.micAgcGain = 2.5f;
+    g_sv.micAgcGain = 1.8f;
     VoiceAec::Reset();
 }
 
@@ -614,22 +614,22 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
 
 #if defined(__ANDROID__) || defined(__APPLE__)
     constexpr bool kIsMobile = true;
-    constexpr float kBaseNoiseFloor = 60.0f;
-    constexpr float kAcousticCoupling = 0.08f; // Android VOICE_COMMUNICATION AEC + game ducking already removes most bleed
-    constexpr float kMaxAgcGain = 8.0f;
-    constexpr float kDoubleTalkMaxAgc = 4.5f;
+    constexpr float kBaseNoiseFloor = 100.0f;
+    constexpr float kAcousticCoupling = 0.22f; // Post-AEC residual echo gate margin
+    constexpr float kMaxAgcGain = 3.5f;
+    constexpr float kDoubleTalkMaxAgc = 1.8f;
 #else
     constexpr bool kIsMobile = false;
-    constexpr float kBaseNoiseFloor = 50.0f;
-    constexpr float kAcousticCoupling = 0.03f;
-    constexpr float kMaxAgcGain = 8.0f;
-    constexpr float kDoubleTalkMaxAgc = 5.5f;
+    constexpr float kBaseNoiseFloor = 80.0f;
+    constexpr float kAcousticCoupling = 0.16f; // Protects laptop speakers without headphones
+    constexpr float kMaxAgcGain = 3.5f;
+    constexpr float kDoubleTalkMaxAgc = 1.8f;
 #endif
 
-    constexpr float kTargetRms = 9500.0f;
-    constexpr float kMinAgcGain = 0.85f;
-    constexpr float kClosedGateFloor = 0.15f; // -16 dB gentle attenuation so soft speech never gets muted into a whisper
-    constexpr int kHangoverSubFrames = 18;     // 360 ms speech tail hangover (18 x 20 ms)
+    constexpr float kTargetRms = 6800.0f;
+    constexpr float kMinAgcGain = 0.75f;
+    constexpr float kClosedGateFloor = 0.025f; // -32 dB suppression when not speaking so echo cannot loop
+    constexpr int kHangoverSubFrames = 14;     // 280 ms speech tail hangover (14 x 20 ms)
     constexpr int kSubFrameSamples = 960;      // 20 ms at 48 kHz
 
     int64_t nowMs = NowMs();
@@ -862,13 +862,15 @@ static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16
     ch.freeBuffers.pop_back();
 
     float g = std::max(0.0f, std::min(1.0f, gain));
-#if defined(__ANDROID__) || defined(__APPLE__)
-    // While holding PTT on mobile speakerphone, gently duck incoming voice to 0.45x (-7 dB)
-    // to break any residual speaker-to-mic double-talk feedback loop while keeping speakers audible.
+    // While holding PTT, gently duck incoming voice to break speaker-to-mic feedback loops
+    // on both mobile speakerphones and laptops without headphones (still audible during double-talk).
     if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
-        g *= 0.45f;
-    }
+#if defined(__ANDROID__) || defined(__APPLE__)
+        g *= 0.35f;
+#else
+        g *= 0.40f;
 #endif
+    }
     alSourcef(ch.source, AL_GAIN, g);
 
     // Duplicate mono to stereo (L=R) to bypass OpenAL's -3 dB mono-to-stereo pan law
@@ -1562,11 +1564,13 @@ void UpdateListener(float x, float y, float z) {
             const auto &ch = g_sv.alChannels[i];
             if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
             float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
-#if defined(__ANDROID__) || defined(__APPLE__)
             if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
-                g *= 0.45f;
-            }
+#if defined(__ANDROID__) || defined(__APPLE__)
+                g *= 0.35f;
+#else
+                g *= 0.40f;
 #endif
+            }
             alSourcef(ch.source, AL_GAIN, g);
         }
     }

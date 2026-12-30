@@ -11,8 +11,8 @@ namespace {
 constexpr int kBlock = 64;           // 4 ms @ 16 kHz (divides 1600-sample / 100 ms frame evenly: 25 blocks)
 constexpr int kFftSize = kBlock * 2; // 128-point radix-2 FFT
 constexpr int kBins = kBlock + 1;    // 65 non-negative frequency bins
-constexpr int kPartitions = 40;      // 40 * 4 ms = 160 ms echo tail
-constexpr uint32_t kRefCap = 8192;   // 512 ms @ 16 kHz (power of 2)
+constexpr int kPartitions = 80;      // 80 * 4 ms = 320 ms echo tail (covers OpenAL + OS audio latency)
+constexpr uint32_t kRefCap = 16384;  // 1024 ms @ 16 kHz (power of 2)
 constexpr uint32_t kRefMask = kRefCap - 1;
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -318,22 +318,22 @@ struct AecState {
         }
         Fft256(echoSpec, false);
 
-        const float minResGain = doubleTalk ? 0.38f : 0.10f;
+        const float minResGain = doubleTalk ? 0.22f : 0.04f;
         for (int k = 0; k < kBins; ++k) {
             float ePow = resSpec[k].r * resSpec[k].r + resSpec[k].i * resSpec[k].i;
             float yPow = (echoSpec[k].r * echoSpec[k].r + echoSpec[k].i * echoSpec[k].i) * leakEst;
             // Also account for direct far-end leakage before filter fully converges
-            float refLeak = powerX[k] * (doubleTalk ? 0.002f : 0.008f);
+            float refLeak = powerX[k] * (doubleTalk ? 0.004f : 0.015f);
             float resEchoPow = farEndActive ? std::max(yPow, refLeak) : 0.0f;
 
             float g = 1.0f;
             if (resEchoPow > 1.0f && ePow > 1.0f) {
-                float cleanPow = std::max(0.0f, ePow - resEchoPow * 1.35f);
+                float cleanPow = std::max(0.0f, ePow - resEchoPow * 1.65f);
                 g = cleanPow / (ePow + 1e-3f);
                 g = std::max(minResGain, std::min(1.0f, g));
             }
             // Smooth gain across blocks to prevent musical noise
-            float alpha = (g < resGainSmooth[k]) ? 0.55f : 0.30f;
+            float alpha = (g < resGainSmooth[k]) ? 0.65f : 0.25f;
             resGainSmooth[k] += (g - resGainSmooth[k]) * alpha;
 
             resSpec[k].r *= resGainSmooth[k];
