@@ -430,16 +430,8 @@ extern "C" uint8_t *SampPlatform_RasterizeText(const char *utf8Text, int fontSiz
     return rgba;
 }
 
-#include "reallife/DiscordRpc.h"
 namespace DiscordRpc {
 void Init(const char *) {}
 void Update(bool, bool, const char *, uint16_t, const char *, int) {}
 void Shutdown() {}
-int GetVoiceMembers(VoiceMember *, int) { return 0; }
-bool CopyAvatarRgba(const char *, uint8_t *) { return false; }
-VoiceOverlayConfig GetVoiceOverlayConfig() { VoiceOverlayConfig c; c.enabled = false; return c; }
-bool ToggleVoiceOverlay() { return false; }
-bool ToggleVoicePreview() { return false; }
-void TriggerVoiceAuthorize() {}
-void GetVoiceStatusText(char *outBuf, int outBufSize) { if (outBuf && outBufSize > 0) outBuf[0] = '\0'; }
 }

@@ -12,7 +12,6 @@
 #include "reallife/OmpCefHandshake.h"
 #include "reallife/RealLifeProtocols.h"
 #include "reallife/SampVoiceClient.h"
-#include "reallife/DiscordRpc.h"
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -67,8 +66,6 @@ struct ChatLine {
 };
 
 static std::unordered_map<std::string, RwTexture *> g_mobileIconCache;
-static std::unordered_map<std::string, RwRaster *> g_discordAvatarRasters;
-static bool HandleDiscordVcChatCmd(const char *cmd);
 
 struct RwState {
     bool initialized = false;
@@ -1683,8 +1680,6 @@ static void DrawChatWindow(float sw, float sh) {
                     if (!g_voiceMicHud.editMode) {
                         SaveVoiceMicHudConfig();
                     }
-                } else if (HandleDiscordVcChatCmd(g_chatInputBuf)) {
-                    // handled locally
                 } else if (g_chatInputBuf[0] != '\0' && g_onChatSubmit) {
                     g_onChatSubmit(g_chatInputBuf);
                 }
@@ -1847,8 +1842,6 @@ static void DrawChatWindow(float sw, float sh) {
                     if (!g_voiceMicHud.editMode) {
                         SaveVoiceMicHudConfig();
                     }
-                } else if (HandleDiscordVcChatCmd(g_chatInputBuf)) {
-                    // handled locally
                 } else if (g_chatInputBuf[0] != '\0' && g_onChatSubmit) {
                     g_onChatSubmit(g_chatInputBuf);
                 }
@@ -2466,208 +2459,6 @@ static void DrawGameText(float sw, float sh) {
     DrawGtaFormattedText(dl, font, fontSize, sw * 0.5f, cy, 1, col, g_gameTextBuf);
 }
 
-#if defined(GTASA_WINDOWS) || defined(_WIN32)
-static char g_dvcToastText[256] = {};
-static float g_dvcToastTimer = 0.0f;
-static bool g_dvcHasMembers = false;
-
-static void ShowDvcToast(const char *msg, float seconds = 5.0f) {
-    if (!msg) return;
-    snprintf(g_dvcToastText, sizeof(g_dvcToastText), "%s", msg);
-    g_dvcToastTimer = seconds;
-}
-#endif
-
-static bool HandleDiscordVcChatCmd(const char *cmd) {
-#if defined(GTASA_WINDOWS) || defined(_WIN32)
-    if (!cmd || cmd[0] != '/') return false;
-    std::string s(cmd);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
-    if (_stricmp(s.c_str(), "/dvc") == 0 || _stricmp(s.c_str(), "/discordvc") == 0) {
-        bool on = DiscordRpc::ToggleVoiceOverlay();
-        ShowDvcToast(on
-            ? "Discord VC Overlay: ON (/dvc auth, /dvc test, /dvc status)"
-            : "Discord VC Overlay: OFF (type /dvc to show)");
-        SampOverlay::AddChatMessage(0x5865F2FF, on
-            ? "{5865F2}[Discord VC]{FFFFFF} Overlay enabled. Commands: /dvc auth, /dvc test, /dvc status"
-            : "{5865F2}[Discord VC]{FFFFFF} Overlay hidden. Type /dvc again to show.");
-        return true;
-    }
-    if (_stricmp(s.c_str(), "/dvc test") == 0 || _stricmp(s.c_str(), "/discordvc test") == 0) {
-        bool on = DiscordRpc::ToggleVoicePreview();
-        ShowDvcToast(on
-            ? "Discord VC Preview: ON (showing sample VC members)"
-            : "Discord VC Preview: OFF");
-        SampOverlay::AddChatMessage(0x5865F2FF, on
-            ? "{5865F2}[Discord VC]{FFFFFF} Preview mode ON (showing sample VC members)."
-            : "{5865F2}[Discord VC]{FFFFFF} Preview mode OFF.");
-        return true;
-    }
-    if (_stricmp(s.c_str(), "/dvc auth") == 0 || _stricmp(s.c_str(), "/discordvc auth") == 0) {
-        DiscordRpc::TriggerVoiceAuthorize();
-        ShowDvcToast("Discord VC: Reloaded discord_vc.ini & requested Discord Authorize...", 6.0f);
-        SampOverlay::AddChatMessage(0x5865F2FF,
-            "{5865F2}[Discord VC]{FFFFFF} Reloaded SAMP/discord_vc.ini and requested Discord authorization.");
-        return true;
-    }
-    if (_stricmp(s.c_str(), "/dvc status") == 0 || _stricmp(s.c_str(), "/discordvc status") == 0) {
-        char st[192] = {};
-        DiscordRpc::GetVoiceStatusText(st, sizeof(st));
-        char toast[256] = {};
-        snprintf(toast, sizeof(toast), "Discord VC Status: %s", st[0] ? st : "Idle");
-        ShowDvcToast(toast, 6.0f);
-        char msg[256] = {};
-        snprintf(msg, sizeof(msg), "{5865F2}[Discord VC]{FFFFFF} Status: %s", st[0] ? st : "Idle");
-        SampOverlay::AddChatMessage(0x5865F2FF, msg);
-        return true;
-    }
-#else
-    (void)cmd;
-#endif
-    return false;
-}
-
-static void DrawDiscordVcOverlay(float sw, float sh) {
-#if defined(GTASA_WINDOWS) || defined(_WIN32)
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    if (!dl) return;
-
-    // Render floating toast feedback (always visible even when CEF chat HUD hides ImGui chat)
-    if (g_dvcToastTimer > 0.0f && g_dvcToastText[0] != '\0') {
-        g_dvcToastTimer -= ImGui::GetIO().DeltaTime;
-        if (g_dvcToastTimer < 0.0f) g_dvcToastTimer = 0.0f;
-        float alpha = (g_dvcToastTimer < 0.5f) ? (g_dvcToastTimer / 0.5f) : 1.0f;
-        uint8_t a = (uint8_t)(alpha * 255.0f);
-        float uiScale = sh / 720.0f;
-        float fSize = 15.0f * uiScale;
-        ImFont *font = ImGui::GetFont();
-        ImVec2 tsz = font ? font->CalcTextSizeA(fSize, FLT_MAX, 0.0f, g_dvcToastText) : ImGui::CalcTextSize(g_dvcToastText);
-        float padX = 14.0f * uiScale;
-        float padY = 8.0f * uiScale;
-        float w = tsz.x + padX * 2.0f;
-        float h = tsz.y + padY * 2.0f;
-        float x = (sw - w) * 0.5f;
-        float y = sh * 0.14f;
-        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(24, 27, 34, (uint8_t)(alpha * 225.0f)), 10.0f * uiScale);
-        dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(88, 101, 242, a), 10.0f * uiScale, 0, 1.5f * uiScale);
-        dl->AddText(font, fSize, ImVec2(x + padX, y + padY), IM_COL32(255, 255, 255, a), g_dvcToastText);
-    }
-
-    g_dvcHasMembers = false;
-    DiscordRpc::VoiceOverlayConfig cfg = DiscordRpc::GetVoiceOverlayConfig();
-    if (!cfg.enabled) return;
-
-    DiscordRpc::VoiceMember members[DiscordRpc::kMaxVoiceMembers];
-    int count = DiscordRpc::GetVoiceMembers(members, cfg.maxUsers);
-    if (count <= 0) return;
-    g_dvcHasMembers = true;
-
-    const float uiScale = (sh / 720.0f) * cfg.scale;
-    const float avatarSize = 34.0f * uiScale;
-    const float radius = avatarSize * 0.5f;
-    const float rowGap = 7.0f * uiScale;
-    const float pillGap = 7.0f * uiScale;
-    const float pillPadX = 11.0f * uiScale;
-    const float pillPadY = 4.5f * uiScale;
-    const float fontSize = 15.5f * uiScale;
-    ImFont *font = ImGui::GetFont();
-
-    float baseX = sw * cfg.posX;
-    float curY = sh * cfg.posY;
-
-    static uint8_t s_avatarRgba[DiscordRpc::kAvatarSize * DiscordRpc::kAvatarSize * 4];
-
-    for (int i = 0; i < count; ++i) {
-        const DiscordRpc::VoiceMember &m = members[i];
-        const float cx = baseX + radius;
-        const float cy = curY + radius;
-
-        // Upload circular-masked 64x64 Discord avatar to RwRaster once per avatarKey
-        RwRaster *avRaster = nullptr;
-        if (m.hasAvatar && m.avatarKey[0] != '\0') {
-            auto it = g_discordAvatarRasters.find(m.avatarKey);
-            if (it != g_discordAvatarRasters.end()) {
-                avRaster = it->second;
-            } else if (DiscordRpc::CopyAvatarRgba(m.avatarKey, s_avatarRgba)) {
-                avRaster = CreateRwRasterFromRgba(s_avatarRgba, DiscordRpc::kAvatarSize, DiscordRpc::kAvatarSize);
-                if (avRaster) {
-                    if (g_discordAvatarRasters.size() > 64) {
-                        for (auto &kv : g_discordAvatarRasters) {
-                            if (kv.second) RwRasterDestroy(kv.second);
-                        }
-                        g_discordAvatarRasters.clear();
-                    }
-                    g_discordAvatarRasters[m.avatarKey] = avRaster;
-                }
-            }
-        }
-
-        const uint8_t avAlpha = m.speaking ? 255 : 150;
-        if (avRaster) {
-            dl->AddImage((ImTextureID)avRaster,
-                         ImVec2(cx - radius, cy - radius),
-                         ImVec2(cx + radius, cy + radius),
-                         ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
-                         IM_COL32(255, 255, 255, avAlpha));
-        } else {
-            uint8_t cr = (m.fallbackColorRgba >> 24) & 0xFF;
-            uint8_t cg = (m.fallbackColorRgba >> 16) & 0xFF;
-            uint8_t cb = (m.fallbackColorRgba >> 8) & 0xFF;
-            dl->AddCircleFilled(ImVec2(cx, cy), radius, IM_COL32(cr, cg, cb, avAlpha), 32);
-
-            // Centered initial letter
-            char initStr[2] = { (char)toupper((unsigned char)(m.displayName[0] ? m.displayName[0] : '?')), '\0' };
-            ImVec2 isz = font ? font->CalcTextSizeA(fontSize * 1.05f, FLT_MAX, 0.0f, initStr) : ImGui::CalcTextSize(initStr);
-            dl->AddText(font, fontSize * 1.05f,
-                        ImVec2(cx - isz.x * 0.5f, cy - isz.y * 0.5f),
-                        IM_COL32(255, 255, 255, avAlpha), initStr);
-        }
-
-        // Speaking ring (Discord green) vs subtle idle ring
-        if (m.speaking) {
-            dl->AddCircle(ImVec2(cx, cy), radius + 3.2f * uiScale, IM_COL32(59, 165, 93, 75), 32, 3.0f * uiScale);
-            dl->AddCircle(ImVec2(cx, cy), radius + 1.4f * uiScale, IM_COL32(59, 165, 93, 255), 32, 2.2f * uiScale);
-        } else {
-            dl->AddCircle(ImVec2(cx, cy), radius + 0.5f * uiScale, IM_COL32(255, 255, 255, 45), 32, 1.0f * uiScale);
-        }
-
-        // Tiny muted / deafened badge on bottom-right of avatar
-        if (m.muted || m.deafened) {
-            float bx = cx + radius * 0.68f;
-            float by = cy + radius * 0.68f;
-            float br = 5.2f * uiScale;
-            dl->AddCircleFilled(ImVec2(bx, by), br + 1.2f * uiScale, IM_COL32(20, 22, 26, 220), 16);
-            dl->AddCircleFilled(ImVec2(bx, by), br, IM_COL32(237, 66, 69, 245), 16);
-            float d = br * 0.52f;
-            dl->AddLine(ImVec2(bx - d, by - d), ImVec2(bx + d, by + d),
-                        IM_COL32(255, 255, 255, 240), 1.6f * uiScale);
-        }
-
-        // Translucent pill badge with username (matches Discord mobile/desktop voice overlay)
-        const char *name = m.displayName[0] ? m.displayName : "Discord User";
-        ImVec2 tsz = font ? font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, name) : ImGui::CalcTextSize(name);
-        float pillH = tsz.y + pillPadY * 2.0f;
-        float pillW = tsz.x + pillPadX * 2.0f;
-        float pillX = baseX + avatarSize + pillGap;
-        float pillY = cy - pillH * 0.5f;
-        float pillRounding = pillH * 0.5f;
-
-        ImU32 pillBg = m.speaking ? IM_COL32(34, 37, 42, 200) : IM_COL32(62, 66, 74, 132);
-        ImU32 textCol = m.speaking ? IM_COL32(255, 255, 255, 255) : IM_COL32(245, 247, 250, 215);
-
-        dl->AddRectFilled(ImVec2(pillX, pillY), ImVec2(pillX + pillW, pillY + pillH), pillBg, pillRounding);
-        dl->AddText(font, fontSize,
-                    ImVec2(pillX + pillPadX, pillY + pillPadY),
-                    textCol, name);
-
-        curY += avatarSize + rowGap;
-    }
-#else
-    (void)sw;
-    (void)sh;
-#endif
-}
-
 static bool g_debugHudVisible = false;
 
 static void DrawStatusPill(float sw) {
@@ -3072,12 +2863,6 @@ void Shutdown() {
         }
     }
     g_mobileIconCache.clear();
-    for (auto &kv : g_discordAvatarRasters) {
-        if (kv.second) {
-            RwRasterDestroy(kv.second);
-        }
-    }
-    g_discordAvatarRasters.clear();
     if (g_rw.initialized) {
         if (g_rw.fontRaster) {
             RwRasterDestroy(g_rw.fontRaster);
@@ -3733,7 +3518,6 @@ void Render(int screenWidth, int screenHeight) {
     if (!g_hideHudHeld && !SampPauseMenu::IsOpen()) {
         Minimap3D::Render(screenWidth, screenHeight);
         DrawVoiceMicHud((float)screenWidth, (float)screenHeight);
-        DrawDiscordVcOverlay((float)screenWidth, (float)screenHeight);
 #if defined(__ANDROID__) || defined(__APPLE__)
         DrawQuickKeysBar((float)screenWidth, (float)screenHeight);
         DrawPassengerRideButton((float)screenWidth, (float)screenHeight);
@@ -3753,11 +3537,6 @@ void Render(int screenWidth, int screenHeight) {
 
     bool imguiOnTop = g_dialog.active || g_chatInputOpen || g_scoreboardOpen || g_objEdit.active ||
                       SampPauseMenu::IsOpen();
-#if defined(GTASA_WINDOWS) || defined(_WIN32)
-    if (g_dvcToastTimer > 0.0f || g_dvcHasMembers) {
-        imguiOnTop = true;
-    }
-#endif
     if (imguiOnTop) {
         SampHook_OnRenderCef2D(screenWidth, screenHeight);
         RenderDrawDataRW(ImGui::GetDrawData());
