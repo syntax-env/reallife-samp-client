@@ -2037,7 +2037,7 @@ static void DrawNametags() {
         float curBarY = pillY + pillH + 4.0f * scale;
 
         // Armour bar (top, ice-blue / silver gradient)
-        if (hasArmour) {
+        if (hasArmour && isfinite(e.armour)) {
             drawBar(bx, curBarY, barW, barH, e.armour / 100.0f,
                     IM_COL32(130, 195, 255, a(245)),
                     IM_COL32(220, 240, 255, a(250)),
@@ -2046,7 +2046,8 @@ static void DrawNametags() {
         }
 
         // Health bar (rich crimson -> coral red, shifts warm amber + subtle pulse glow when < 25% HP)
-        const float hpFrac = e.isDead ? 0.0f : std::max(0.0f, std::min(1.0f, e.health / 100.0f));
+        const float safeHp = isfinite(e.health) ? e.health : 100.0f;
+        const float hpFrac = e.isDead ? 0.0f : std::max(0.0f, std::min(1.0f, safeHp / 100.0f));
         if (!e.isDead && hpFrac < 0.25f) {
             float hpPulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 7.0f);
             dl->AddRect(ImVec2(bx - 2.0f, curBarY - 2.0f), ImVec2(bx + barW + 2.0f, curBarY + barH + 2.0f),

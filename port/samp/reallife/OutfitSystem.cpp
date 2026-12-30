@@ -1623,9 +1623,7 @@ bool COutfitSystem::RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit
     if (!EnsureCatalogLoaded()) return false;
 
     ped->UpdateRpHAnim();
-    if (!g_outfitShadowPass) {
-        RealLifeProtocols::ApplyVoiceLipSyncOnPed(ped, true);
-    }
+    RealLifeProtocols::ApplyVoiceLipSyncOnPed(ped, true);
     RpClump* clump = reinterpret_cast<RpClump*>(ped->m_pRwObject);
     RpHAnimHierarchy* hierarchy = GetAnimHierarchyFromSkinClump(clump);
     RwFrame* pedFrame = reinterpret_cast<RwFrame*>(clump->object.parent);
