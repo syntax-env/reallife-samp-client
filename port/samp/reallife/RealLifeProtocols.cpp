@@ -786,11 +786,28 @@ void ApplyVoiceLipSyncOnPed(void *pedPtr) {
     RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!mats) return;
 
-    // Rotate BONETAG_JAW (8) downward around its local Z (ear-to-ear) hinge axis
+    // Smooth time phase for natural syllable rhythm + subtle conversational head emphasis
+    using namespace std::chrono;
+    double tSec = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count() * 0.001;
+    float phase = (float)tSec + (float)(slot * 1.37f);
+
+    // 1. Subtle audio-driven head emphasis on BONETAG_HEAD (5) so talking is visible at 3-5m RP distance
+    int headIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_HEAD);
+    if (headIdx >= 0) {
+        static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f}; // pitch nod
+        static const RwV3d kLocalX = {1.0f, 0.0f, 0.0f}; // slight yaw turn
+        float nodDeg = cur * (3.2f + 2.8f * sinf(phase * 9.5f));
+        float yawDeg = cur * (2.5f * sinf(phase * 4.7f));
+        RwMatrixRotate(&mats[headIdx], &kLocalZ, nodDeg, rwCOMBINEPRECONCAT);
+        RwMatrixRotate(&mats[headIdx], &kLocalX, yawDeg, rwCOMBINEPRECONCAT);
+    }
+
+    // 2. Audio-driven jaw opening on BONETAG_JAW (8) around local Z (ear-to-ear) hinge axis
     int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
     if (jawIdx >= 0) {
         static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f};
-        float jawAngleDeg = cur * 22.0f;
+        float syllable = 0.72f + 0.28f * sinf(phase * 18.0f);
+        float jawAngleDeg = cur * 14.0f * syllable;
         RwMatrixRotate(&mats[jawIdx], &kLocalZ, jawAngleDeg, rwCOMBINEPRECONCAT);
     }
 }
