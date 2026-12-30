@@ -557,6 +557,18 @@ static void *GameThreadMain(void *arg)
         NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:docsDir error:nil];
         printf("[GTASA-iOS] Found game data in Documents/: %s (entries: %s)\n",
                docsDir.UTF8String, [[entries componentsJoinedByString:@", "] UTF8String]);
+        BOOL hasText = NO, hasTexdb = NO;
+        for (NSString *e in entries) {
+            NSString *low = e.lowercaseString;
+            if ([low isEqualToString:@"text"]) hasText = YES;
+            else if ([low isEqualToString:@"texdb"]) hasTexdb = YES;
+        }
+        if (!hasText) {
+            printf("[GTASA-iOS] WARNING: Missing 'text/' folder (e.g. text/american.gxt) in Documents/!\n");
+        }
+        if (!hasTexdb) {
+            printf("[GTASA-iOS] WARNING: Missing 'texdb/' folder in Documents/!\n");
+        }
         return docsDir;
     }
 

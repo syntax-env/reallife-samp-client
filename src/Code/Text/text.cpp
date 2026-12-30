@@ -378,6 +378,18 @@ void CText::Load(bool8 bKeepMissionText)
     }
 
     u_native FileId = CFileMgr::OpenFile(Filename, "rb");
+#ifdef SAMP_BUILD
+    if (!FileId && strcmp(Filename, "AMERICAN.GXT") != 0)
+    {
+        FileId = CFileMgr::OpenFile("AMERICAN.GXT", "rb");
+    }
+    if (!FileId)
+    {
+        printf("[CText] WARNING: Could not open TEXT/%s — missing text/ folder in game data!\n", Filename);
+        CFileMgr::SetDir("");
+        return;
+    }
+#endif
 
     CFileMgr::ReadEndian(FileId, &TempUInt16, 1);
     CFileMgr::ReadEndian(FileId, &TempUInt16, 1);

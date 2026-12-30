@@ -343,6 +343,10 @@ OSFileError OS_FileClose(OSFile file)
 
 OSFileError OS_FileRead(OSFile file, void *buffer, int numBytes)
 {
+#ifdef SAMP_BUILD
+    if (!file)
+        return OSFE_FileNotFound;
+#endif
     AndroidFile *aFile = (AndroidFile *)file;
     if (numBytes == 0)
         return OSFE_NoError;
@@ -378,6 +382,10 @@ OSFileError OS_FileRead(OSFile file, void *buffer, int numBytes)
 
 OSFileError OS_FileWrite(OSFile file, const void *buffer, int numBytes)
 {
+#ifdef SAMP_BUILD
+    if (!file || !((AndroidFile *)file)->writeFileHandle)
+        return OSFE_FileNotFound;
+#endif
     int ret = fwrite(buffer, 1, numBytes, ((AndroidFile *)file)->writeFileHandle);
     ((AndroidFile *)file)->justCreated = false;
     return ret == numBytes ? OSFE_NoError : OSFE_UnknownError;
@@ -391,6 +399,10 @@ OSFileError OS_FileDelete(OSFileDataArea area, const char *filename)
 
 int OS_FileSize(OSFile file)
 {
+#ifdef SAMP_BUILD
+    if (!file)
+        return -1;
+#endif
     if (((AndroidFile *)file)->writeFileHandle)
     {
         if (((AndroidFile *)file)->justCreated)
@@ -415,6 +427,10 @@ int OS_FileSize(OSFile file)
 
 OSFileError OS_FileSetPosition(OSFile file, int position)
 {
+#ifdef SAMP_BUILD
+    if (!file)
+        return OSFE_FileNotFound;
+#endif
     if (((AndroidFile *)file)->writeFileHandle)
     {
         if (!fseek(((AndroidFile *)file)->writeFileHandle, position, SEEK_SET))
@@ -436,6 +452,10 @@ OSFileError OS_FileSetPosition(OSFile file, int position)
 
 int OS_FileGetPosition(OSFile file)
 {
+#ifdef SAMP_BUILD
+    if (!file)
+        return 0;
+#endif
     if (((AndroidFile *)file)->writeFileHandle)
         return ftell(((AndroidFile *)file)->writeFileHandle);
     else
