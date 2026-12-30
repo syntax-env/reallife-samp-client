@@ -25,16 +25,34 @@ bool8 CCustomRoadsignMgr::Initialise()
 
     {
         RwTexture *texture = RwTextureRead("roadsignfont", NULL);
+#ifdef SAMP_BUILD
+        if (texture)
+        {
+            RwTextureSetFilterMode(texture, rwFILTERNEAREST);
+            RwTextureSetAddressing(texture, rwTEXTUREADDRESSCLAMP);
+        }
+#else
         RwTextureSetFilterMode(texture, rwFILTERNEAREST);
         RwTextureSetAddressing(texture, rwTEXTUREADDRESSCLAMP);
+#endif
         pCharsetTex = texture;
     }
 
     CTxdStore::PopCurrentTxd();
 
+#ifdef SAMP_BUILD
+    if (!pCharsetTex)
+    {
+        pLockedCharsetRaster = NULL;
+        return TRUE;
+    }
+    RwRaster *pCharsetRaster = RwTextureGetRaster(pCharsetTex);
+    pLockedCharsetRaster = pCharsetRaster ? RwRasterLock(pCharsetRaster, 0, rwRASTERLOCKREAD) : NULL;
+#else
     RwRaster *pCharsetRaster = RwTextureGetRaster(pCharsetTex);
 
     pLockedCharsetRaster = RwRasterLock(pCharsetRaster, 0, rwRASTERLOCKREAD);
+#endif
 
     return TRUE;
 }
@@ -67,6 +85,10 @@ void CCustomRoadsignMgr::DebugDrawInternalTexture()
 
 RwTexture *CCustomRoadsignMgr::CreateRoadsignTexture(char *PlateText, int32 numLettersInLine)
 {
+#ifdef SAMP_BUILD
+    if (!pCharsetTex)
+        return NULL;
+#endif
     RwRaster *plateRaster;
     const uint32 BPP = 32;
     const uint32 flags = rwRASTERTYPETEXTURE | rwRASTERFORMAT8888 | 0x1000;

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <unwind.h>
 
 #ifdef SAMP_BUILD
 #include "reallife/OmpCefHandshake.h"
@@ -23,6 +24,25 @@ void NvAPKInit(jobject assetManager);
 
 static char g_crashLogPath[512] = {};
 static char g_deviceSummary[256] = {};
+
+struct BacktraceState {
+    void **frames;
+    size_t count;
+    size_t maxFrames;
+};
+
+static _Unwind_Reason_Code gtasa_unwind_cb(struct _Unwind_Context *ctx, void *arg) {
+    auto *st = static_cast<BacktraceState *>(arg);
+    uintptr_t ip = _Unwind_GetIP(ctx);
+    if (ip) {
+        if (st->count < st->maxFrames) {
+            st->frames[st->count++] = reinterpret_cast<void *>(ip);
+        } else {
+            return _URC_END_OF_STACK;
+        }
+    }
+    return _URC_NO_REASON;
+}
 
 static void gtasa_crash_handler(int sig, siginfo_t *info, void *ucontext_ptr) {
     void *pc = nullptr;
@@ -61,10 +81,14 @@ static void gtasa_crash_handler(int sig, siginfo_t *info, void *ucontext_ptr) {
         lr, dli_lr.dli_sname ? dli_lr.dli_sname : "?", lrSymOff, lrBaseOff,
         dli_lr.dli_fname ? dli_lr.dli_fname : "?");
 
+    void *btFrames[20] = {};
+    BacktraceState btState{btFrames, 0, 20};
+    _Unwind_Backtrace(gtasa_unwind_cb, &btState);
+
     if (g_crashLogPath[0]) {
         int fd = open(g_crashLogPath, O_WRONLY | O_CREAT | O_TRUNC, 0664);
         if (fd >= 0) {
-            char buf[1536];
+            char buf[4096];
             int len = snprintf(
                 buf, sizeof(buf),
                 "=== Real Life SA-MP Android Native Crash ===\n"
@@ -80,8 +104,37 @@ static void gtasa_crash_handler(int sig, siginfo_t *info, void *ucontext_ptr) {
                 dli_pc.dli_fname ? dli_pc.dli_fname : "?",
                 lr, dli_lr.dli_sname ? dli_lr.dli_sname : "?", lrSymOff, lrBaseOff,
                 dli_lr.dli_fname ? dli_lr.dli_fname : "?");
+            if (len < 0) len = 0;
+            if ((size_t)len >= sizeof(buf)) len = (int)sizeof(buf) - 1;
+
+            if (btState.count > 0 && (size_t)len < sizeof(buf) - 32) {
+                int n = snprintf(buf + len, sizeof(buf) - (size_t)len, "Backtrace:\n");
+                if (n > 0) {
+                    len += n;
+                    if ((size_t)len >= sizeof(buf)) len = (int)sizeof(buf) - 1;
+                }
+                for (size_t i = 0; i < btState.count && (size_t)len < sizeof(buf) - 1; ++i) {
+                    Dl_info dli{};
+                    dladdr(btFrames[i], &dli);
+                    unsigned long symOff = (dli.dli_saddr) ? (unsigned long)((char *)btFrames[i] - (char *)dli.dli_saddr) : 0UL;
+                    unsigned long baseOff = (dli.dli_fbase) ? (unsigned long)((char *)btFrames[i] - (char *)dli.dli_fbase) : 0UL;
+                    __android_log_print(
+                        ANDROID_LOG_ERROR, "GTASACrash",
+                        "  #%02zu %p (%s+%#lx base+%#lx in %s)",
+                        i, btFrames[i], dli.dli_sname ? dli.dli_sname : "?", symOff, baseOff,
+                        dli.dli_fname ? dli.dli_fname : "?");
+                    int flen = snprintf(
+                        buf + len, sizeof(buf) - (size_t)len,
+                        "  #%02zu %p (%s + 0x%lx | base + 0x%lx) in %s\n",
+                        i, btFrames[i], dli.dli_sname ? dli.dli_sname : "?", symOff, baseOff,
+                        dli.dli_fname ? dli.dli_fname : "?");
+                    if (flen > 0) {
+                        len += flen;
+                        if ((size_t)len >= sizeof(buf)) len = (int)sizeof(buf) - 1;
+                    }
+                }
+            }
             if (len > 0) {
-                if ((size_t)len >= sizeof(buf)) len = (int)sizeof(buf) - 1;
                 (void)write(fd, buf, (size_t)len);
             }
             close(fd);

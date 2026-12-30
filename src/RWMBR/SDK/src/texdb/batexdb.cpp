@@ -76,6 +76,10 @@ unsigned int HashFile(const char *filename)
 void RLEDecompress(unsigned char *dest, unsigned int destSize, const unsigned char *source, unsigned int segSize,
                    unsigned int token)
 {
+#ifdef SAMP_BUILD
+    if (!dest || !source || segSize == 0 || destSize == 0)
+        return;
+#endif
     unsigned char *end = dest + destSize;
 
     while (dest < end)
@@ -88,6 +92,10 @@ void RLEDecompress(unsigned char *dest, unsigned int destSize, const unsigned ch
 
             for (unsigned int i = 0; i < runs; i++)
             {
+#ifdef SAMP_BUILD
+                if ((size_t)(end - dest) < (size_t)segSize)
+                    return;
+#endif
                 memcpy(dest, source + 2, segSize);
                 dest += segSize;
             }
@@ -96,12 +104,59 @@ void RLEDecompress(unsigned char *dest, unsigned int destSize, const unsigned ch
         }
         else
         {
+#ifdef SAMP_BUILD
+            if ((size_t)(end - dest) < (size_t)segSize)
+                return;
+#endif
             memcpy(dest, source, segSize);
             dest += segSize;
             source += segSize;
         }
     }
 }
+
+#ifdef SAMP_BUILD
+void RLEDecompressSafe(unsigned char *dest, unsigned int destSize, const unsigned char *source,
+                       unsigned int sourceSize, unsigned int segSize, unsigned int token)
+{
+    if (!dest || !source || segSize == 0 || destSize == 0 || sourceSize == 0)
+        return;
+
+    unsigned char *end = dest + destSize;
+    const unsigned char *srcEnd = source + sourceSize;
+
+    while (dest < end && source < srcEnd)
+    {
+        const unsigned char tokenChar = *source;
+
+        if (tokenChar == token)
+        {
+            if ((size_t)(srcEnd - source) < (size_t)segSize + 2)
+                break;
+
+            const unsigned int runs = source[1];
+
+            for (unsigned int i = 0; i < runs; i++)
+            {
+                if ((size_t)(end - dest) < (size_t)segSize)
+                    return;
+                memcpy(dest, source + 2, segSize);
+                dest += segSize;
+            }
+
+            source += segSize + 2;
+        }
+        else
+        {
+            if ((size_t)(srcEnd - source) < (size_t)segSize || (size_t)(end - dest) < (size_t)segSize)
+                break;
+            memcpy(dest, source, segSize);
+            dest += segSize;
+            source += segSize;
+        }
+    }
+}
+#endif
 
 void FileWriteEndian(OSFile file, unsigned char *data, unsigned int size, unsigned int swapSize)
 {
@@ -683,7 +738,11 @@ bool TextureDatabase::LoadDataFile(const char *filename, TDBArray<TextureListing
         dataPos += 16;
         sizeLeft -= 16;
 
+#ifdef SAMP_BUILD
+        if (entrySize < 4 || sizeLeft < entrySize - 4)
+#else
         if (sizeLeft < entrySize - 4)
+#endif
         {
             intoArray.Dealloc();
             free(fileData);
@@ -697,12 +756,34 @@ bool TextureDatabase::LoadDataFile(const char *filename, TDBArray<TextureListing
         else
         {
             const unsigned int segSize = cont.listing.GetRLESegSize();
+#ifdef SAMP_BUILD
+            if (segSize == 0 || cont.dataSize == 0 || cont.dataSize > 64u * 1024u * 1024u)
+            {
+                intoArray.Dealloc();
+                free(fileData);
+                return false;
+            }
+            const unsigned int toMalloc = (cont.dataSize + segSize - 1) & -segSize;
+
+            cont.data = malloc(toMalloc + 64);
+            if (!cont.data)
+            {
+                intoArray.Dealloc();
+                free(fileData);
+                return false;
+            }
+            memset(cont.data, 0, toMalloc + 64);
+            cont.ownsData = true;
+
+            RLEDecompressSafe((unsigned char *)cont.data, cont.dataSize, dataPos, entrySize - 4, segSize, rleToken);
+#else
             const unsigned int toMalloc = (cont.dataSize + segSize - 1) & -segSize;
 
             cont.data = malloc(toMalloc + 64);
             cont.ownsData = true;
 
             RLEDecompress((unsigned char *)cont.data, cont.dataSize, dataPos, cont.listing.GetRLESegSize(), rleToken);
+#endif
         }
 
         dataPos += entrySize - 4;

@@ -285,6 +285,77 @@ unsigned int TextureDatabaseRuntime::LoadFullTexture(unsigned int entryIndex)
     {
         TextureListingContainer cont;
 
+#ifdef SAMP_BUILD
+        if (OS_FileSetPosition(streamFile, fullDataOffsets[entryIndex]) != OSFE_NoError ||
+            OS_FileRead(streamFile, &cont.listing, sizeof(TextureListing)) != OSFE_NoError)
+        {
+            entries[entryIndex].status = S_FullyLoaded;
+            return 0;
+        }
+
+        cont.dataSize = cont.listing.GetTotalSize();
+        cont.ownsData = true;
+
+        unsigned int size = 0;
+        unsigned int rleToken = 0;
+
+        if (OS_FileRead(streamFile, &size, sizeof(size)) != OSFE_NoError ||
+            OS_FileRead(streamFile, &rleToken, sizeof(rleToken)) != OSFE_NoError ||
+            cont.dataSize == 0 || cont.dataSize > 64u * 1024u * 1024u)
+        {
+            entries[entryIndex].status = S_FullyLoaded;
+            return 0;
+        }
+
+        if (!rleToken)
+        {
+            int mallocSize = (cont.dataSize + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
+
+            cont.data = malloc(mallocSize + 64);
+            if (!cont.data)
+            {
+                entries[entryIndex].status = S_FullyLoaded;
+                return 0;
+            }
+            memset(cont.data, 0, mallocSize + 64);
+            OS_FileRead(streamFile, cont.data, cont.dataSize);
+        }
+        else
+        {
+            const unsigned int segSize = cont.listing.GetRLESegSize();
+            if (size <= 4 || size > 64u * 1024u * 1024u || segSize == 0 || segSize > 64)
+            {
+                entries[entryIndex].status = S_FullyLoaded;
+                return 0;
+            }
+
+            const unsigned int srcSize = size - 4;
+            void *srcData = malloc(srcSize);
+            if (!srcData)
+            {
+                entries[entryIndex].status = S_FullyLoaded;
+                return 0;
+            }
+            memset(srcData, 0, srcSize);
+            OS_FileRead(streamFile, srcData, srcSize);
+
+            const unsigned int toMalloc = (cont.dataSize + segSize - 1) & -segSize;
+            int mallocSize = (toMalloc + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
+
+            cont.data = malloc(mallocSize + 64);
+            if (!cont.data)
+            {
+                free(srcData);
+                entries[entryIndex].status = S_FullyLoaded;
+                return 0;
+            }
+            memset(cont.data, 0, mallocSize + 64);
+
+            RLEDecompressSafe((unsigned char *)cont.data, cont.dataSize, (const unsigned char *)srcData, srcSize,
+                              segSize, rleToken);
+            free(srcData);
+        }
+#else
         OS_FileSetPosition(streamFile, fullDataOffsets[entryIndex]);
         OS_FileRead(streamFile, &cont.listing, sizeof(TextureListing));
 
@@ -322,6 +393,7 @@ unsigned int TextureDatabaseRuntime::LoadFullTexture(unsigned int entryIndex)
                           cont.listing.GetRLESegSize(), rleToken);
             free(srcData);
         }
+#endif
 
         // low-memory devices drop the top mip, except for a category with on-foot priority 10 and runtime-format
         // entries

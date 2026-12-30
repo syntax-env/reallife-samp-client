@@ -424,3 +424,7 @@ struct TextureDatabaseRuntime : public TextureDatabase
 unsigned int HashString(const char *name);
 void RLEDecompress(unsigned char *dest, unsigned int destSize, const unsigned char *source, unsigned int segSize,
                    unsigned int token);
+#ifdef SAMP_BUILD
+void RLEDecompressSafe(unsigned char *dest, unsigned int destSize, const unsigned char *source,
+                       unsigned int sourceSize, unsigned int segSize, unsigned int token);
+#endif
