@@ -3453,6 +3453,43 @@ static void RPC_OnDisplayGameText(RPCParameters *params) {
     char text[256] = {};
     bs.Read(text, len);
     text[len] = '\0';
+
+    // Detect server voice-range GameText notifications (both 9-level "VOICE RANGE: Xm" and legacy presets)
+    // so the local player immediately sees the 3D double-helix neon ring when pressing Z / /vrange.
+    {
+        char upper[256] = {};
+        int outIdx = 0;
+        for (int i = 0; i < len && outIdx < 254; ++i) {
+            if (text[i] == '~' && i + 2 < len && text[i + 2] == '~') {
+                i += 2;
+                continue;
+            }
+            char c = text[i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            upper[outIdx++] = c;
+        }
+        upper[outIdx] = '\0';
+
+        if (const char *p = strstr(upper, "VOICE RANGE")) {
+            // Parse first number in "VOICE RANGE: 18M (5/9)"
+            while (*p && (*p < '0' || *p > '9')) ++p;
+            if (*p >= '0' && *p <= '9') {
+                float dist = (float)atof(p);
+                if (dist >= 1.0f && dist <= 150.0f) {
+                    SampVoiceClient::NotifyLocalVoiceRange(dist);
+                }
+            }
+        } else if (strstr(upper, "VOICE WHISPER")) {
+            SampVoiceClient::NotifyLocalVoiceRange(8.0f);
+        } else if (strstr(upper, "VOICE NORMAL") || strstr(upper, "MEGAPHONE OFF") || strstr(upper, "MEGAPHONE_OFF")) {
+            SampVoiceClient::NotifyLocalVoiceRange(20.0f);
+        } else if (strstr(upper, "VOICE SHOUT")) {
+            SampVoiceClient::NotifyLocalVoiceRange(35.0f);
+        } else if (strstr(upper, "MEGAPHONE ON") || strstr(upper, "MEGAPHONE_ON")) {
+            SampVoiceClient::NotifyLocalVoiceRange(65.0f);
+        }
+    }
+
     SampOverlay::ShowGameText(style, timeMs, text);
 }
 

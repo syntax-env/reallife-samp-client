@@ -1743,6 +1743,12 @@ bool GetLocalVoiceRange(float &outRadius, float &outAlpha) {
     return outAlpha > 0.01f;
 }
 
+void NotifyLocalVoiceRange(float distanceMeters) {
+    if (distanceMeters < 1.0f || distanceMeters > 150.0f) return;
+    g_sv.localVoiceRange.store(distanceMeters, std::memory_order_relaxed);
+    g_sv.voiceRangeChangedMs.store(NowMs(), std::memory_order_relaxed);
+}
+
 } // namespace SampVoiceClient
 
 extern "C" float SampVoice_GetGameAudioDuckFactor() {

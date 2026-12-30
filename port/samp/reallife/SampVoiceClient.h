@@ -37,6 +37,8 @@ float GetLocalVoiceLevel();
 float GetRemoteVoiceLevel(uint16_t playerId);
 // Returns true if the 3D ground voice-range ring should be drawn (with radius in meters and alpha [0..1])
 bool GetLocalVoiceRange(float &outRadius, float &outAlpha);
+// Notify client that the server changed the local player's voice distance (flashes 3D range ring for ~1.8s)
+void NotifyLocalVoiceRange(float distanceMeters);
 
 } // namespace SampVoiceClient
 
