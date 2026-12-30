@@ -1164,6 +1164,10 @@ static void WorkerLoop() {
             if (g_forceAuthReq.exchange(false)) {
                 // Reload INI so edits to client_secret take effect without restarting gtasa.exe
                 LoadDiscordVcIni(cfgCopy, g_appId);
+                if (!cfgCopy.enabled) {
+                    cfgCopy.enabled = true;
+                    SaveDiscordVcIni(cfgCopy);
+                }
                 {
                     std::lock_guard<std::mutex> lock(g_mtx);
                     g_vcCfg = cfgCopy;

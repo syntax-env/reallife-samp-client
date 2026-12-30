@@ -2466,32 +2466,55 @@ static void DrawGameText(float sw, float sh) {
     DrawGtaFormattedText(dl, font, fontSize, sw * 0.5f, cy, 1, col, g_gameTextBuf);
 }
 
+#if defined(GTASA_WINDOWS) || defined(_WIN32)
+static char g_dvcToastText[256] = {};
+static float g_dvcToastTimer = 0.0f;
+
+static void ShowDvcToast(const char *msg, float seconds = 5.0f) {
+    if (!msg) return;
+    snprintf(g_dvcToastText, sizeof(g_dvcToastText), "%s", msg);
+    g_dvcToastTimer = seconds;
+}
+#endif
+
 static bool HandleDiscordVcChatCmd(const char *cmd) {
 #if defined(GTASA_WINDOWS) || defined(_WIN32)
     if (!cmd || cmd[0] != '/') return false;
-    if (strcmp(cmd, "/dvc") == 0 || strcmp(cmd, "/discordvc") == 0) {
+    std::string s(cmd);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    if (_stricmp(s.c_str(), "/dvc") == 0 || _stricmp(s.c_str(), "/discordvc") == 0) {
         bool on = DiscordRpc::ToggleVoiceOverlay();
+        ShowDvcToast(on
+            ? "Discord VC Overlay: ON (/dvc auth, /dvc test, /dvc status)"
+            : "Discord VC Overlay: OFF (type /dvc to show)");
         SampOverlay::AddChatMessage(0x5865F2FF, on
             ? "{5865F2}[Discord VC]{FFFFFF} Overlay enabled. Commands: /dvc auth, /dvc test, /dvc status"
             : "{5865F2}[Discord VC]{FFFFFF} Overlay hidden. Type /dvc again to show.");
         return true;
     }
-    if (strcmp(cmd, "/dvc test") == 0 || strcmp(cmd, "/discordvc test") == 0) {
+    if (_stricmp(s.c_str(), "/dvc test") == 0 || _stricmp(s.c_str(), "/discordvc test") == 0) {
         bool on = DiscordRpc::ToggleVoicePreview();
+        ShowDvcToast(on
+            ? "Discord VC Preview: ON (showing sample VC members)"
+            : "Discord VC Preview: OFF");
         SampOverlay::AddChatMessage(0x5865F2FF, on
             ? "{5865F2}[Discord VC]{FFFFFF} Preview mode ON (showing sample VC members)."
             : "{5865F2}[Discord VC]{FFFFFF} Preview mode OFF.");
         return true;
     }
-    if (strcmp(cmd, "/dvc auth") == 0 || strcmp(cmd, "/discordvc auth") == 0) {
+    if (_stricmp(s.c_str(), "/dvc auth") == 0 || _stricmp(s.c_str(), "/discordvc auth") == 0) {
         DiscordRpc::TriggerVoiceAuthorize();
+        ShowDvcToast("Discord VC: Reloaded discord_vc.ini & requested Discord Authorize...", 6.0f);
         SampOverlay::AddChatMessage(0x5865F2FF,
             "{5865F2}[Discord VC]{FFFFFF} Reloaded SAMP/discord_vc.ini and requested Discord authorization.");
         return true;
     }
-    if (strcmp(cmd, "/dvc status") == 0 || strcmp(cmd, "/discordvc status") == 0) {
+    if (_stricmp(s.c_str(), "/dvc status") == 0 || _stricmp(s.c_str(), "/discordvc status") == 0) {
         char st[192] = {};
         DiscordRpc::GetVoiceStatusText(st, sizeof(st));
+        char toast[256] = {};
+        snprintf(toast, sizeof(toast), "Discord VC Status: %s", st[0] ? st : "Idle");
+        ShowDvcToast(toast, 6.0f);
         char msg[256] = {};
         snprintf(msg, sizeof(msg), "{5865F2}[Discord VC]{FFFFFF} Status: %s", st[0] ? st : "Idle");
         SampOverlay::AddChatMessage(0x5865F2FF, msg);
@@ -2505,15 +2528,36 @@ static bool HandleDiscordVcChatCmd(const char *cmd) {
 
 static void DrawDiscordVcOverlay(float sw, float sh) {
 #if defined(GTASA_WINDOWS) || defined(_WIN32)
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+
+    // Render floating toast feedback (always visible even when CEF chat HUD hides ImGui chat)
+    if (g_dvcToastTimer > 0.0f && g_dvcToastText[0] != '\0') {
+        g_dvcToastTimer -= ImGui::GetIO().DeltaTime;
+        if (g_dvcToastTimer < 0.0f) g_dvcToastTimer = 0.0f;
+        float alpha = (g_dvcToastTimer < 0.5f) ? (g_dvcToastTimer / 0.5f) : 1.0f;
+        uint8_t a = (uint8_t)(alpha * 255.0f);
+        float uiScale = sh / 720.0f;
+        float fSize = 15.0f * uiScale;
+        ImFont *font = ImGui::GetFont();
+        ImVec2 tsz = font ? font->CalcTextSizeA(fSize, FLT_MAX, 0.0f, g_dvcToastText) : ImGui::CalcTextSize(g_dvcToastText);
+        float padX = 14.0f * uiScale;
+        float padY = 8.0f * uiScale;
+        float w = tsz.x + padX * 2.0f;
+        float h = tsz.y + padY * 2.0f;
+        float x = (sw - w) * 0.5f;
+        float y = sh * 0.14f;
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(24, 27, 34, (uint8_t)(alpha * 225.0f)), 10.0f * uiScale);
+        dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(88, 101, 242, a), 10.0f * uiScale, 0, 1.5f * uiScale);
+        dl->AddText(font, fSize, ImVec2(x + padX, y + padY), IM_COL32(255, 255, 255, a), g_dvcToastText);
+    }
+
     DiscordRpc::VoiceOverlayConfig cfg = DiscordRpc::GetVoiceOverlayConfig();
     if (!cfg.enabled) return;
 
     DiscordRpc::VoiceMember members[DiscordRpc::kMaxVoiceMembers];
     int count = DiscordRpc::GetVoiceMembers(members, cfg.maxUsers);
     if (count <= 0) return;
-
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    if (!dl) return;
 
     const float uiScale = (sh / 720.0f) * cfg.scale;
     const float avatarSize = 34.0f * uiScale;
