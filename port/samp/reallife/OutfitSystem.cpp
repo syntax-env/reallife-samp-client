@@ -1203,6 +1203,12 @@ static void EnsureHeadJawSkinWeights(RpGeometry* geom, const std::string& keyLow
     }
 
     if (modified > 0) {
+        // Align BONETAG_JAW inverse bind matrix with BONETAG_HEAD so that at rest (angle = 0)
+        // mats[jaw] == mats[head] produces a 100% closed mouth with zero rest-pose offset.
+        auto* invMats = const_cast<RwMatrixTag*>(RpSkinGetSkinToBoneMatrices(skin));
+        if (invMats) {
+            invMats[kJawBoneIdx] = invMats[kHeadBoneIdx];
+        }
         FLog("OutfitSystem: rigged %d jaw/lip/teeth vertices on '%s' (lipMidX=%.4f)",
              modified, keyLower.c_str(), lipMidX);
     }
@@ -1610,7 +1616,7 @@ bool COutfitSystem::RenderOutfitOnPed(CPed* ped, const PlayerOutfitState& outfit
 
     ped->UpdateRpHAnim();
     if (!g_outfitShadowPass) {
-        RealLifeProtocols::ApplyVoiceLipSyncOnPed(ped);
+        RealLifeProtocols::ApplyVoiceLipSyncOnPed(ped, true);
     }
     RpClump* clump = reinterpret_cast<RpClump*>(ped->m_pRwObject);
     RpHAnimHierarchy* hierarchy = GetAnimHierarchyFromSkinClump(clump);

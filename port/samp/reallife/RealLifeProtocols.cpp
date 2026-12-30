@@ -753,7 +753,7 @@ void OnPedClothesPacket(const uint8_t *data, size_t len) {
     }
 }
 
-void ApplyVoiceLipSyncOnPed(void *pedPtr) {
+void ApplyVoiceLipSyncOnPed(void *pedPtr, bool isOutfitHead) {
     if (!pedPtr) return;
     CPed *ped = reinterpret_cast<CPed *>(pedPtr);
     if (!ped->m_pRwObject || ped->m_pRwObject->type != rpCLUMP) return;
@@ -774,11 +774,10 @@ void ApplyVoiceLipSyncOnPed(void *pedPtr) {
 
     static float s_smoothMouth[SampWorldPools::kMaxPlayers + 1] = {};
     float cur = s_smoothMouth[slot];
-    float alpha = (targetLvl > cur) ? 0.35f : 0.22f;
+    float alpha = (targetLvl > cur) ? 0.38f : 0.28f;
     cur += (targetLvl - cur) * alpha;
-    if (cur < 0.005f) cur = 0.0f;
+    if (cur < 0.01f) cur = 0.0f;
     s_smoothMouth[slot] = cur;
-    if (cur <= 0.005f) return;
 
     RpClump *clump = reinterpret_cast<RpClump *>(ped->m_pRwObject);
     RpHAnimHierarchy *hierarchy = GetAnimHierarchyFromSkinClump(clump);
@@ -786,20 +785,37 @@ void ApplyVoiceLipSyncOnPed(void *pedPtr) {
     RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!mats) return;
 
-    // Smooth time phase for natural syllable rhythm on artist-rigged jaw meshes
+    int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
+    if (jawIdx < 0) return;
+
     using namespace std::chrono;
     double tSec = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count() * 0.001;
     float phase = (float)tSec + (float)(slot * 1.37f);
+    float syllable = 0.65f + 0.35f * sinf(phase * 18.0f);
+    float jawAngleDeg = cur * 13.0f * syllable;
 
-    // Audio-driven jaw opening on BONETAG_JAW (8) around local Z (ear-to-ear) hinge axis.
-    // Smoothly opens the lower lip/chin/teeth/tongue in sync with live speech syllables.
-    int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
-    if (jawIdx >= 0) {
-        static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f};
-        float syllable = 0.65f + 0.35f * sinf(phase * 18.0f);
-        float jawAngleDeg = cur * 18.0f * syllable;
-        RwMatrixRotate(&mats[jawIdx], &kLocalZ, jawAngleDeg, rwCOMBINEPRECONCAT);
+    if (isOutfitHead) {
+        // OutfitSystem heads share invBind[JAW] == invBind[HEAD], so always compute mats[jaw]
+        // fresh from mats[head] around the anatomical jaw hinge pivot:
+        // - When silent (cur == 0): mats[jaw] == mats[head] -> 100% closed mouth
+        // - When talking: rotates cleanly without ever accumulating across frames
+        int headIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_HEAD);
+        if (headIdx < 0) return;
+        mats[jawIdx] = mats[headIdx];
+        if (jawAngleDeg > 0.1f) {
+            static const RwV3d kPivot    = { 0.075f,  0.040f, 0.0f};
+            static const RwV3d kNegPivot = {-0.075f, -0.040f, 0.0f};
+            static const RwV3d kLocalZ   = { 0.0f,    0.0f,   1.0f};
+            RwMatrixTranslate(&mats[jawIdx], &kPivot, rwCOMBINEPRECONCAT);
+            RwMatrixRotate(&mats[jawIdx], &kLocalZ, jawAngleDeg, rwCOMBINEPRECONCAT);
+            RwMatrixTranslate(&mats[jawIdx], &kNegPivot, rwCOMBINEPRECONCAT);
+        }
+        return;
     }
+
+    if (jawAngleDeg <= 0.1f) return;
+    static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f};
+    RwMatrixRotate(&mats[jawIdx], &kLocalZ, jawAngleDeg, rwCOMBINEPRECONCAT);
 }
 
 bool OnRenderPed(void *pedPtr) {

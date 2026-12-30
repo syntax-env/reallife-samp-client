@@ -732,7 +732,7 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
 
         // Publish smoothed local voice level [0..1] for real-time jaw lip-sync
         float outRms = (float)sqrt(outSumSq / (double)n);
-        float lvl = gateOpen ? std::max(0.0f, std::min(1.0f, (outRms - 350.0f) / 5500.0f)) : 0.0f;
+        float lvl = gateOpen ? std::max(0.0f, std::min(1.0f, (outRms - 550.0f) / 5500.0f)) : 0.0f;
         float prevLvl = g_sv.localVoiceLevel.load(std::memory_order_relaxed);
         float smoothLvl = prevLvl + (lvl - prevLvl) * (lvl > prevLvl ? 0.55f : 0.30f);
         g_sv.localVoiceLevel.store(smoothLvl, std::memory_order_relaxed);
@@ -1183,7 +1183,7 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
             }
             int n = (decoded + 1) / 2;
             float rms = (n > 0) ? (float)sqrt(sumSq / (double)n) : 0.0f;
-            float lvl = std::max(0.0f, std::min(1.0f, (rms - 400.0f) / 7000.0f));
+            float lvl = std::max(0.0f, std::min(1.0f, (rms - 600.0f) / 6500.0f));
             g_sv.remoteVoiceLevel[hdr.sender].store(lvl, std::memory_order_relaxed);
             g_sv.remoteVoiceMs[hdr.sender].store(NowMs(), std::memory_order_relaxed);
         }
