@@ -984,6 +984,230 @@ RpAtomic* GrabFirstAtomicCallback(RpAtomic* atomic, void* data) {
     return atomic;
 }
 
+// Topology-aware runtime jaw rigging for GTA V / FiveM-style OutfitSystem head DFFs.
+// These head meshes already contain an open lip seam, upper teeth, lower teeth, tongue,
+// and inner mouth cavity, plus a valid BONETAG_JAW (index 6) inverse bind matrix —
+// they were simply exported with 100% BONETAG_HEAD (index 5) weights.
+// This weights ONLY the lower lip, chin, lower teeth, tongue, and lower mouth cavity
+// to BONETAG_JAW while keeping the upper lip, upper teeth, nose, cheeks, and neck untouched.
+static void EnsureHeadJawSkinWeights(RpGeometry* geom, const std::string& keyLower) {
+    if (!geom || !geom->morphTarget || !geom->morphTarget[0].verts || !geom->triangles) return;
+    if (keyLower.find("head") == std::string::npos || keyLower.find("hair") != std::string::npos) return;
+    RpSkin* skin = RpSkinGeometryGetSkin(geom);
+    if (!skin || RpSkinIsSplit(skin)) return;
+    if (RpSkinGetNumBones(skin) < 7) return;
+
+    const int numVerts = geom->numVertices;
+    const int numTris  = geom->numTriangles;
+    if (numVerts <= 0 || numTris <= 0) return;
+
+    auto* indices = const_cast<RwUInt32*>(RpSkinGetVertexBoneIndices(skin));
+    auto* weights = const_cast<RwMatrixWeights*>(RpSkinGetVertexBoneWeights(skin));
+    if (!indices || !weights) return;
+
+    constexpr uint32_t kHeadBoneIdx = 5; // BONETAG_HEAD
+    constexpr uint32_t kJawBoneIdx  = 6; // BONETAG_JAW (bone ID 8)
+
+    // Respect artist-rigged heads that already weight BONETAG_JAW
+    for (int i = 0; i < numVerts; ++i) {
+        uint32_t idx = indices[i];
+        const RwMatrixWeights& w = weights[i];
+        if (((idx & 0xFFu) == kJawBoneIdx && w.w0 > 0.05f) ||
+            (((idx >> 8) & 0xFFu) == kJawBoneIdx && w.w1 > 0.05f) ||
+            (((idx >> 16) & 0xFFu) == kJawBoneIdx && w.w2 > 0.05f) ||
+            (((idx >> 24) & 0xFFu) == kJawBoneIdx && w.w3 > 0.05f)) {
+            return;
+        }
+    }
+
+    const RwV3d* verts = geom->morphTarget[0].verts;
+
+    // 1. Build vertex adjacency and edge counts to find connected components & open lip seam
+    std::vector<std::vector<int>> adj((size_t)numVerts);
+    std::unordered_map<uint64_t, int> edgeCount;
+    edgeCount.reserve((size_t)numTris * 2);
+
+    auto addEdge = [&](int a, int b) {
+        if (a < 0 || b < 0 || a >= numVerts || b >= numVerts || a == b) return;
+        adj[(size_t)a].push_back(b);
+        adj[(size_t)b].push_back(a);
+        uint32_t lo = (uint32_t)(a < b ? a : b);
+        uint32_t hi = (uint32_t)(a < b ? b : a);
+        edgeCount[((uint64_t)lo << 32) | (uint64_t)hi]++;
+    };
+
+    for (int t = 0; t < numTris; ++t) {
+        int a = geom->triangles[t].vertIndex[0];
+        int b = geom->triangles[t].vertIndex[1];
+        int c = geom->triangles[t].vertIndex[2];
+        addEdge(a, b);
+        addEdge(b, c);
+        addEdge(c, a);
+    }
+
+    // Connected components
+    std::vector<int> compId((size_t)numVerts, -1);
+    std::vector<int> compSize;
+    std::vector<float> compMinX, compMaxX, compMinY, compMaxY;
+    std::vector<int> stack;
+    stack.reserve(256);
+
+    for (int i = 0; i < numVerts; ++i) {
+        if (compId[(size_t)i] != -1) continue;
+        int cid = (int)compSize.size();
+        int sz = 0;
+        float mnX = 1e9f, mxX = -1e9f, mnY = 1e9f, mxY = -1e9f;
+        compId[(size_t)i] = cid;
+        stack.push_back(i);
+        while (!stack.empty()) {
+            int u = stack.back();
+            stack.pop_back();
+            sz++;
+            mnX = std::min(mnX, verts[u].x);
+            mxX = std::max(mxX, verts[u].x);
+            mnY = std::min(mnY, verts[u].y);
+            mxY = std::max(mxY, verts[u].y);
+            for (int nb : adj[(size_t)u]) {
+                if (compId[(size_t)nb] == -1) {
+                    compId[(size_t)nb] = cid;
+                    stack.push_back(nb);
+                }
+            }
+        }
+        compSize.push_back(sz);
+        compMinX.push_back(mnX);
+        compMaxX.push_back(mxX);
+        compMinY.push_back(mnY);
+        compMaxY.push_back(mxY);
+    }
+
+    int mainComp = 0;
+    for (int c = 1; c < (int)compSize.size(); ++c) {
+        if (compSize[(size_t)c] > compSize[(size_t)mainComp]) mainComp = c;
+    }
+
+    // 2. Locate open lip boundary loop on mainComp (only proceed if mesh actually has an open lip seam)
+    std::vector<uint8_t> isBoundary((size_t)numVerts, 0);
+    for (const auto& kv : edgeCount) {
+        if (kv.second == 1) {
+            int a = (int)(kv.first >> 32);
+            int b = (int)(kv.first & 0xFFFFFFFFu);
+            isBoundary[(size_t)a] = 1;
+            isBoundary[(size_t)b] = 1;
+        }
+    }
+
+    float lipSumX = 0.0f;
+    int lipCount = 0;
+    float headMinX = compMinX[(size_t)mainComp];
+    float headMaxX = compMaxX[(size_t)mainComp];
+    float headSpanX = headMaxX - headMinX;
+    if (headSpanX < 0.15f) return;
+
+    for (int i = 0; i < numVerts; ++i) {
+        if (compId[(size_t)i] != mainComp || !isBoundary[(size_t)i]) continue;
+        const RwV3d& v = verts[i];
+        float nx = (v.x - headMinX) / headSpanX;
+        if (nx > 0.25f && nx < 0.55f && v.y > 0.075f && fabsf(v.z) < 0.038f) {
+            lipSumX += v.x;
+            lipCount++;
+        }
+    }
+    // Require a real open lip seam (>= 10 boundary vertices) so sealed meshes are never distorted
+    if (lipCount < 10) return;
+    const float lipMidX = lipSumX / (float)lipCount;
+
+    auto assignJawWeight = [&](int i, float jawFrac) {
+        if (jawFrac < 0.02f) return false;
+        if (jawFrac > 1.0f) jawFrac = 1.0f;
+        uint32_t idx = indices[i];
+        RwMatrixWeights& w = weights[i];
+        if ((idx & 0xFFu) != kHeadBoneIdx || w.w0 < 0.4f) return false;
+
+        float jawW = w.w0 * jawFrac;
+        w.w0 -= jawW;
+        if (w.w1 < 0.001f) {
+            w.w1 = jawW;
+            indices[i] = (idx & 0xFFFF00FFu) | (kJawBoneIdx << 8);
+            return true;
+        } else if (w.w2 < 0.001f) {
+            w.w2 = jawW;
+            indices[i] = (idx & 0xFF00FFFFu) | (kJawBoneIdx << 16);
+            return true;
+        } else if (w.w3 < 0.001f) {
+            w.w3 = jawW;
+            indices[i] = (idx & 0x00FFFFFFu) | (kJawBoneIdx << 24);
+            return true;
+        }
+        w.w0 += jawW;
+        return false;
+    };
+
+    int modified = 0;
+
+    // 3. Weight lower teeth, tongue, lower inner mouth cavity, and outer lower lip + chin
+    for (int i = 0; i < numVerts; ++i) {
+        int cid = compId[(size_t)i];
+        const RwV3d& v = verts[i];
+
+        if (cid != mainComp) {
+            // Skip eyes / lashes (well above mouth)
+            if (compMinX[(size_t)cid] > lipMidX + 0.025f) continue;
+            // Skip upper teeth (strictly at/above lip seam)
+            if (compMinX[(size_t)cid] >= lipMidX - 0.005f && compMaxX[(size_t)cid] > lipMidX + 0.010f) continue;
+
+            int sz = compSize[(size_t)cid];
+            if (compMaxX[(size_t)cid] <= lipMidX + 0.010f && sz >= 30 && sz <= 70) {
+                // Lower teeth
+                if (assignJawWeight(i, 1.0f)) modified++;
+            } else if (compMaxX[(size_t)cid] <= lipMidX + 0.012f && sz >= 8 && sz <= 28) {
+                // Tongue
+                if (assignJawWeight(i, 0.85f)) modified++;
+            } else if (sz >= 50 && sz <= 140) {
+                // Inner mouth cavity: only lower floor moves with jaw
+                float t = (lipMidX + 0.002f - v.x) / 0.010f;
+                t = std::max(0.0f, std::min(1.0f, t));
+                if (assignJawWeight(i, t * 0.95f)) modified++;
+            }
+            continue;
+        }
+
+        // Outer head skin (mainComp): keep upper lip (above lipMidX) 100% locked to HEAD
+        if (v.x > lipMidX + 0.0025f) continue;
+        if (v.x <= headMinX + 0.042f) continue; // keep neck seam locked
+        if (v.y <= 0.025f) continue;            // keep ears / back of head locked
+
+        // For vertices right on the lip seam, use neighbor average X to separate upper vs lower lip
+        if (v.x >= lipMidX - 0.0035f && !adj[(size_t)i].empty()) {
+            float nbrSumX = 0.0f;
+            for (int nb : adj[(size_t)i]) nbrSumX += verts[nb].x;
+            float nbrAvgX = nbrSumX / (float)adj[(size_t)i].size();
+            if (nbrAvgX > v.x + 0.0003f) {
+                // Upper lip edge vertex — keep 100% on HEAD!
+                continue;
+            }
+        }
+
+        // Mouth-corner & cheek taper: narrow right at the lip line (keeps mouth corners seamlessly closed),
+        // wider below the lip line so the entire chin drops smoothly with the lower lip.
+        float belowLip = std::max(0.0f, lipMidX - v.x);
+        float zRadius = (belowLip < 0.016f)
+                            ? (0.027f + (belowLip / 0.016f) * 0.023f)
+                            : 0.050f;
+        float zMask = std::max(0.0f, std::min(1.0f, (zRadius - fabsf(v.z)) / (zRadius * 0.55f)));
+        float neckFade = std::max(0.0f, std::min(1.0f, (v.x - (headMinX + 0.042f)) / 0.045f));
+        float frontFade = std::max(0.0f, std::min(1.0f, (v.y - 0.025f) / 0.045f));
+        float jawFrac = zMask * neckFade * frontFade * 0.95f;
+
+        if (assignJawWeight(i, jawFrac)) modified++;
+    }
+
+    if (modified > 0) {
+        FLog("OutfitSystem: rigged %d jaw/lip/teeth vertices on '%s' (lipMidX=%.4f)",
+             modified, keyLower.c_str(), lipMidX);
+    }
+}
+
 CachedClump* GetCachedClump(const std::string& relPath) {
     std::string key = ToLower(relPath);
     auto it = g_clumpCache.find(key);
@@ -1039,6 +1263,9 @@ CachedClump* GetCachedClump(const std::string& relPath) {
             entry.origFrame = reinterpret_cast<RwFrame*>(entry.atomic->object.object.parent);
             entry.isSkinned = (entry.atomic->geometry &&
                                RpSkinGeometryGetSkin(entry.atomic->geometry) != nullptr);
+            if (entry.isSkinned) {
+                EnsureHeadJawSkinWeights(entry.atomic->geometry, key);
+            }
         }
     }
 

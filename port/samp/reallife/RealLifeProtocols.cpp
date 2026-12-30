@@ -792,12 +792,12 @@ void ApplyVoiceLipSyncOnPed(void *pedPtr) {
     float phase = (float)tSec + (float)(slot * 1.37f);
 
     // Audio-driven jaw opening on BONETAG_JAW (8) around local Z (ear-to-ear) hinge axis.
-    // Only affects meshes with real Jaw weights (stock GTA:SA skins & artist-rigged heads).
+    // Smoothly opens the lower lip/chin/teeth/tongue in sync with live speech syllables.
     int jawIdx = RpHAnimIDGetIndex(hierarchy, BONETAG_JAW);
     if (jawIdx >= 0) {
         static const RwV3d kLocalZ = {0.0f, 0.0f, 1.0f};
-        float syllable = 0.72f + 0.28f * sinf(phase * 18.0f);
-        float jawAngleDeg = cur * 14.0f * syllable;
+        float syllable = 0.65f + 0.35f * sinf(phase * 18.0f);
+        float jawAngleDeg = cur * 18.0f * syllable;
         RwMatrixRotate(&mats[jawIdx], &kLocalZ, jawAngleDeg, rwCOMBINEPRECONCAT);
     }
 }
