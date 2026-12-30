@@ -1188,15 +1188,18 @@ static void EnsureHeadJawSkinWeights(RpGeometry* geom, const std::string& keyLow
             }
         }
 
-        // Mouth-corner & cheek taper: narrow right at the lip line (keeps mouth corners seamlessly closed),
-        // wider below the lip line so the entire chin drops smoothly with the lower lip.
+        // Smoothstep taper so skin bends smoothly at mouth corners, cheeks, and neck
+        auto smoothstep01 = [](float x) {
+            x = std::max(0.0f, std::min(1.0f, x));
+            return x * x * (3.0f - 2.0f * x);
+        };
         float belowLip = std::max(0.0f, lipMidX - v.x);
         float zRadius = (belowLip < 0.016f)
-                            ? (0.027f + (belowLip / 0.016f) * 0.023f)
-                            : 0.050f;
-        float zMask = std::max(0.0f, std::min(1.0f, (zRadius - fabsf(v.z)) / (zRadius * 0.55f)));
-        float neckFade = std::max(0.0f, std::min(1.0f, (v.x - (headMinX + 0.042f)) / 0.045f));
-        float frontFade = std::max(0.0f, std::min(1.0f, (v.y - 0.025f) / 0.045f));
+                            ? (0.026f + (belowLip / 0.016f) * 0.022f)
+                            : 0.048f;
+        float zMask = smoothstep01((zRadius - fabsf(v.z)) / (zRadius * 0.55f));
+        float neckFade = smoothstep01((v.x - (headMinX + 0.044f)) / 0.045f);
+        float frontFade = smoothstep01((v.y - 0.028f) / 0.045f);
         float jawFrac = zMask * neckFade * frontFade * 0.95f;
 
         if (assignJawWeight(i, jawFrac)) modified++;
