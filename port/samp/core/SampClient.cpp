@@ -2460,23 +2460,32 @@ static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listI
 
 static void SendChatOrCommand(const char *text) {
     if (!text || text[0] == '\0') return;
-    if (strncasecmp(text, "/krathong", 9) == 0 && (text[9] == '\0' || text[9] == ' ')) {
+    // When connected to the server, forward /fw, /krathong, /lantern to the server's
+    // rl_festival_fs.pwn so Packet 249 syncs them to all nearby players.
+    // Use /fwtest, /krathongtest, /lanterntest (or offline mode) for instant local preview.
+    const bool localPreviewKrathong =
+        (strncasecmp(text, "/krathongtest", 13) == 0 && (text[13] == '\0' || text[13] == ' ')) ||
+        (!g_connected && strncasecmp(text, "/krathong", 9) == 0 && (text[9] == '\0' || text[9] == ' '));
+    if (localPreviewKrathong) {
         CPlayerPed *ped = FindPlayerPed(-1);
         if (!ped) return;
-        const char *arg = text + 9;
+        const char *arg = text + (strncasecmp(text, "/krathongtest", 13) == 0 ? 13 : 9);
         while (*arg == ' ') ++arg;
         int variant = atoi(arg);
         int modelId = (variant >= 1 && variant <= 5) ? (15215 + variant) : 15216;
         FireworkSystem::FloatKrathong(ped, modelId);
         char msg[96];
-        snprintf(msg, sizeof(msg), "-> Floating Krathong (model %d, REALLIFE:lkd_kr_a/b). Use /krathong [1-5] for variants.", modelId);
+        snprintf(msg, sizeof(msg), "-> Floating Krathong (model %d, REALLIFE:lkd_kr_a/b). Use [1-5] for variants.", modelId);
         SampOverlay::AddChatMessage(0xFFB3D9FF, msg);
         return;
     }
-    if (strncasecmp(text, "/lantern", 8) == 0 && (text[8] == '\0' || text[8] == ' ')) {
+    const bool localPreviewLantern =
+        (strncasecmp(text, "/lanterntest", 12) == 0 && (text[12] == '\0' || text[12] == ' ')) ||
+        (!g_connected && strncasecmp(text, "/lantern", 8) == 0 && (text[8] == '\0' || text[8] == ' '));
+    if (localPreviewLantern) {
         CPlayerPed *ped = FindPlayerPed(-1);
         if (!ped) return;
-        const char *arg = text + 8;
+        const char *arg = text + (strncasecmp(text, "/lanterntest", 12) == 0 ? 12 : 8);
         while (*arg == ' ') ++arg;
         int count = atoi(arg);
         FireworkSystem::ReleaseSkyLantern(ped, 15574);
@@ -2490,15 +2499,18 @@ static void SendChatOrCommand(const char *text) {
                 FireworkSystem::SpawnSkyLanternAt(p.x + cosf(ang) * dist, p.y + sinf(ang) * dist, p.z + zOff, 15574);
             }
             char msg[96];
-            snprintf(msg, sizeof(msg), "-> Released %d glowing sky lanterns (model 15574, REALLIFE:lkd_khom)!", count);
+            snprintf(msg, sizeof(msg), "-> Released %d glowing sky lanterns (REALLIFE:lkd_khom)!", count);
             SampOverlay::AddChatMessage(0xFFD966FF, msg);
         } else {
-            SampOverlay::AddChatMessage(0xFFD966FF, "-> Releasing glowing sky lantern (model 15574, REALLIFE:lkd_khom). Try /lantern 15!");
+            SampOverlay::AddChatMessage(0xFFD966FF, "-> Releasing glowing sky lantern (REALLIFE:lkd_khom). Try /lanterntest 15!");
         }
         return;
     }
-    if (strncasecmp(text, "/fw", 3) == 0 && (text[3] == '\0' || text[3] == ' ')) {
-        const char *arg = text + 3;
+    const bool localPreviewFw =
+        (strncasecmp(text, "/fwtest", 7) == 0 && (text[7] == '\0' || text[7] == ' ')) ||
+        (!g_connected && strncasecmp(text, "/fw", 3) == 0 && (text[3] == '\0' || text[3] == ' '));
+    if (localPreviewFw) {
+        const char *arg = text + (strncasecmp(text, "/fwtest", 7) == 0 ? 7 : 3);
         while (*arg == ' ') ++arg;
 
         if (strncasecmp(arg, "stop", 4) == 0) {
@@ -4522,6 +4534,9 @@ static void OnGameProcess() {
                 break;
             case 222:
                 RealLifeProtocols::OnVoicePacket(pkt->data, pkt->length);
+                break;
+            case 249:
+                FireworkSystem::OnFestivalPacket(pkt->data, pkt->length, g_localPlayerId);
                 break;
             case 251:
                 HandleLauncherAuthChallenge(pkt);

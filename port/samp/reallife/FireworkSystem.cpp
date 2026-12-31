@@ -14,6 +14,7 @@
 #include "Code/ModelInfo/ModelInfo.h"
 #include "Code/Objects/Object.h"
 #include "Code/Peds/Ped.h"
+#include "Code/Peds/PlayerPed.h"
 #include "Code/Renderer/Streaming.h"
 #include "Code/Renderer/pointlights.h"
 #include "Code/RwStuff/handy.h"
@@ -2047,6 +2048,124 @@ void Shutdown() {
         g_glowRaster = nullptr;
     }
     g_glowInitTried = false;
+}
+
+void OnFestivalPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) {
+    if (!data || len < 2 || data[0] != 249) return;
+    const uint8_t sub = data[1];
+    size_t off = 2;
+
+    auto readU8 = [&](uint8_t &v) -> bool {
+        if (off + 1 > len) return false;
+        v = data[off++];
+        return true;
+    };
+    auto readU16 = [&](uint16_t &v) -> bool {
+        if (off + 2 > len) return false;
+        memcpy(&v, data + off, 2);
+        off += 2;
+        return true;
+    };
+    auto readU32 = [&](uint32_t &v) -> bool {
+        if (off + 4 > len) return false;
+        memcpy(&v, data + off, 4);
+        off += 4;
+        return true;
+    };
+    auto readF32 = [&](float &v) -> bool {
+        if (off + 4 > len) return false;
+        memcpy(&v, data + off, 4);
+        off += 4;
+        return true;
+    };
+    auto resolvePed = [&](uint16_t playerId) -> CPed * {
+        if (playerId == 0xFFFF || playerId == localPlayerId) {
+            return FindPlayerPed(-1);
+        }
+        return SampWorldPools::GetRemotePlayerPed(playerId);
+    };
+
+    switch (sub) {
+        case 1: { // FEST_SUB_LAUNCH_FW
+            uint8_t pat = 2;
+            float x = 0, y = 0, z = 0, climb = 36.0f;
+            uint32_t c1 = 0, c2 = 0;
+            if (!readU8(pat) || !readF32(x) || !readF32(y) || !readF32(z)) return;
+            readU32(c1);
+            readU32(c2);
+            readF32(climb);
+            if (pat > (uint8_t)Pattern::Finale) pat = (uint8_t)Pattern::Chrysanthemum;
+            if (climb < 8.0f || climb > 120.0f) climb = 36.0f;
+            Launch(x, y, z, (Pattern)pat, c1, c2, climb);
+            break;
+        }
+        case 2: { // FEST_SUB_LAUNCH_FINALE
+            float x = 0, y = 0, z = 0, dx = 0, dy = 1.0f;
+            if (!readF32(x) || !readF32(y) || !readF32(z)) return;
+            readF32(dx);
+            readF32(dy);
+            LaunchFinale(x, y, z, dx, dy);
+            break;
+        }
+        case 3: { // FEST_SUB_HANDHELD_FW
+            uint16_t pid = 0xFFFF;
+            float dur = 16.0f;
+            uint8_t shots = 5, pat = (uint8_t)Pattern::Finale;
+            uint32_t rgb = 0xFFD26A;
+            if (!readU16(pid)) return;
+            readF32(dur);
+            readU8(shots);
+            readU8(pat);
+            readU32(rgb);
+            if (pat > (uint8_t)Pattern::Finale) pat = (uint8_t)Pattern::Finale;
+            if (CPed *ped = resolvePed(pid)) {
+                AttachHandheld(ped, dur, (int)shots, (Pattern)pat, rgb);
+            }
+            break;
+        }
+        case 4: { // FEST_SUB_CLEAR_HANDHELD
+            uint16_t pid = 0xFFFF;
+            if (!readU16(pid)) return;
+            if (pid == 0xFFFE) {
+                ClearHandheld(nullptr);
+            } else if (CPed *ped = resolvePed(pid)) {
+                ClearHandheld(ped);
+            }
+            break;
+        }
+        case 5: { // FEST_SUB_FLOAT_KRATHONG
+            uint16_t pid = 0xFFFF, modelId = 15216;
+            if (!readU16(pid)) return;
+            readU16(modelId);
+            if (CPed *ped = resolvePed(pid)) {
+                FloatKrathong(ped, (int)modelId);
+            }
+            break;
+        }
+        case 6: { // FEST_SUB_RELEASE_LANTERN
+            uint16_t pid = 0xFFFF, modelId = 15574;
+            if (!readU16(pid)) return;
+            readU16(modelId);
+            if (CPed *ped = resolvePed(pid)) {
+                ReleaseSkyLantern(ped, (int)modelId);
+            }
+            break;
+        }
+        case 7: { // FEST_SUB_SPAWN_LANTERN_AT
+            float x = 0, y = 0, z = 0;
+            uint16_t modelId = 15574;
+            if (!readF32(x) || !readF32(y) || !readF32(z)) return;
+            readU16(modelId);
+            SpawnSkyLanternAt(x, y, z, (int)modelId);
+            break;
+        }
+        case 8: { // FEST_SUB_CLEAR_ALL
+            ResetAll();
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 } // namespace FireworkSystem

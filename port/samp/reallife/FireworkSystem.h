@@ -51,6 +51,9 @@ void ReleaseSkyLantern(CPed *ped, int modelId = 15574);
 // Spawn an ambient floating sky lantern directly at (x, y, z) rising into the night sky.
 void SpawnSkyLanternAt(float x, float y, float z, int modelId = 15574);
 
+// Handle server-synced Real Life Festival Packet 249 (Fireworks, Handheld, Krathong, Lantern).
+void OnFestivalPacket(const uint8_t *data, size_t len, uint16_t localPlayerId);
+
 // Per-frame physics & audio update (call from OnGameProcess).
 void Update(float dtSeconds);
 
