@@ -256,7 +256,11 @@ public:
     HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR *value) override {
         if (!value) return E_POINTER;
-        *value = nullptr;
+        static const wchar_t kVer[] = L"100.0.1185.0";
+        size_t bytes = sizeof(kVer);
+        *value = (LPWSTR)CoTaskMemAlloc(bytes);
+        if (!*value) return E_OUTOFMEMORY;
+        memcpy(*value, kVer, bytes);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return S_OK; }
@@ -392,7 +396,14 @@ void Init(HWND parentHwnd) {
     opts->Release();
     if (FAILED(hr)) {
         char msg[160];
-        snprintf(msg, sizeof(msg), "CreateCoreWebView2EnvironmentWithOptions sync fail: HRESULT=0x%08lX", (unsigned long)hr);
+        snprintf(msg, sizeof(msg), "CreateCoreWebView2EnvironmentWithOptions(opts) failed: HRESULT=0x%08lX -> retrying with default options", (unsigned long)hr);
+        printf("[GTASA-Win] WebView2 %s\n", msg);
+        OmpCefHandshake::LogDiagnostic("WebView2", msg);
+        hr = createEnv(nullptr, userData.c_str(), nullptr, new EnvCompletedHandler());
+    }
+    if (FAILED(hr)) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "CreateCoreWebView2EnvironmentWithOptions(default) failed: HRESULT=0x%08lX", (unsigned long)hr);
         printf("[GTASA-Win] WebView2 %s\n", msg);
         OmpCefHandshake::LogDiagnostic("WebView2", msg);
         SampOverlay::AddChatMessage(0xFF6666FF, "[CEF Error] Microsoft Edge WebView2 Runtime is not installed. Please install WebView2 Runtime.");
