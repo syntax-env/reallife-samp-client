@@ -1028,6 +1028,18 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 
 - (void)launchGameViewController {
     printf("[GTASA-iOS] launchGameViewController: switching from Flutter launcher to RealLifeViewController\n");
+    // Configure AVAudioSession only when entering the game (never during Flutter launcher startup).
+    // Uses AVAudioSessionModeDefault + DefaultToSpeaker + AllowBluetoothA2DP so iOS stays in
+    // normal loud stereo media mode (no phone-call handset slider, no HFP earpiece routing).
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *err = nil;
+    [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                    mode:AVAudioSessionModeDefault
+                 options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
+                          AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                          AVAudioSessionCategoryOptionMixWithOthers)
+                   error:&err];
+    [session setActive:YES error:&err];
     g_rootVC = [[RealLifeViewController alloc] init];
     // Swap rootViewController directly (avoid UIView transitionWithView snapshot racing Flutter Metal vs EAGL).
     self.window.rootViewController = g_rootVC;
@@ -1060,49 +1072,6 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
         }
     }
 #endif
-
-    // Configure AVAudioSession for normal loud game/media loudspeaker output + SampVoice mic capture.
-    // IMPORTANT: Do NOT use AVAudioSessionModeVideoChat or VoiceChat — those switch iOS into
-    // phone-call audio mode (handset icon volume slider, low-volume earpiece/HFP routing).
-    // Acoustic echo cancellation is handled cleanly in software by VoiceAec (320 ms PBFDAF).
-    __block BOOL isConfiguringAudio = NO;
-    void (^configureGameAudioSession)(BOOL initialSetup) = ^(BOOL initialSetup) {
-        if (isConfiguringAudio) return;
-        isConfiguringAudio = YES;
-        AVAudioSession *session = [AVAudioSession sharedInstance];
-        NSError *err = nil;
-        if (initialSetup) {
-            [session setCategory:AVAudioSessionCategoryPlayAndRecord
-                            mode:AVAudioSessionModeDefault
-                         options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
-                                  AVAudioSessionCategoryOptionAllowBluetoothA2DP |
-                                  AVAudioSessionCategoryOptionAllowBluetooth |
-                                  AVAudioSessionCategoryOptionMixWithOthers)
-                           error:&err];
-            [session setActive:YES error:&err];
-        }
-        // Only override to built-in speaker if iOS actually routed to the quiet phone earpiece
-        for (AVAudioSessionPortDescription *outPort in session.currentRoute.outputs) {
-            if ([outPort.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) {
-                [session overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:&err];
-                break;
-            }
-        }
-        isConfiguringAudio = NO;
-    };
-    configureGameAudioSession(YES);
-    [[NSNotificationCenter defaultCenter]
-        addObserverForName:AVAudioSessionRouteChangeNotification
-                    object:nil
-                     queue:[NSOperationQueue mainQueue]
-                usingBlock:^(NSNotification *note) {
-                    // Only react when headphones/Bluetooth are unplugged (NEVER on CategoryChange,
-                    // which would re-trigger itself in a main-thread loop!).
-                    NSInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] integerValue];
-                    if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
-                        configureGameAudioSession(NO);
-                    }
-                }];
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
