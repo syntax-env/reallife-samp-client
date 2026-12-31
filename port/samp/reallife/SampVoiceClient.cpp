@@ -64,13 +64,13 @@ constexpr int64_t kKeepAliveIntervalMs = 2000;
 constexpr int kPreBufferFrames = 1;
 constexpr int64_t kPreBufferMaxWaitMs = 80;
 
-// Compensate for GTA:SA's alListenerf(AL_GAIN, 0.5f) at a comfortable, clear speech level
-// without over-amplifying room noise or speaker-to-mic echo.
-constexpr float kRxDefaultGain = 1.9f;
-constexpr float kRxMinGain = 0.9f;
-constexpr float kRxMaxGain = 3.2f;
-constexpr float kRxTargetRms = 8200.0f;
-constexpr float kRxSpeechFloorRms = 350.0f;
+// Compensate for GTA:SA's alListenerf(AL_GAIN, 0.5f) at a clean, natural speech level
+// without creating a TX*RX acoustic feedback loop (> 4x round-trip gain causes speaker howling).
+constexpr float kRxDefaultGain = 1.65f;
+constexpr float kRxMinGain = 0.85f;
+constexpr float kRxMaxGain = 2.1f;
+constexpr float kRxTargetRms = 7200.0f;
+constexpr float kRxSpeechFloorRms = 550.0f;
 
 enum SVControlType : uint16_t {
     kCtrlServerInfo = 0,
@@ -630,22 +630,22 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
 
 #if defined(__ANDROID__) || defined(__APPLE__)
     constexpr bool kIsMobile = true;
-    constexpr float kBaseNoiseFloor = 100.0f;
-    constexpr float kAcousticCoupling = 0.22f; // Post-AEC residual echo gate margin
-    constexpr float kMaxAgcGain = 3.5f;
-    constexpr float kDoubleTalkMaxAgc = 1.8f;
+    constexpr float kBaseNoiseFloor = 180.0f;
+    constexpr float kAcousticCoupling = 0.30f; // Strong speakerphone echo guard
+    constexpr float kMaxAgcGain = 2.2f;
+    constexpr float kDoubleTalkMaxAgc = 1.15f;
 #else
     constexpr bool kIsMobile = false;
-    constexpr float kBaseNoiseFloor = 80.0f;
-    constexpr float kAcousticCoupling = 0.16f; // Protects laptop speakers without headphones
-    constexpr float kMaxAgcGain = 3.5f;
-    constexpr float kDoubleTalkMaxAgc = 1.8f;
+    constexpr float kBaseNoiseFloor = 120.0f;
+    constexpr float kAcousticCoupling = 0.22f; // Protects laptop speakers without headphones
+    constexpr float kMaxAgcGain = 2.2f;
+    constexpr float kDoubleTalkMaxAgc = 1.15f;
 #endif
 
-    constexpr float kTargetRms = 6800.0f;
-    constexpr float kMinAgcGain = 0.75f;
-    constexpr float kClosedGateFloor = 0.025f; // -32 dB suppression when not speaking so echo cannot loop
-    constexpr int kHangoverSubFrames = 14;     // 280 ms speech tail hangover (14 x 20 ms)
+    constexpr float kTargetRms = 5800.0f;
+    constexpr float kMinAgcGain = 0.65f;
+    constexpr float kClosedGateFloor = 0.01f;  // -40 dB hard silence when not speaking (kills feedback loops)
+    constexpr int kHangoverSubFrames = 12;     // 240 ms speech tail hangover (12 x 20 ms)
     constexpr int kSubFrameSamples = 960;      // 20 ms at 48 kHz
 
     int64_t nowMs = NowMs();
@@ -897,9 +897,9 @@ static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16
     // on both mobile speakerphones and laptops without headphones (still audible during double-talk).
     if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
 #if defined(__ANDROID__) || defined(__APPLE__)
-        g *= 0.35f;
+        g *= 0.22f;
 #else
-        g *= 0.40f;
+        g *= 0.30f;
 #endif
     }
     alSourcef(ch.source, AL_GAIN, g);
@@ -1648,9 +1648,9 @@ void UpdateListener(float x, float y, float z) {
             float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
             if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
 #if defined(__ANDROID__) || defined(__APPLE__)
-                g *= 0.35f;
+                g *= 0.22f;
 #else
-                g *= 0.40f;
+                g *= 0.30f;
 #endif
             }
             alSourcef(ch.source, AL_GAIN, g);
@@ -1760,12 +1760,12 @@ extern "C" float SampVoice_GetGameAudioDuckFactor() {
                                (SampVoiceClient::g_sv.farEndVoiceRms.load(std::memory_order_relaxed) >= 150.0f);
 #if defined(__APPLE__)
     // Apple's closed-source OpenAL.framework does not expose the raw game-SFX speaker mix to VoiceAec,
-    // so smoothly duck GTA:SA SFX to 0.15x while holding PTT on iOS to prevent SFX echo into the mic.
+    // so duck GTA:SA SFX/rain to 0.04x while holding PTT on iOS to eliminate SFX echo into the mic.
     const bool activeMic = connected &&
                            !SampVoiceClient::g_sv.serverMuted.load(std::memory_order_relaxed) &&
                            (SampVoiceClient::g_sv.talking.load(std::memory_order_relaxed) ||
                             SampVoiceClient::g_sv.serverRecording.load(std::memory_order_relaxed));
-    const float target = activeMic ? 0.15f : (activeRxVoice ? 0.75f : 1.0f);
+    const float target = activeMic ? 0.04f : (activeRxVoice ? 0.75f : 1.0f);
 #else
     // On Android (OpenAL Soft speaker-mix hook) & PC, VoiceAec cancels speaker bleed so SFX stays ON.
     const float target = activeRxVoice ? 0.75f : 1.0f;
