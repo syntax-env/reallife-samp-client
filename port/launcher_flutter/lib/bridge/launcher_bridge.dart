@@ -56,7 +56,7 @@ class LauncherState {
     this.isLaunching = false,
     this.syncProgress = 0.0,
     this.syncStatus = 'Ready to play',
-    this.appVersion = '1.0.12',
+    this.appVersion = '1.0.13',
     this.updateAvailable = false,
     this.forceUpdate = false,
     this.updateVersion = '',

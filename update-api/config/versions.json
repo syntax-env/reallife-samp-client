@@ -10,31 +10,31 @@
   },
   "platforms": {
     "windows": {
-      "latestVersion": "1.0.12",
+      "latestVersion": "1.0.13",
       "minVersion": "1.0.0",
       "requireLatest": true,
-      "gamedataVersion": "2026.12.21.1",
+      "gamedataVersion": "2026.12.31.1",
       "downloadUrl": "/api/v1/releases/windows",
       "sha256": "",
-      "changelog": "Hookless cross-platform SA-MP PC client with fixed SampVoice 48 kHz (jitter pre-buffer, FEC/PLC, mic AGC, proximity volume)."
+      "changelog": "v1.0.13: Cross-platform RenderWare Fireworks (6 signature patterns + two-handed handheld with face lighting), Phra Pratip & Sky Lanterns (Packet 249), and performance optimizations."
     },
     "android": {
-      "latestVersion": "1.0.12",
+      "latestVersion": "1.0.13",
       "minVersion": "1.0.0",
       "requireLatest": true,
-      "gamedataVersion": "2026.12.21.1",
+      "gamedataVersion": "2026.12.31.1",
       "downloadUrl": "/api/v1/releases/android",
       "sha256": "",
-      "changelog": "Hookless Android arm64/armv7 client with native OpenSL ES voice chat mic capture, proximity volume, and jitter pre-buffering."
+      "changelog": "v1.0.13: Cross-platform RenderWare Fireworks (6 signature patterns + two-handed handheld with face lighting), Phra Pratip & Sky Lanterns (Packet 249), and performance optimizations."
     },
     "ios": {
-      "latestVersion": "1.0.12",
+      "latestVersion": "1.0.13",
       "minVersion": "1.0.0",
       "requireLatest": true,
-      "gamedataVersion": "2026.12.21.1",
+      "gamedataVersion": "2026.12.31.1",
       "downloadUrl": "/api/v1/releases/ios",
       "sha256": "",
-      "changelog": "Hookless iOS arm64 sideload IPA with fixed SampVoice 48 kHz (jitter pre-buffer, FEC/PLC, mic AGC, proximity volume)."
+      "changelog": "v1.0.13: Cross-platform RenderWare Fireworks (6 signature patterns + two-handed handheld with face lighting), Phra Pratip & Sky Lanterns (Packet 249), and performance optimizations."
     }
   }
 }

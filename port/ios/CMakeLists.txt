@@ -115,8 +115,8 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   "${ROOT}/port/samp/reallife/SampVoiceClient.cpp"
 )
 
-set(IOS_APP_VERSION "1.0.12" CACHE STRING "iOS CFBundleShortVersionString")
-set(IOS_BUILD_NUMBER "12" CACHE STRING "iOS CFBundleVersion")
+set(IOS_APP_VERSION "1.0.13" CACHE STRING "iOS CFBundleShortVersionString")
+set(IOS_BUILD_NUMBER "13" CACHE STRING "iOS CFBundleVersion")
 
 set_target_properties(RealLifeSA PROPERTIES
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
