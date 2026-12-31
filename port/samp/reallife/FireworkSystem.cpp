@@ -13,6 +13,7 @@
 #include "Code/Peds/Ped.h"
 #include "Code/Renderer/pointlights.h"
 #include "Code/RwStuff/handy.h"
+#include "pools/SampWorldPools.h"
 #include "RWMBR/SDK/plugin/hanim/rphanim.h"
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"
@@ -763,65 +764,79 @@ bool ComputeHandheldPose(CPed *ped, Vec3 &outGrip, Vec3 &outTip, Vec3 &outDir, V
     RwMatrix *boneMats = RpHAnimHierarchyGetMatrixArray(hier);
     if (!boneMats) return false;
 
-    // Right hand bone (BONE_RIGHTHAND = 24), Head bone (BONE_HEAD = 8, fallback 5)
-    int handIdx = RpHAnimIDGetIndex(hier, 24);
-    if (handIdx < 0) return false;
+    // Right hand (24), Left hand (34), Head (8, fallback 5)
+    int rHandIdx = RpHAnimIDGetIndex(hier, 24);
+    int lHandIdx = RpHAnimIDGetIndex(hier, 34);
+    if (rHandIdx < 0 && lHandIdx < 0) return false;
 
-    const RwMatrix &hm = boneMats[handIdx];
     const CMatrix &pm = ped->GetMatrix();
-
-    // Forward direction of the ped so the firework angles nicely forward & slightly up
     Vec3 pedFwd = {pm.xy, pm.yy, pm.zy};
     float pfLen = sqrtf(pedFwd.x * pedFwd.x + pedFwd.y * pedFwd.y + pedFwd.z * pedFwd.z);
     if (pfLen > 0.001f) { pedFwd.x /= pfLen; pedFwd.y /= pfLen; pedFwd.z /= pfLen; }
     else { pedFwd = {0.0f, 1.0f, 0.0f}; }
 
-    // Grip centered in right palm
-    outGrip = {
-        hm.pos.x + hm.right.x * 0.04f + hm.up.x * 0.03f,
-        hm.pos.y + hm.right.y * 0.04f + hm.up.y * 0.03f,
-        hm.pos.z + hm.right.z * 0.04f + hm.up.z * 0.03f,
-    };
+    // Anchor right between BOTH hands (real-life two-handed grip in front of torso)
+    Vec3 handCenter{};
+    if (rHandIdx >= 0 && lHandIdx >= 0) {
+        const RwMatrix &rm = boneMats[rHandIdx];
+        const RwMatrix &lm = boneMats[lHandIdx];
+        handCenter = {
+            (rm.pos.x + lm.pos.x) * 0.5f + pedFwd.x * 0.04f,
+            (rm.pos.y + lm.pos.y) * 0.5f + pedFwd.y * 0.04f,
+            (rm.pos.z + lm.pos.z) * 0.5f,
+        };
+    } else {
+        const RwMatrix &hm = boneMats[rHandIdx >= 0 ? rHandIdx : lHandIdx];
+        handCenter = {hm.pos.x + pedFwd.x * 0.05f, hm.pos.y + pedFwd.y * 0.05f, hm.pos.z};
+    }
 
-    // Angle tube upward & forward so the glowing tip sits clearly in front of the player's face/chest
+    // Aim firework cleanly upward toward the sky (~74 degrees elevation, slightly forward away from face)
     Vec3 dir = {
-        pedFwd.x * 0.42f + hm.up.x * 0.15f,
-        pedFwd.y * 0.42f + hm.up.y * 0.15f,
-        0.90f,
+        pedFwd.x * 0.28f,
+        pedFwd.y * 0.28f,
+        0.96f,
     };
     float dLen = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
     if (dLen > 0.001f) { dir.x /= dLen; dir.y /= dLen; dir.z /= dLen; }
     else { dir = {0.0f, 0.0f, 1.0f}; }
     outDir = dir;
 
-    constexpr float kTubeLength = 0.44f;
+    // Substantial real-life Roman candle / mortar tube held with both hands:
+    // extends 0.20m below grip and 0.58m above grip (total 0.78m) pointing to the sky
+    constexpr float kBelowGrip = 0.20f;
+    constexpr float kAboveGrip = 0.58f;
+    outGrip = {
+        handCenter.x - dir.x * kBelowGrip,
+        handCenter.y - dir.y * kBelowGrip,
+        handCenter.z - dir.z * kBelowGrip,
+    };
     outTip = {
-        outGrip.x + dir.x * kTubeLength,
-        outGrip.y + dir.y * kTubeLength,
-        outGrip.z + dir.z * kTubeLength,
+        handCenter.x + dir.x * kAboveGrip,
+        handCenter.y + dir.y * kAboveGrip,
+        handCenter.z + dir.z * kAboveGrip,
     };
 
-    // Place the face-illumination light between the spark tip and just in front of the player's face
-    // so the face, eyes, and chest receive rich warm firework lighting without self-occlusion.
+    // Place the warm flickering face light right in front of the player's face,
+    // blended toward the glowing muzzle so face, chin, eyes, and both hands are lit up.
     int headIdx = RpHAnimIDGetIndex(hier, 8);
     if (headIdx < 0) headIdx = RpHAnimIDGetIndex(hier, 5);
     if (headIdx >= 0) {
         const RwMatrix &headM = boneMats[headIdx];
         Vec3 frontOfFace = {
-            headM.pos.x + pedFwd.x * 0.42f,
-            headM.pos.y + pedFwd.y * 0.42f,
-            headM.pos.z + 0.04f,
+            headM.pos.x + pedFwd.x * 0.40f,
+            headM.pos.y + pedFwd.y * 0.40f,
+            headM.pos.z + 0.06f,
         };
         outFaceLight = {
-            outTip.x * 0.45f + frontOfFace.x * 0.55f,
-            outTip.y * 0.45f + frontOfFace.y * 0.55f,
-            outTip.z * 0.45f + frontOfFace.z * 0.55f,
+            outTip.x * 0.40f + frontOfFace.x * 0.60f,
+            outTip.y * 0.40f + frontOfFace.y * 0.60f,
+            outTip.z * 0.40f + frontOfFace.z * 0.60f,
         };
     } else {
         outFaceLight = {
-            outTip.x + pedFwd.x * 0.15f,
-            outTip.y + pedFwd.y * 0.15f,
-            outTip.z + 0.25f,
+            outTip.x - pedFwd.x * 0.05f,
+            outTip.y - pedFwd.y * 0.05f,
+            outTip.z + 0.15f,
         };
     }
     return true;
@@ -843,8 +858,8 @@ void RenderHandheldTube(const Vec3 &basePos, const Vec3 &tipPos, const Vec3 &dir
         dir.x * u.y - dir.y * u.x,
     };
 
-    constexpr int kSides = 8;
-    constexpr float kRadius = 0.018f;
+    constexpr int kSides = 10;
+    constexpr float kRadius = 0.026f;
     RwIm3DVertex strip[(kSides + 1) * 2];
 
     for (int i = 0; i <= kSides; ++i) {
@@ -908,17 +923,28 @@ void AttachHandheld(CPed *ped,
     h.shotPattern = shotPattern;
     h.sparkColor = (sparkRgb != 0) ? RgbFromHex(sparkRgb) : Rgb{1.0f, 0.82f, 0.42f};
     h.pulseColor = h.sparkColor;
+
+    // Two-handed front-carry upper-body pose (allows walking/turning while holding with both hands)
+    SampWorldPools::ApplyPlayerAnimation(ped, "CARRY", "crry_prtial", 4.1f, true, false, false, true, 0);
 }
 
 void ClearHandheld(CPed *ped) {
     if (!ped) {
-        for (int i = 0; i < kMaxHandhelds; ++i) g_handhelds[i].alive = false;
+        for (int i = 0; i < kMaxHandhelds; ++i) {
+            if (g_handhelds[i].alive) {
+                if (CPed *p = CPools::GetPed(g_handhelds[i].pedHandle)) {
+                    if (p == g_handhelds[i].ped) SampWorldPools::ClearPlayerAnimations(p);
+                }
+                g_handhelds[i].alive = false;
+            }
+        }
         return;
     }
     int32 handle = CPools::GetPedRef(ped);
     for (int i = 0; i < kMaxHandhelds; ++i) {
         if (g_handhelds[i].alive && g_handhelds[i].pedHandle == handle) {
             g_handhelds[i].alive = false;
+            SampWorldPools::ClearPlayerAnimations(ped);
         }
     }
 }
@@ -1100,6 +1126,7 @@ void Update(float dtSeconds) {
         h.age += dtSeconds;
         if (h.age >= h.duration) {
             h.alive = false;
+            SampWorldPools::ClearPlayerAnimations(ped);
             continue;
         }
 
@@ -1170,6 +1197,21 @@ void Update(float dtSeconds) {
                 h.pulseTimer = 0.35f;
 
                 Launch(h.tipPos.x, h.tipPos.y, h.tipPos.z, nextPat, 0, 0, RandRange(28.0f, 36.0f));
+                // Aim the newly spawned shell along the skyward firework tube direction
+                for (int sIdx = kMaxShells - 1; sIdx >= 0; --sIdx) {
+                    if (g_shells[sIdx].alive && g_shells[sIdx].age == 0.0f) {
+                        float spd = sqrtf(g_shells[sIdx].vel.x * g_shells[sIdx].vel.x +
+                                          g_shells[sIdx].vel.y * g_shells[sIdx].vel.y +
+                                          g_shells[sIdx].vel.z * g_shells[sIdx].vel.z);
+                        g_shells[sIdx].pos = h.tipPos;
+                        g_shells[sIdx].vel = {
+                            h.tubeDir.x * spd + RandRange(-1.0f, 1.0f),
+                            h.tubeDir.y * spd + RandRange(-1.0f, 1.0f),
+                            h.tubeDir.z * spd,
+                        };
+                        break;
+                    }
+                }
                 SpawnFlash(h.tipPos, pCol, 0.16f, 1.8f, 16.0f);
             }
         }
