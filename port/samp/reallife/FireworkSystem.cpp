@@ -10,6 +10,7 @@
 #include "Code/Core/World.h"
 #include "Code/Core/pools.h"
 #include "Code/Maths/Vector.h"
+#include "Code/ModelInfo/ModelInfo.h"
 #include "Code/Objects/Object.h"
 #include "Code/Peds/Ped.h"
 #include "Code/Renderer/Streaming.h"
@@ -941,16 +942,27 @@ void RenderHandheldTube(const Vec3 &basePos, const Vec3 &tipPos, const Vec3 &dir
 }
 
 CObject *SpawnVisualObject(int modelId, const Vec3 &pos) {
-    if (modelId <= 0) return nullptr;
-    CStreaming::RequestModel(modelId, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
-    CStreaming::LoadAllRequestedModels(true);
+    if (modelId <= 0 || modelId >= 20000) return nullptr;
+    if (!CModelInfo::GetModelInfo(modelId)) return nullptr;
+    if (!CStreaming::HasModelLoaded(modelId)) {
+        if (!CStreaming::HasValidStreamEntry(modelId)) return nullptr;
+        CStreaming::RequestModel(modelId, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
+        CStreaming::LoadAllRequestedModels(true);
+    }
+    if (!CStreaming::HasModelLoaded(modelId)) return nullptr;
+
     CObject *obj = CObject::Create(modelId, false);
     if (!obj) return nullptr;
-    obj->m_nFlags.bUsesCollision = false;
+    obj->ObjectCreatedBy = MISSION_OBJECT;
+    obj->SetUsesCollision(false);
     obj->m_nFlags.bIsStatic = true;
     obj->SetPosition(CVector(pos.x, pos.y, pos.z));
     obj->SetOrientation(0.0f, 0.0f, 0.0f);
-    CWorld::Add(obj);
+    if (!obj->m_pRwObject) {
+        obj->CreateRwObject();
+    }
+    // Do NOT add to CWorld: custom krathong/lantern models have no CColModel,
+    // and direct rendering in Render3D() avoids CWorld sector culling & CCover null-col derefs.
     return obj;
 }
 
@@ -958,7 +970,7 @@ void DestroyVisualObject(CObject *&obj, int32 &handle) {
     if (handle >= 0) {
         if (CObject *cur = CPools::GetObject(handle)) {
             if (cur == obj) {
-                CWorld::Remove(cur);
+                cur->RemoveFromMovingList();
                 delete cur;
             }
         }
@@ -1688,6 +1700,33 @@ void Render3D() {
             if (g_handhelds[i].alive && g_handhelds[i].hasPose) {
                 RenderHandheldTube(g_handhelds[i].gripPos, g_handhelds[i].tipPos, g_handhelds[i].tubeDir);
             }
+        }
+    }
+
+    // 0b. Render floating Krathong & Sky Lantern 3D models directly (no CWorld/ColModel required)
+    DefinedState();
+    for (int i = 0; i < kMaxKrathongs; ++i) {
+        const FloatingKrathong &k = g_krathongs[i];
+        if (!k.alive || k.objHandle < 0) continue;
+        CObject *obj = CPools::GetObject(k.objHandle);
+        if (!obj || obj != k.obj) continue;
+        if (!obj->m_pRwObject) obj->CreateRwObject();
+        if (obj->m_pRwObject) {
+            obj->UpdateRwMatrix();
+            obj->UpdateRwFrame();
+            obj->Render();
+        }
+    }
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        const FloatingLantern &l = g_lanterns[i];
+        if (!l.alive || l.objHandle < 0) continue;
+        CObject *obj = CPools::GetObject(l.objHandle);
+        if (!obj || obj != l.obj) continue;
+        if (!obj->m_pRwObject) obj->CreateRwObject();
+        if (obj->m_pRwObject) {
+            obj->UpdateRwMatrix();
+            obj->UpdateRwFrame();
+            obj->Render();
         }
     }
 
