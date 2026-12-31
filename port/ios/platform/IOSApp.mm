@@ -1065,44 +1065,42 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
     // IMPORTANT: Do NOT use AVAudioSessionModeVideoChat or VoiceChat — those switch iOS into
     // phone-call audio mode (handset icon volume slider, low-volume earpiece/HFP routing).
     // Acoustic echo cancellation is handled cleanly in software by VoiceAec (320 ms PBFDAF).
-    void (^configureGameAudioSession)(void) = ^{
+    __block BOOL isConfiguringAudio = NO;
+    void (^configureGameAudioSession)(BOOL initialSetup) = ^(BOOL initialSetup) {
+        if (isConfiguringAudio) return;
+        isConfiguringAudio = YES;
         AVAudioSession *session = [AVAudioSession sharedInstance];
         NSError *err = nil;
-        [session setCategory:AVAudioSessionCategoryPlayAndRecord
-                        mode:AVAudioSessionModeDefault
-                     options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
-                              AVAudioSessionCategoryOptionAllowBluetoothA2DP |
-                              AVAudioSessionCategoryOptionAllowBluetooth |
-                              AVAudioSessionCategoryOptionMixWithOthers)
-                       error:&err];
-        [session setActive:YES error:&err];
-        // Ensure built-in loudspeaker is used when no wired/Bluetooth headset is attached
-        BOOL hasExternalOut = NO;
+        if (initialSetup) {
+            [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                            mode:AVAudioSessionModeDefault
+                         options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
+                                  AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                                  AVAudioSessionCategoryOptionAllowBluetooth |
+                                  AVAudioSessionCategoryOptionMixWithOthers)
+                           error:&err];
+            [session setActive:YES error:&err];
+        }
+        // Only override to built-in speaker if iOS actually routed to the quiet phone earpiece
         for (AVAudioSessionPortDescription *outPort in session.currentRoute.outputs) {
-            AVAudioSessionPort p = outPort.portType;
-            if ([p isEqualToString:AVAudioSessionPortHeadphones] ||
-                [p isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
-                [p isEqualToString:AVAudioSessionPortBluetoothHFP] ||
-                [p isEqualToString:AVAudioSessionPortBluetoothLE] ||
-                [p isEqualToString:AVAudioSessionPortUSBAudio]) {
-                hasExternalOut = YES;
+            if ([outPort.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) {
+                [session overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:&err];
                 break;
             }
         }
-        if (!hasExternalOut) {
-            [session overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:&err];
-        }
+        isConfiguringAudio = NO;
     };
-    configureGameAudioSession();
+    configureGameAudioSession(YES);
     [[NSNotificationCenter defaultCenter]
         addObserverForName:AVAudioSessionRouteChangeNotification
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification *note) {
+                    // Only react when headphones/Bluetooth are unplugged (NEVER on CategoryChange,
+                    // which would re-trigger itself in a main-thread loop!).
                     NSInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] integerValue];
-                    if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
-                        reason == AVAudioSessionRouteChangeReasonCategoryChange) {
-                        configureGameAudioSession();
+                    if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
+                        configureGameAudioSession(NO);
                     }
                 }];
 
