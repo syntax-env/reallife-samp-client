@@ -74,6 +74,11 @@ inline float Clamp01(float v) {
     return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
+inline bool IsFiniteCoord(float x, float y, float z) {
+    return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+           fabsf(x) < 20000.0f && fabsf(y) < 20000.0f && fabsf(z) < 20000.0f;
+}
+
 inline uint8_t FloatToByte(float v) {
     int i = (int)(Clamp01(v) * 255.0f + 0.5f);
     return (uint8_t)(i < 0 ? 0 : (i > 255 ? 255 : i));
@@ -1415,7 +1420,8 @@ void Update(float dtSeconds) {
         }
     }
 
-    // 4. Detonation flashes + real dynamic world point lights
+    // 4. Detonation flashes + real dynamic world point lights (distance-gated to protect 32-light budget)
+    const CVector camPosNow = TheCamera.GetPosition();
     for (int i = 0; i < kMaxFlashes; ++i) {
         DetonationFlash &f = g_flashes[i];
         if (!f.alive) continue;
@@ -1424,6 +1430,11 @@ void Update(float dtSeconds) {
             f.alive = false;
             continue;
         }
+        float dx = f.pos.x - camPosNow.x;
+        float dy = f.pos.y - camPosNow.y;
+        float dz = f.pos.z - camPosNow.z;
+        if (dx * dx + dy * dy + dz * dz > 190.0f * 190.0f) continue;
+
         float t = f.age / f.duration;
         float intensity = (1.0f - t) * (1.0f - t);
         // Light up surrounding buildings, trees, ground, and players in the firework's color
@@ -1549,6 +1560,7 @@ void Update(float dtSeconds) {
     }
 
     // 6. Floating Krathongs (kneeling hold -> water release -> smooth wave bobbing & drift)
+    int krathongLightsUsed = 0;
     for (int i = 0; i < kMaxKrathongs; ++i) {
         FloatingKrathong &k = g_krathongs[i];
         if (!k.alive) continue;
@@ -1622,25 +1634,31 @@ void Update(float dtSeconds) {
             // Gently drifting outward & bobbing on the water surface
             k.pos.x += (k.driftDir.x * k.driftSpeed + kWind.x * 0.12f) * dtSeconds;
             k.pos.y += (k.driftDir.y * k.driftSpeed + kWind.y * 0.12f) * dtSeconds;
-            float wz = 0.0f;
-            if (CWaterLevel::GetWaterLevel(k.pos.x, k.pos.y, k.pos.z + 1.0f, &wz, true, nullptr)) {
-                k.pos.z = wz + 0.03f + sinf(k.age * 2.4f + k.phaseSeed) * 0.035f;
-            } else {
-                k.pos.z += sinf(k.age * 2.4f + k.phaseSeed) * 0.0015f;
+            float kdx = k.pos.x - camPosNow.x;
+            float kdy = k.pos.y - camPosNow.y;
+            float distSq = kdx * kdx + kdy * kdy;
+            if (distSq < 140.0f * 140.0f) {
+                float wz = 0.0f;
+                if (CWaterLevel::GetWaterLevel(k.pos.x, k.pos.y, k.pos.z + 1.0f, &wz, true, nullptr)) {
+                    k.pos.z = wz + 0.03f + sinf(k.age * 2.4f + k.phaseSeed) * 0.035f;
+                }
             }
             k.heading += 0.12f * dtSeconds;
 
-            // Soft warm candlelight glow on the water for nearby krathongs
-            float flick = 0.86f + 0.14f * sinf(k.age * 23.0f + k.phaseSeed);
-            CPointLights::AddLight(
-                CPointLights::PLTYPE_POINTLIGHT,
-                CVector(k.pos.x, k.pos.y, k.pos.z + 0.22f),
-                CVector(0.0f, 0.0f, 0.0f),
-                4.0f,
-                0.95f * flick, 0.72f * flick, 0.28f * flick,
-                CPointLights::FOGEFF_OFF,
-                false,
-                nullptr);
+            // Cap floating water point lights (max 4 within 24m) so car headlights/streetlights aren't starved
+            if (krathongLightsUsed < 4 && distSq < 24.0f * 24.0f) {
+                krathongLightsUsed++;
+                float flick = 0.86f + 0.14f * sinf(k.age * 23.0f + k.phaseSeed);
+                CPointLights::AddLight(
+                    CPointLights::PLTYPE_POINTLIGHT,
+                    CVector(k.pos.x, k.pos.y, k.pos.z + 0.22f),
+                    CVector(0.0f, 0.0f, 0.0f),
+                    4.0f,
+                    0.95f * flick, 0.72f * flick, 0.28f * flick,
+                    CPointLights::FOGEFF_OFF,
+                    false,
+                    nullptr);
+            }
         }
 
         if (obj) {
@@ -1871,6 +1889,12 @@ void Render3D() {
 
     auto pushBillboard = [&](const Vec3 &center, float radius,
                              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        // Behind-camera frustum cull (saves GPU vertex work when looking away from fireworks)
+        float vx = center.x - camPos.x;
+        float vy = center.y - camPos.y;
+        float vz = center.z - camPos.z;
+        if (vx * fwd.x + vy * fwd.y + vz * fwd.z < -radius) return;
+
         Vec3 rx = {right.x * radius, right.y * radius, right.z * radius};
         Vec3 uy = {up.x * radius, up.y * radius, up.z * radius};
         Vec3 p0 = {center.x - rx.x + uy.x, center.y - rx.y + uy.y, center.z - rx.z + uy.z};
@@ -2091,19 +2115,22 @@ void OnFestivalPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) {
             float x = 0, y = 0, z = 0, climb = 36.0f;
             uint32_t c1 = 0, c2 = 0;
             if (!readU8(pat) || !readF32(x) || !readF32(y) || !readF32(z)) return;
+            if (!IsFiniteCoord(x, y, z)) return;
             readU32(c1);
             readU32(c2);
             readF32(climb);
             if (pat > (uint8_t)Pattern::Finale) pat = (uint8_t)Pattern::Chrysanthemum;
-            if (climb < 8.0f || climb > 120.0f) climb = 36.0f;
+            if (!std::isfinite(climb) || climb < 8.0f || climb > 120.0f) climb = 36.0f;
             Launch(x, y, z, (Pattern)pat, c1, c2, climb);
             break;
         }
         case 2: { // FEST_SUB_LAUNCH_FINALE
             float x = 0, y = 0, z = 0, dx = 0, dy = 1.0f;
             if (!readF32(x) || !readF32(y) || !readF32(z)) return;
+            if (!IsFiniteCoord(x, y, z)) return;
             readF32(dx);
             readF32(dy);
+            if (!std::isfinite(dx) || !std::isfinite(dy)) { dx = 0.0f; dy = 1.0f; }
             LaunchFinale(x, y, z, dx, dy);
             break;
         }
@@ -2117,6 +2144,8 @@ void OnFestivalPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) {
             readU8(shots);
             readU8(pat);
             readU32(rgb);
+            if (!std::isfinite(dur) || dur < 1.0f || dur > 60.0f) dur = 16.0f;
+            if (shots > 20) shots = 20;
             if (pat > (uint8_t)Pattern::Finale) pat = (uint8_t)Pattern::Finale;
             if (CPed *ped = resolvePed(pid)) {
                 AttachHandheld(ped, dur, (int)shots, (Pattern)pat, rgb);
@@ -2155,6 +2184,7 @@ void OnFestivalPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) {
             float x = 0, y = 0, z = 0;
             uint16_t modelId = 15574;
             if (!readF32(x) || !readF32(y) || !readF32(z)) return;
+            if (!IsFiniteCoord(x, y, z)) return;
             readU16(modelId);
             SpawnSkyLanternAt(x, y, z, (int)modelId);
             break;
