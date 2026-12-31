@@ -334,6 +334,9 @@ void Init(HWND parentHwnd) {
         printf("[GTASA-Win] Failed to create CEF overlay HWND\n");
         return;
     }
+    // WS_EX_LAYERED windows default to 0 alpha (completely invisible) until
+    // SetLayeredWindowAttributes is called!
+    SetLayeredWindowAttributes(g_overlayHwnd, 0, 255, LWA_ALPHA);
     MARGINS margins = {-1, -1, -1, -1};
     DwmExtendFrameIntoClientArea(g_overlayHwnd, &margins);
     g_inputEnabled = false;
