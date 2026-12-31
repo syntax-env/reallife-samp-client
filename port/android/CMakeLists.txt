@@ -75,6 +75,7 @@ set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/opus_build" EXCLUDE_FROM_ALL)
+add_subdirectory("${ROOT}/thirdparty/rnnoise" "${CMAKE_CURRENT_BINARY_DIR}/rnnoise_build" EXCLUDE_FROM_ALL)
 
 # Dear ImGui static library
 set(SAMP_IMGUI_DIR "${ROOT}/thirdparty/imgui")
@@ -118,6 +119,7 @@ target_include_directories(GTASA PRIVATE
   "${ROOT}/port/samp/ui"
   "${ROOT}/src/OSWrapper/OAL/Soft"
   "${OPUS_DIR}/include"
+  "${ROOT}/thirdparty/rnnoise/include"
 )
 
 target_compile_definitions(GTASA PRIVATE
@@ -143,6 +145,7 @@ target_link_libraries(GTASA PRIVATE
   samp_raknet
   samp_imgui
   opus
+  rnnoise
   android
   log
   EGL

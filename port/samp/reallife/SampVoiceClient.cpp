@@ -16,6 +16,7 @@
 #include "AL/al.h"
 #include "AL/alc.h"
 #include "opus.h"
+#include "rnnoise.h"
 
 #if defined(__ANDROID__)
 #include <SLES/OpenSLES.h>
@@ -470,6 +471,7 @@ struct State {
     uint8_t pressedKey = 0x42; // 'B'
 
     OpusEncoder *encoder = nullptr;
+    DenoiseState *rnnoiseState = nullptr;
 
     // 20 ms sub-frame mic DSP state (HPF + adaptive noise floor + echo-aware VAD/gate + AGC)
     float hpfX1 = 0.0f, hpfX2 = 0.0f;
@@ -589,6 +591,9 @@ static void ResetMicDspState() {
     g_sv.prevOutGain = 1.5f;
     g_sv.gateHangoverFrames = 0;
     g_sv.micAgcGain = 1.8f;
+    if (g_sv.rnnoiseState) {
+        rnnoise_init(g_sv.rnnoiseState, nullptr);
+    }
     VoiceAec::Reset();
 }
 
@@ -615,10 +620,14 @@ static void FeedFarEndVoicePcm(const int16_t *pcm, int count, float gain) {
     g_sv.farEndVoiceMs.store(now, std::memory_order_relaxed);
 }
 
-// 20 ms sub-frame voice DSP: 100 Hz Butterworth HPF + speaker-reference echo-aware VAD/gate +
-// echo-safe AGC + per-sample gain interpolation + soft-knee limiter.
+// 20 ms sub-frame voice DSP: 160 Hz Butterworth HPF + RNNoise AI Neural Noise Suppression (48 kHz)
+// + neural-VAD echo-aware soft-knee expander + echo-safe AGC + soft-knee limiter.
 static void ProcessMicPcm(int16_t *pcm, int count) {
     if (!pcm || count <= 0) return;
+
+    if (!g_sv.rnnoiseState) {
+        g_sv.rnnoiseState = rnnoise_create(nullptr);
+    }
 
     // 2nd-order Butterworth high-pass filter @ fc = 160 Hz, fs = 48000 Hz, Q = 0.7071
     // Strips DC offset, wind/fan WHOOSH, breath pops, handling thumps, and bass rumble
@@ -631,13 +640,13 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
 
 #if defined(__ANDROID__) || defined(__APPLE__)
     constexpr bool kIsMobile = true;
-    constexpr float kBaseNoiseFloor = 180.0f;
+    constexpr float kBaseNoiseFloor = 140.0f;
     constexpr float kAcousticCoupling = 0.30f; // Strong speakerphone echo guard
     constexpr float kMaxAgcGain = 2.2f;
     constexpr float kDoubleTalkMaxAgc = 1.15f;
 #else
     constexpr bool kIsMobile = false;
-    constexpr float kBaseNoiseFloor = 120.0f;
+    constexpr float kBaseNoiseFloor = 100.0f;
     constexpr float kAcousticCoupling = 0.22f; // Protects laptop speakers without headphones
     constexpr float kMaxAgcGain = 2.2f;
     constexpr float kDoubleTalkMaxAgc = 1.15f;
@@ -647,7 +656,8 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
     constexpr float kMinAgcGain = 0.65f;
     constexpr float kClosedGateFloor = 0.01f;  // -40 dB hard silence when not speaking (kills feedback loops)
     constexpr int kHangoverSubFrames = 12;     // 240 ms speech tail hangover (12 x 20 ms)
-    constexpr int kSubFrameSamples = 960;      // 20 ms at 48 kHz
+    constexpr int kSubFrameSamples = 960;      // 20 ms at 48 kHz (= 2 x 480 RNNoise frames)
+    constexpr int kRnnoiseFrame = 480;         // 10 ms at 48 kHz
 
     int64_t nowMs = NowMs();
     float spkRms = (nowMs - g_sv.farEndSpeakerMs.load(std::memory_order_relaxed) <= 180)
@@ -662,8 +672,7 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
     for (int off = 0; off < count; off += kSubFrameSamples) {
         int n = std::min(kSubFrameSamples, count - off);
 
-        // 1. Apply 100 Hz HPF in-place and measure sub-frame RMS
-        double sumSq = 0.0;
+        // 1. Apply 160 Hz HPF in-place
         float x1 = g_sv.hpfX1, x2 = g_sv.hpfX2;
         float y1 = g_sv.hpfY1, y2 = g_sv.hpfY2;
         for (int i = 0; i < n; ++i) {
@@ -672,11 +681,35 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
             x2 = x1; x1 = x0;
             y2 = y1; y1 = y0;
             pcm[off + i] = SoftClipSample(y0);
-            sumSq += (double)y0 * (double)y0;
         }
         g_sv.hpfX1 = x1; g_sv.hpfX2 = x2;
         g_sv.hpfY1 = y1; g_sv.hpfY2 = y2;
 
+        // 1b. Run RNNoise 48 kHz AI Neural Noise Suppressor (2 x 480-sample / 10 ms frames)
+        //     Erases fans, wind, rain, traffic, keyboard clicks, and room hiss while preserving speech.
+        float maxVadProb = 1.0f;
+        if (g_sv.rnnoiseState && n == kSubFrameSamples) {
+            float rnnBuf[kRnnoiseFrame];
+            maxVadProb = 0.0f;
+            for (int r = 0; r < 2; ++r) {
+                int rOff = off + r * kRnnoiseFrame;
+                for (int i = 0; i < kRnnoiseFrame; ++i) {
+                    rnnBuf[i] = (float)pcm[rOff + i];
+                }
+                float prob = rnnoise_process_frame(g_sv.rnnoiseState, rnnBuf, rnnBuf);
+                if (prob > maxVadProb) maxVadProb = prob;
+                for (int i = 0; i < kRnnoiseFrame; ++i) {
+                    pcm[rOff + i] = SoftClipSample(rnnBuf[i]);
+                }
+            }
+        }
+
+        // Measure post-RNNoise RMS
+        double sumSq = 0.0;
+        for (int i = 0; i < n; ++i) {
+            double s = (double)pcm[off + i];
+            sumSq += s * s;
+        }
         float rms = (float)sqrt(sumSq / (double)n);
 
         // 2. Update far-end echo envelope (instant peak attack, ~240 ms reverb/latency decay tail)
@@ -688,7 +721,7 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
         }
 
         // 3. Adaptive ambient noise floor (tracks quiet frames, ignores speech & loud echo bursts)
-        if (g_sv.farEndEnvRms < 400.0f) {
+        if (g_sv.farEndEnvRms < 400.0f && maxVadProb < 0.45f) {
             if (rms < g_sv.noiseFloorRms) {
                 g_sv.noiseFloorRms = g_sv.noiseFloorRms * 0.85f + rms * 0.15f;
             } else if (rms < g_sv.noiseFloorRms * 2.2f) {
@@ -698,13 +731,16 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
         g_sv.noiseFloorRms = std::max(kBaseNoiseFloor * 0.5f,
                                       std::min(kIsMobile ? 350.0f : 250.0f, g_sv.noiseFloorRms));
 
-        // 4. Echo-aware hysteresis VAD + hangover gate
+        // 4. Neural-VAD + Echo-aware hysteresis gate
         float expectedEchoRms = g_sv.farEndEnvRms * kAcousticCoupling;
         float openThresh = std::max(kBaseNoiseFloor,
                                     std::max(g_sv.noiseFloorRms * 1.75f, expectedEchoRms * 1.15f));
         float holdThresh = openThresh * 0.65f;
 
-        bool speechDetected = (g_sv.gateHangoverFrames > 0) ? (rms >= holdThresh) : (rms >= openThresh);
+        // Require RNNoise neural VAD confirmation for non-loud signals so rain/wind/clicks never open the mic
+        bool neuralVoiceOk = (maxVadProb >= 0.35f) || (rms >= openThresh * 2.5f);
+        bool speechDetected = neuralVoiceOk &&
+                              ((g_sv.gateHangoverFrames > 0) ? (rms >= holdThresh) : (rms >= openThresh));
         if (speechDetected) {
             g_sv.gateHangoverFrames = kHangoverSubFrames;
         } else if (g_sv.gateHangoverFrames > 0) {
@@ -1284,6 +1320,10 @@ static void DestroyCodecsLocked() {
     if (g_sv.encoder) {
         opus_encoder_destroy(g_sv.encoder);
         g_sv.encoder = nullptr;
+    }
+    if (g_sv.rnnoiseState) {
+        rnnoise_destroy(g_sv.rnnoiseState);
+        g_sv.rnnoiseState = nullptr;
     }
     for (auto &kv : g_sv.decoders) {
         if (kv.second.decoder) opus_decoder_destroy(kv.second.decoder);

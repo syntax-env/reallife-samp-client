@@ -103,6 +103,7 @@ target_include_directories(gtasa PRIVATE
   "${ROOT}/thirdparty/webview2"
   "${ROOT}/thirdparty/cef"
   "${ROOT}/thirdparty/opus/include"
+  "${ROOT}/thirdparty/rnnoise/include"
   "${ROOT}/port/samp"
   "${ROOT}/port/samp/core"
   "${ROOT}/port/samp/pools"
@@ -140,11 +141,13 @@ set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${ROOT}/thirdparty/opus" opus_build EXCLUDE_FROM_ALL)
+add_subdirectory("${ROOT}/thirdparty/rnnoise" rnnoise_build EXCLUDE_FROM_ALL)
 
 target_link_libraries(gtasa PRIVATE
   samp_raknet
   samp_imgui
   opus
+  rnnoise
   ${SDL2_LIBRARIES}
   GLESv2
   EGL

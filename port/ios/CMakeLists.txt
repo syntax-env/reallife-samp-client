@@ -82,6 +82,8 @@ else()
   set(OPUS_DIR "${opus_SOURCE_DIR}")
 endif()
 
+add_subdirectory("${ROOT}/thirdparty/rnnoise" "${CMAKE_CURRENT_BINARY_DIR}/rnnoise_build" EXCLUDE_FROM_ALL)
+
 file(GLOB IOS_APP_ICONS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/icons/*.png")
 set_source_files_properties(${IOS_APP_ICONS} PROPERTIES MACOSX_PACKAGE_LOCATION ".")
 
@@ -140,6 +142,7 @@ target_include_directories(RealLifeSA PRIVATE
   "${ROOT}/thirdparty/libpng-1.6.34"
   "${ROOT}/thirdparty/mpg123-1.13.3/Mobile"
   "${OPUS_DIR}/include"
+  "${ROOT}/thirdparty/rnnoise/include"
   "${ROOT}/port/samp"
   "${ROOT}/port/samp/core"
   "${ROOT}/port/samp/pools"
@@ -177,6 +180,7 @@ target_link_libraries(RealLifeSA PRIVATE
   samp_raknet
   samp_imgui
   opus
+  rnnoise
   "-framework UIKit"
   "-framework Foundation"
   "-framework QuartzCore"
