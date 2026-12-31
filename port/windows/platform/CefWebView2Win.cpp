@@ -94,24 +94,24 @@ static void SetWebViewInputEnabled(bool enabled) {
     printf("[GTASA-Win] WebView2 overlay input -> %s\n", enabled ? "CEF (interactive)" : "GAME (click-through)");
 
     LONG_PTR ex = GetWindowLongPtrA(g_overlayHwnd, GWL_EXSTYLE);
+    // Keep WS_EX_LAYERED + DWM glass sheet intact so toggling CEF input never forces a
+    // full DWM swapchain rebuild hitch; only toggle click-through & activation flags.
     if (enabled) {
-        ex &= ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
     } else {
-        ex |= (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        ex |= (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
     }
     SetWindowLongPtrA(g_overlayHwnd, GWL_EXSTYLE, ex);
-    MARGINS margins = {-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(g_overlayHwnd, &margins);
     if (enabled) {
         SetWindowPos(g_overlayHwnd, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         SetForegroundWindow(g_overlayHwnd);
         if (g_controller) {
             g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
     } else {
         SetWindowPos(g_overlayHwnd, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         ReclaimFocusToGame();
     }
 }
@@ -210,6 +210,61 @@ private:
     LONG ref_ = 1;
 };
 
+class EnvOptions final : public ICoreWebView2EnvironmentOptions {
+public:
+    explicit EnvOptions(const wchar_t *args) : args_(args ? args : L"") {}
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = InterlockedDecrement(&ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2EnvironmentOptions) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR *value) override {
+        if (!value) return E_POINTER;
+        size_t bytes = (args_.size() + 1) * sizeof(wchar_t);
+        *value = (LPWSTR)CoTaskMemAlloc(bytes);
+        if (!*value) return E_OUTOFMEMORY;
+        memcpy(*value, args_.c_str(), bytes);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR value) override {
+        args_ = value ? value : L"";
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Language(LPWSTR *value) override {
+        if (!value) return E_POINTER;
+        *value = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR *value) override {
+        if (!value) return E_POINTER;
+        *value = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL *allow) override {
+        if (!allow) return E_POINTER;
+        *allow = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return S_OK; }
+
+private:
+    LONG ref_ = 1;
+    std::wstring args_;
+};
+
 class EnvCompletedHandler final : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
 public:
     ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
@@ -283,7 +338,15 @@ void Init(HWND parentHwnd) {
     wchar_t tempDir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDir);
     std::wstring userData = std::wstring(tempDir) + L"RealLifeSampWebView2";
-    createEnv(nullptr, userData.c_str(), nullptr, new EnvCompletedHandler());
+    auto *opts = new EnvOptions(
+        L"--enable-gpu-rasterization "
+        L"--enable-zero-copy "
+        L"--disable-background-timer-throttling "
+        L"--disable-renderer-backgrounding "
+        L"--disable-backgrounding-occluded-windows "
+        L"--autoplay-policy=no-user-gesture-required");
+    createEnv(nullptr, userData.c_str(), opts, new EnvCompletedHandler());
+    opts->Release();
 }
 
 void Tick() {
@@ -300,17 +363,24 @@ void Tick() {
             if (menuOpen && g_parentHwnd) SetFocus(g_parentHwnd);
         }
         if (!menuOpen) {
-            SyncOverlayGeometry(false);
             bool wantFocus = OmpCefHandshake::HasFocusedBrowser();
             SetWebViewInputEnabled(wantFocus);
-            // Guard against WebView2 stealing keyboard focus asynchronously when a
-            // hidden/passive CEF iframe loads (e.g. inventory/HUD right after spawn).
-            if (!wantFocus && g_overlayHwnd && g_parentHwnd) {
-                HWND fg = GetForegroundWindow();
-                HWND foc = GetFocus();
-                if (fg == g_overlayHwnd || foc == g_overlayHwnd ||
-                    (foc && IsChild(g_overlayHwnd, foc))) {
-                    ReclaimFocusToGame();
+
+            // Throttle Win32 geometry & focus-steal checks to ~15 Hz instead of 200+ Hz per game frame
+            static DWORD s_lastGeoCheckTick = 0;
+            DWORD nowTick = GetTickCount();
+            if (nowTick - s_lastGeoCheckTick >= 66) {
+                s_lastGeoCheckTick = nowTick;
+                SyncOverlayGeometry(false);
+                // Guard against WebView2 stealing keyboard focus asynchronously when a
+                // hidden/passive CEF iframe loads (e.g. inventory/HUD right after spawn).
+                if (!wantFocus && g_overlayHwnd && g_parentHwnd) {
+                    HWND fg = GetForegroundWindow();
+                    HWND foc = GetFocus();
+                    if (fg == g_overlayHwnd || foc == g_overlayHwnd ||
+                        (foc && IsChild(g_overlayHwnd, foc))) {
+                        ReclaimFocusToGame();
+                    }
                 }
             }
         }

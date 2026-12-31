@@ -1330,7 +1330,7 @@ static const char *kCefBridgeJs = R"JS(
 static const char *kCefHostHtml = R"HTML(<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"><style>
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
-iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transparent;}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transparent;contain:layout style paint;transform:translateZ(0);backface-visibility:hidden;}
 </style></head><body>
 <script>
 const browsers = new Map();
@@ -1471,22 +1471,22 @@ function handleCmd(msg) {
   }
 }
 async function poll() {
-  let busy = false;
+  let ok = false;
   let ctrl = null;
   let timer = null;
   try {
     if (typeof AbortController !== 'undefined') {
       ctrl = new AbortController();
-      timer = setTimeout(() => { try { ctrl.abort(); } catch(e) {} }, 4000);
+      timer = setTimeout(() => { try { ctrl.abort(); } catch(e) {} }, 8000);
     }
     const r = await fetch('/__cef_poll', {
       cache: 'no-store',
       signal: ctrl ? ctrl.signal : undefined
     });
     if (r.ok) {
+      ok = true;
       const list = await r.json();
       if (list.length > 0) {
-        busy = true;
         for (const m of list) handleCmd(m);
       }
     } else {
@@ -1497,7 +1497,7 @@ async function poll() {
   } finally {
     if (timer) clearTimeout(timer);
   }
-  setTimeout(poll, busy ? 0 : 16);
+  setTimeout(poll, ok ? 0 : 80);
 }
 poll();
 </script></body></html>)HTML";
@@ -1515,7 +1515,7 @@ static void AppendHttpResponse(std::string &out, const char *status, const char 
                         "Connection: %s\r\n"
                         "%s\r\n",
                         status, mime, bodyLen,
-                        cacheable ? "public, max-age=3600" : "no-store",
+                        cacheable ? "public, max-age=86400, immutable" : "no-store",
                         keepAlive ? "keep-alive" : "close",
                         keepAlive ? "Keep-Alive: timeout=30\r\n" : "");
     out.reserve(out.size() + (size_t)hlen + bodyLen);
@@ -1791,7 +1791,7 @@ static void HttpServerLoop() {
                         conns.erase(conns.begin() + (ptrdiff_t)i);
                         continue;
                     }
-                } else if (now - c.pollStartMs >= 250) {
+                } else if (now - c.pollStartMs >= 2000) {
                     c.waitingPoll = false;
                     c.lastActivityMs = now;
                     AppendHttpResponse(c.writeBuf, "200 OK", "application/json; charset=utf-8",
