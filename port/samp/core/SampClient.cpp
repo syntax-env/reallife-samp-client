@@ -2464,6 +2464,33 @@ static void SendChatOrCommand(const char *text) {
         const char *arg = text + 3;
         while (*arg == ' ') ++arg;
 
+        if (strncasecmp(arg, "stop", 4) == 0) {
+            FireworkSystem::ClearHandheld(FindPlayerPed(-1));
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Extinguished handheld firework.");
+            return;
+        }
+        if (strncasecmp(arg, "hold", 4) == 0 && (arg[4] == '\0' || arg[4] == ' ')) {
+            CPlayerPed *ped = FindPlayerPed(-1);
+            if (!ped) return;
+            const char *sub = arg + 4;
+            while (*sub == ' ') ++sub;
+            if (strncasecmp(sub, "sparkler", 8) == 0) {
+                FireworkSystem::AttachHandheld(ped, 20.0f, 0, FireworkSystem::Pattern::Willow, 0xFFD26A);
+                SampOverlay::AddChatMessage(0xFFD966FF, "-> Holding Golden Sparkler (20s). Use /fw stop to extinguish.");
+            } else {
+                FireworkSystem::Pattern shotPat = FireworkSystem::Pattern::Finale;
+                if (strncasecmp(sub, "willow", 6) == 0) shotPat = FireworkSystem::Pattern::Willow;
+                else if (strncasecmp(sub, "saturn", 6) == 0) shotPat = FireworkSystem::Pattern::Saturn;
+                else if (strncasecmp(sub, "chrys", 5) == 0) shotPat = FireworkSystem::Pattern::Chrysanthemum;
+                else if (strncasecmp(sub, "palm", 4) == 0) shotPat = FireworkSystem::Pattern::Palm;
+                else if (strncasecmp(sub, "heart", 5) == 0) shotPat = FireworkSystem::Pattern::Heart;
+                else if (strncasecmp(sub, "star", 4) == 0) shotPat = FireworkSystem::Pattern::Star;
+                FireworkSystem::AttachHandheld(ped, 16.0f, 5, shotPat, 0xFFD26A);
+                SampOverlay::AddChatMessage(0xFFD966FF, "-> Holding Roman Candle firework (5 shots, face lit). Use /fw hold sparkler or /fw stop.");
+            }
+            return;
+        }
+
         FireworkSystem::Pattern pat = FireworkSystem::Pattern::Finale;
         const char *label = "Grand Finale";
         if (strncasecmp(arg, "willow", 6) == 0 || strcmp(arg, "0") == 0) {

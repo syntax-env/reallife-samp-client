@@ -8,9 +8,12 @@
 #include "Code/Audio/AudioEngine.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/World.h"
+#include "Code/Core/pools.h"
 #include "Code/Maths/Vector.h"
+#include "Code/Peds/Ped.h"
 #include "Code/Renderer/pointlights.h"
 #include "Code/RwStuff/handy.h"
+#include "RWMBR/SDK/plugin/hanim/rphanim.h"
 #include "RWMBR/SDK/src/baimage.h"
 #include "RWMBR/SDK/src/baimras.h"
 #include "RWMBR/SDK/src/baraster.h"
@@ -18,6 +21,7 @@
 #include "RWMBR/SDK/src/plcore/baimmedi.h"
 
 extern void DefinedState();
+extern RpHAnimHierarchy *GetAnimHierarchyFromSkinClump(RpClump *pClump);
 
 namespace FireworkSystem {
 namespace {
@@ -30,6 +34,7 @@ constexpr int kMaxShells = 48;
 constexpr int kMaxFlashes = 24;
 constexpr int kMaxPendingSounds = 32;
 constexpr int kMaxScheduled = 32;
+constexpr int kMaxHandhelds = 16;
 constexpr int kBatchMaxQuads = 512;
 
 struct Vec3 {
@@ -149,12 +154,36 @@ struct ScheduledLaunch {
     float climbHeight = 36.0f;
 };
 
+struct HandheldFirework {
+    bool alive = false;
+    CPed *ped = nullptr;
+    int32 pedHandle = -1;
+    float age = 0.0f;
+    float duration = 15.0f;
+    float sparkAccum = 0.0f;
+    int shotsRemaining = 0;
+    float shotTimer = 0.0f;
+    float shotInterval = 2.2f;
+    Pattern shotPattern = Pattern::Finale;
+    Rgb sparkColor{1.0f, 0.82f, 0.42f};
+    Rgb pulseColor{1.0f, 0.82f, 0.42f};
+    float pulseTimer = 0.0f;
+
+    // Cached world positions updated each frame for rendering
+    bool hasPose = false;
+    Vec3 gripPos{};
+    Vec3 tipPos{};
+    Vec3 tubeDir{0.0f, 0.0f, 1.0f};
+    Vec3 faceLightPos{};
+};
+
 Particle g_particles[kMaxParticles];
 int g_particleCursor = 0;
 RocketShell g_shells[kMaxShells];
 DetonationFlash g_flashes[kMaxFlashes];
 PendingSound g_sounds[kMaxPendingSounds];
 ScheduledLaunch g_scheduled[kMaxScheduled];
+HandheldFirework g_handhelds[kMaxHandhelds];
 
 RwRaster *g_glowRaster = nullptr;
 bool g_glowInitTried = false;
@@ -725,7 +754,174 @@ struct QuadBatch {
 
 QuadBatch g_batch;
 
+bool ComputeHandheldPose(CPed *ped, Vec3 &outGrip, Vec3 &outTip, Vec3 &outDir, Vec3 &outFaceLight) {
+    if (!ped || !ped->m_pRwObject || !ped->m_nFlags.bIsVisible) return false;
+
+    ped->UpdateRpHAnim();
+    RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump((RpClump *)ped->m_pRwObject);
+    if (!hier) return false;
+    RwMatrix *boneMats = RpHAnimHierarchyGetMatrixArray(hier);
+    if (!boneMats) return false;
+
+    // Right hand bone (BONE_RIGHTHAND = 24), Head bone (BONE_HEAD = 8, fallback 5)
+    int handIdx = RpHAnimIDGetIndex(hier, 24);
+    if (handIdx < 0) return false;
+
+    const RwMatrix &hm = boneMats[handIdx];
+    const CMatrix &pm = ped->GetMatrix();
+
+    // Forward direction of the ped so the firework angles nicely forward & slightly up
+    Vec3 pedFwd = {pm.xy, pm.yy, pm.zy};
+    float pfLen = sqrtf(pedFwd.x * pedFwd.x + pedFwd.y * pedFwd.y + pedFwd.z * pedFwd.z);
+    if (pfLen > 0.001f) { pedFwd.x /= pfLen; pedFwd.y /= pfLen; pedFwd.z /= pfLen; }
+    else { pedFwd = {0.0f, 1.0f, 0.0f}; }
+
+    // Grip centered in right palm
+    outGrip = {
+        hm.pos.x + hm.right.x * 0.04f + hm.up.x * 0.03f,
+        hm.pos.y + hm.right.y * 0.04f + hm.up.y * 0.03f,
+        hm.pos.z + hm.right.z * 0.04f + hm.up.z * 0.03f,
+    };
+
+    // Angle tube upward & forward so the glowing tip sits clearly in front of the player's face/chest
+    Vec3 dir = {
+        pedFwd.x * 0.42f + hm.up.x * 0.15f,
+        pedFwd.y * 0.42f + hm.up.y * 0.15f,
+        0.90f,
+    };
+    float dLen = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+    if (dLen > 0.001f) { dir.x /= dLen; dir.y /= dLen; dir.z /= dLen; }
+    else { dir = {0.0f, 0.0f, 1.0f}; }
+    outDir = dir;
+
+    constexpr float kTubeLength = 0.44f;
+    outTip = {
+        outGrip.x + dir.x * kTubeLength,
+        outGrip.y + dir.y * kTubeLength,
+        outGrip.z + dir.z * kTubeLength,
+    };
+
+    // Place the face-illumination light between the spark tip and just in front of the player's face
+    // so the face, eyes, and chest receive rich warm firework lighting without self-occlusion.
+    int headIdx = RpHAnimIDGetIndex(hier, 8);
+    if (headIdx < 0) headIdx = RpHAnimIDGetIndex(hier, 5);
+    if (headIdx >= 0) {
+        const RwMatrix &headM = boneMats[headIdx];
+        Vec3 frontOfFace = {
+            headM.pos.x + pedFwd.x * 0.42f,
+            headM.pos.y + pedFwd.y * 0.42f,
+            headM.pos.z + 0.04f,
+        };
+        outFaceLight = {
+            outTip.x * 0.45f + frontOfFace.x * 0.55f,
+            outTip.y * 0.45f + frontOfFace.y * 0.55f,
+            outTip.z * 0.45f + frontOfFace.z * 0.55f,
+        };
+    } else {
+        outFaceLight = {
+            outTip.x + pedFwd.x * 0.15f,
+            outTip.y + pedFwd.y * 0.15f,
+            outTip.z + 0.25f,
+        };
+    }
+    return true;
+}
+
+void RenderHandheldTube(const Vec3 &basePos, const Vec3 &tipPos, const Vec3 &dir) {
+    Vec3 ref = (fabsf(dir.z) < 0.9f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{1.0f, 0.0f, 0.0f};
+    Vec3 u = {
+        dir.y * ref.z - dir.z * ref.y,
+        dir.z * ref.x - dir.x * ref.z,
+        dir.x * ref.y - dir.y * ref.x,
+    };
+    float uLen = sqrtf(u.x * u.x + u.y * u.y + u.z * u.z);
+    if (uLen < 0.0001f) return;
+    u.x /= uLen; u.y /= uLen; u.z /= uLen;
+    Vec3 v = {
+        dir.y * u.z - dir.z * u.y,
+        dir.z * u.x - dir.x * u.z,
+        dir.x * u.y - dir.y * u.x,
+    };
+
+    constexpr int kSides = 8;
+    constexpr float kRadius = 0.018f;
+    RwIm3DVertex strip[(kSides + 1) * 2];
+
+    for (int i = 0; i <= kSides; ++i) {
+        float ang = (kTwoPi * (float)i) / (float)kSides;
+        float ca = cosf(ang) * kRadius;
+        float sa = sinf(ang) * kRadius;
+        Vec3 off = {u.x * ca + v.x * sa, u.y * ca + v.y * sa, u.z * ca + v.z * sa};
+
+        // Festive crimson body -> warm gold glowing collar near the burning tip
+        bool stripe = (i % 2 == 0);
+        uint8_t br = stripe ? 210 : 145;
+        uint8_t bg = stripe ? 32  : 20;
+        uint8_t bb = stripe ? 42  : 28;
+
+        RwIm3DVertexSetPos(&strip[i * 2],     basePos.x + off.x, basePos.y + off.y, basePos.z + off.z);
+        RwIm3DVertexSetRGBA(&strip[i * 2],    br, bg, bb, 255);
+        RwIm3DVertexSetU(&strip[i * 2], 0.0f); RwIm3DVertexSetV(&strip[i * 2], 0.0f);
+
+        RwIm3DVertexSetPos(&strip[i * 2 + 1], tipPos.x + off.x, tipPos.y + off.y, tipPos.z + off.z);
+        RwIm3DVertexSetRGBA(&strip[i * 2 + 1], 255, 205, 95, 255);
+        RwIm3DVertexSetU(&strip[i * 2 + 1], 0.0f); RwIm3DVertexSetV(&strip[i * 2 + 1], 1.0f);
+    }
+
+    if (RwIm3DTransform(strip, (kSides + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+        RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+        RwIm3DEnd();
+    }
+}
+
 } // namespace
+
+void AttachHandheld(CPed *ped,
+                    float durationSec,
+                    int romanCandleShots,
+                    Pattern shotPattern,
+                    uint32_t sparkRgb) {
+    if (!ped) return;
+    int32 handle = CPools::GetPedRef(ped);
+    if (handle < 0) return;
+
+    // Reuse existing slot for this ped if present
+    int slot = -1;
+    for (int i = 0; i < kMaxHandhelds; ++i) {
+        if (g_handhelds[i].alive && g_handhelds[i].pedHandle == handle) {
+            slot = i;
+            break;
+        }
+        if (!g_handhelds[i].alive && slot < 0) slot = i;
+    }
+    if (slot < 0) slot = 0;
+
+    HandheldFirework &h = g_handhelds[slot];
+    h = HandheldFirework{};
+    h.alive = true;
+    h.ped = ped;
+    h.pedHandle = handle;
+    h.duration = std::max(1.0f, durationSec);
+    h.shotsRemaining = std::max(0, romanCandleShots);
+    h.shotInterval = (romanCandleShots > 0) ? std::max(1.1f, (h.duration - 1.5f) / (float)romanCandleShots) : 999.0f;
+    h.shotTimer = (romanCandleShots > 0) ? 1.4f : 999.0f;
+    h.shotPattern = shotPattern;
+    h.sparkColor = (sparkRgb != 0) ? RgbFromHex(sparkRgb) : Rgb{1.0f, 0.82f, 0.42f};
+    h.pulseColor = h.sparkColor;
+}
+
+void ClearHandheld(CPed *ped) {
+    if (!ped) {
+        for (int i = 0; i < kMaxHandhelds; ++i) g_handhelds[i].alive = false;
+        return;
+    }
+    int32 handle = CPools::GetPedRef(ped);
+    for (int i = 0; i < kMaxHandhelds; ++i) {
+        if (g_handhelds[i].alive && g_handhelds[i].pedHandle == handle) {
+            g_handhelds[i].alive = false;
+        }
+    }
+}
 
 void Launch(float x, float y, float z,
             Pattern pattern,
@@ -887,7 +1083,99 @@ void Update(float dtSeconds) {
             nullptr);
     }
 
-    // 5. Sparks & ribbons physics
+    // 5. Handheld fireworks (sparkler spray + face dynamic point light + Roman candle launches)
+    static const Pattern kCyclePatterns[5] = {
+        Pattern::Chrysanthemum, Pattern::Saturn, Pattern::Willow, Pattern::Heart, Pattern::Star
+    };
+    for (int i = 0; i < kMaxHandhelds; ++i) {
+        HandheldFirework &h = g_handhelds[i];
+        if (!h.alive) continue;
+
+        CPed *ped = CPools::GetPed(h.pedHandle);
+        if (!ped || ped != h.ped) {
+            h.alive = false;
+            continue;
+        }
+
+        h.age += dtSeconds;
+        if (h.age >= h.duration) {
+            h.alive = false;
+            continue;
+        }
+
+        h.hasPose = ComputeHandheldPose(ped, h.gripPos, h.tipPos, h.tubeDir, h.faceLightPos);
+        if (!h.hasPose) continue;
+
+        // Flickering warm glow illuminating the player's face, chest, and nearby ground
+        float fadeOut = (h.duration - h.age < 0.8f) ? Clamp01((h.duration - h.age) / 0.8f) : 1.0f;
+        float flicker = 0.82f + 0.16f * sinf(h.age * 47.0f) + 0.12f * sinf(h.age * 79.0f + 1.3f);
+        if (h.pulseTimer > 0.0f) {
+            h.pulseTimer = std::max(0.0f, h.pulseTimer - dtSeconds);
+        }
+        float pulseMix = Clamp01(h.pulseTimer / 0.35f);
+        Rgb lightCol = LerpRgb(h.sparkColor, h.pulseColor, pulseMix);
+        float intensity = (0.95f + 0.55f * pulseMix) * flicker * fadeOut;
+
+        // Primary face-illuminating point light placed slightly in front of the player's face
+        CPointLights::AddLight(
+            CPointLights::PLTYPE_POINTLIGHT,
+            CVector(h.faceLightPos.x, h.faceLightPos.y, h.faceLightPos.z),
+            CVector(0.0f, 0.0f, 0.0f),
+            7.5f + 3.5f * pulseMix,
+            std::min(1.0f, lightCol.r * intensity),
+            std::min(1.0f, lightCol.g * intensity),
+            std::min(1.0f, lightCol.b * intensity),
+            CPointLights::FOGEFF_OFF,
+            false,
+            nullptr);
+
+        // Continuous crackling sparkler spray from the burning tip
+        h.sparkAccum += dtSeconds;
+        while (h.sparkAccum >= 0.014f) {
+            h.sparkAccum -= 0.014f;
+            Particle *p = AllocParticle();
+            InitParticleTrail(*p, h.tipPos);
+            Vec3 rnd = RandomUnitSphere();
+            float spd = RandRange(1.4f, 4.2f);
+            p->vel = {
+                h.tubeDir.x * 1.8f + rnd.x * spd,
+                h.tubeDir.y * 1.8f + rnd.y * spd,
+                h.tubeDir.z * 1.8f + rnd.z * spd,
+            };
+            p->color = (Rand01() < 0.25f) ? Rgb{1.0f, 0.98f, 0.92f} : lightCol;
+            p->maxLife = RandRange(0.22f, 0.52f);
+            p->size = RandRange(0.11f, 0.22f);
+            p->drag = 2.6f;
+            p->gravity = 4.2f;
+            p->ribbonWidth = 0.045f;
+            p->trailSampleInterval = 0.018f;
+            p->twinkle = true;
+            p->coolToEmber = true;
+            p->phase = RandRange(0.0f, kTwoPi);
+        }
+
+        // Roman candle shot launched straight from the burning tip in the player's hand
+        if (h.shotsRemaining > 0) {
+            h.shotTimer -= dtSeconds;
+            if (h.shotTimer <= 0.0f) {
+                h.shotTimer = h.shotInterval;
+                Pattern nextPat = (h.shotPattern == Pattern::Finale)
+                                      ? kCyclePatterns[(5 - h.shotsRemaining) % 5]
+                                      : h.shotPattern;
+                h.shotsRemaining--;
+
+                Rgb pCol, sCol;
+                GetSignaturePalette(nextPat, 0, 0, pCol, sCol);
+                h.pulseColor = pCol;
+                h.pulseTimer = 0.35f;
+
+                Launch(h.tipPos.x, h.tipPos.y, h.tipPos.z, nextPat, 0, 0, RandRange(28.0f, 36.0f));
+                SpawnFlash(h.tipPos, pCol, 0.16f, 1.8f, 16.0f);
+            }
+        }
+    }
+
+    // 6. Sparks & ribbons physics
     for (int i = 0; i < kMaxParticles; ++i) {
         Particle &p = g_particles[i];
         if (!p.alive) continue;
@@ -946,7 +1234,30 @@ void Render3D() {
             if (g_flashes[i].alive) { anyActive = true; break; }
         }
     }
+    if (!anyActive) {
+        for (int i = 0; i < kMaxHandhelds; ++i) {
+            if (g_handhelds[i].alive && g_handhelds[i].hasPose) { anyActive = true; break; }
+        }
+    }
     if (!anyActive) return;
+
+    // 0. Draw opaque 3D handheld firework tubes first (with depth write enabled)
+    bool anyHandheld = false;
+    for (int i = 0; i < kMaxHandhelds; ++i) {
+        if (g_handhelds[i].alive && g_handhelds[i].hasPose) { anyHandheld = true; break; }
+    }
+    if (anyHandheld) {
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nullptr);
+        for (int i = 0; i < kMaxHandhelds; ++i) {
+            if (g_handhelds[i].alive && g_handhelds[i].hasPose) {
+                RenderHandheldTube(g_handhelds[i].gripPos, g_handhelds[i].tipPos, g_handhelds[i].tubeDir);
+            }
+        }
+    }
 
     RwRaster *glowRaster = EnsureGlowRaster();
     if (!glowRaster) return;
@@ -1017,12 +1328,23 @@ void Render3D() {
         pushBillboard(f.pos, rad * 0.48f, 255, 255, 255, FloatToByte(alpha));
     }
 
-    // 2. Ascending rocket heads
+    // 2. Ascending rocket heads & handheld burning tips
     for (int i = 0; i < kMaxShells; ++i) {
         const RocketShell &s = g_shells[i];
         if (!s.alive) continue;
         pushBillboard(s.pos, 1.35f, 255, 225, 160, 210);
         pushBillboard(s.pos, 0.65f, 255, 255, 255, 255);
+    }
+    for (int i = 0; i < kMaxHandhelds; ++i) {
+        const HandheldFirework &h = g_handhelds[i];
+        if (!h.alive || !h.hasPose) continue;
+        float flick = 0.85f + 0.15f * sinf(h.age * 61.0f);
+        float pulseMix = Clamp01(h.pulseTimer / 0.35f);
+        Rgb c = LerpRgb(h.sparkColor, h.pulseColor, pulseMix);
+        // Soft warm outer halo + blinding white sparkler core at the tip
+        pushBillboard(h.tipPos, (0.62f + 0.25f * pulseMix) * flick,
+                      FloatToByte(c.r), FloatToByte(c.g), FloatToByte(c.b), 220);
+        pushBillboard(h.tipPos, 0.26f * flick, 255, 255, 255, 255);
     }
 
     // 3. Particles (tapered ribbons + glowing heads)
@@ -1118,6 +1440,7 @@ void ResetAll() {
     for (int i = 0; i < kMaxFlashes; ++i) g_flashes[i].alive = false;
     for (int i = 0; i < kMaxPendingSounds; ++i) g_sounds[i].alive = false;
     for (int i = 0; i < kMaxScheduled; ++i) g_scheduled[i].alive = false;
+    for (int i = 0; i < kMaxHandhelds; ++i) g_handhelds[i].alive = false;
     g_particleCursor = 0;
 }
 

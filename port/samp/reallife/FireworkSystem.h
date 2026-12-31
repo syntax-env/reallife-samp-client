@@ -2,6 +2,8 @@
 
 #include <stdint.h>
 
+class CPed;
+
 namespace FireworkSystem {
 
 enum class Pattern : uint8_t {
@@ -25,6 +27,18 @@ void Launch(float x, float y, float z,
 // Launch a choreographed Grand Finale fan barrage centered around (x, y, z),
 // oriented perpendicular to (dirX, dirY) so the fan spreads cleanly across the viewer's sky.
 void LaunchFinale(float x, float y, float z, float dirX, float dirY);
+
+// Give a ped a handheld lit firework in their right hand with crackling sparks,
+// visible 3D tube, and flickering dynamic point light illuminating their face.
+// If `romanCandleShots > 0`, launches glowing signature shells upward from the hand.
+void AttachHandheld(CPed *ped,
+                    float durationSec = 15.0f,
+                    int romanCandleShots = 5,
+                    Pattern shotPattern = Pattern::Finale,
+                    uint32_t sparkRgb = 0xFFD26A);
+
+// Extinguish / remove any handheld firework from a ped (pass nullptr to clear all).
+void ClearHandheld(CPed *ped = nullptr);
 
 // Per-frame physics & audio update (call from OnGameProcess).
 void Update(float dtSeconds);
