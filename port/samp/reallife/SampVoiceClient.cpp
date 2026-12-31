@@ -1752,21 +1752,30 @@ void NotifyLocalVoiceRange(float distanceMeters) {
 } // namespace SampVoiceClient
 
 extern "C" float SampVoice_GetGameAudioDuckFactor() {
-    // Keep GTA:SA SFX/game audio ON at full volume while talking (VoiceAec cancels speaker SFX bleed).
-    // Gently dip game audio to 0.75x only while another player is speaking so voices stay crisp over engines.
     const int64_t now = SampVoiceClient::NowMs();
     const bool connected = SampVoiceClient::g_sv.running.load(std::memory_order_relaxed) &&
                            SampVoiceClient::g_sv.connected.load(std::memory_order_relaxed);
     const bool activeRxVoice = connected &&
                                (now - SampVoiceClient::g_sv.farEndVoiceMs.load(std::memory_order_relaxed) <= 350) &&
                                (SampVoiceClient::g_sv.farEndVoiceRms.load(std::memory_order_relaxed) >= 150.0f);
+#if defined(__APPLE__)
+    // Apple's closed-source OpenAL.framework does not expose the raw game-SFX speaker mix to VoiceAec,
+    // so smoothly duck GTA:SA SFX to 0.15x while holding PTT on iOS to prevent SFX echo into the mic.
+    const bool activeMic = connected &&
+                           !SampVoiceClient::g_sv.serverMuted.load(std::memory_order_relaxed) &&
+                           (SampVoiceClient::g_sv.talking.load(std::memory_order_relaxed) ||
+                            SampVoiceClient::g_sv.serverRecording.load(std::memory_order_relaxed));
+    const float target = activeMic ? 0.15f : (activeRxVoice ? 0.75f : 1.0f);
+#else
+    // On Android (OpenAL Soft speaker-mix hook) & PC, VoiceAec cancels speaker bleed so SFX stays ON.
     const float target = activeRxVoice ? 0.75f : 1.0f;
+#endif
     const int64_t prev = SampVoiceClient::g_sv.lastDuckUpdateMs.exchange(now, std::memory_order_relaxed);
     float cur = SampVoiceClient::g_sv.gameAudioDuck.load(std::memory_order_relaxed);
     if (prev > 0 && now > prev) {
         float dt = (float)(now - prev) * 0.001f;
         if (dt > 0.1f) dt = 0.1f;
-        float rate = (target < cur) ? 10.0f : 4.5f;
+        float rate = (target < cur) ? 16.0f : 4.5f;
         float alpha = 1.0f - expf(-rate * dt);
         cur += (target - cur) * alpha;
         if (fabsf(cur - target) < 0.005f) cur = target;
