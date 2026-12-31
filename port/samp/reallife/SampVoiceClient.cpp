@@ -620,13 +620,14 @@ static void FeedFarEndVoicePcm(const int16_t *pcm, int count, float gain) {
 static void ProcessMicPcm(int16_t *pcm, int count) {
     if (!pcm || count <= 0) return;
 
-    // 2nd-order Butterworth high-pass filter @ fc = 100 Hz, fs = 48000 Hz, Q = 0.7071
-    // Strips DC offset, phone handling thumps, wind, and game engine/explosion bass rumble.
-    constexpr float kB0 =  0.9907875f;
-    constexpr float kB1 = -1.9815750f;
-    constexpr float kB2 =  0.9907875f;
-    constexpr float kA1 = -1.9814893f;
-    constexpr float kA2 =  0.9816589f;
+    // 2nd-order Butterworth high-pass filter @ fc = 160 Hz, fs = 48000 Hz, Q = 0.7071
+    // Strips DC offset, wind/fan WHOOSH, breath pops, handling thumps, and bass rumble
+    // while keeping 100% of human vocal clarity (telephony/Battle-Royale voice band).
+    constexpr float kB0 =  0.9852968f;
+    constexpr float kB1 = -1.9705936f;
+    constexpr float kB2 =  0.9852968f;
+    constexpr float kA1 = -1.9703771f;
+    constexpr float kA2 =  0.9708101f;
 
 #if defined(__ANDROID__) || defined(__APPLE__)
     constexpr bool kIsMobile = true;
@@ -711,8 +712,17 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
         }
 
         bool gateOpen = (g_sv.gateHangoverFrames > 0);
-        float targetGate = gateOpen ? 1.0f : kClosedGateFloor;
-        float gateAlpha = (targetGate > g_sv.gateGain) ? 0.75f : 0.14f;
+        // Smooth soft-knee expander between holdThresh and openThresh so voice fades in/out
+        // naturally like PUBG/Discord instead of abruptly chopping words or pumping background hiss.
+        float targetGate = kClosedGateFloor;
+        if (gateOpen) {
+            targetGate = 1.0f;
+        } else if (rms > holdThresh * 0.75f && openThresh > holdThresh * 0.75f) {
+            float t = (rms - holdThresh * 0.75f) / (openThresh - holdThresh * 0.75f);
+            t = std::max(0.0f, std::min(1.0f, t));
+            targetGate = kClosedGateFloor + (0.35f - kClosedGateFloor) * (t * t);
+        }
+        float gateAlpha = (targetGate > g_sv.gateGain) ? 0.72f : 0.16f;
         g_sv.gateGain += (targetGate - g_sv.gateGain) * gateAlpha;
 
         // 5. Echo-safe AGC: only adapt when gate is open; cap gain during far-end double-talk
@@ -1101,6 +1111,9 @@ static void PumpMicCapture() {
 
 static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *opusData, uint16_t opusLen) {
     if (opusLen == 0) return;
+    // Never play back our own voice if a server stream loops back to sender
+    uint16_t localId = g_sv.localPlayerId.load(std::memory_order_relaxed);
+    if (localId != 0xFFFF && hdr.sender == localId) return;
     const uint64_t channelKey = ((uint64_t)hdr.sender << 32) | (uint64_t)hdr.stream;
 
     int16_t recoveryPcm[2][kFrameSamples];
@@ -1418,6 +1431,9 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 g_sv.encoder = opus_encoder_create(kFrequency, 1, OPUS_APPLICATION_VOIP, &err);
                 if (g_sv.encoder && err == OPUS_OK) {
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_BITRATE(g_sv.bitrate));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_SUPERWIDEBAND));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_VBR(1));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_VBR_CONSTRAINT(1));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_COMPLEXITY(8));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_PREDICTION_DISABLED(0));
@@ -1425,7 +1441,7 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_FORCE_CHANNELS(1));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_DTX(0));
                     opus_encoder_ctl(g_sv.encoder, OPUS_SET_INBAND_FEC(1));
-                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_PACKET_LOSS_PERC(10));
+                    opus_encoder_ctl(g_sv.encoder, OPUS_SET_PACKET_LOSS_PERC(15));
                 }
                 g_sv.connected = true;
             }
