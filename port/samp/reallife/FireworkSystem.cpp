@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Code/Audio/AudioEngine.h"
+#include "Code/Collision/ColModel.h"
 #include "Code/Core/Camera.h"
 #include "Code/Core/World.h"
 #include "Code/Core/pools.h"
@@ -943,7 +944,8 @@ void RenderHandheldTube(const Vec3 &basePos, const Vec3 &tipPos, const Vec3 &dir
 
 CObject *SpawnVisualObject(int modelId, const Vec3 &pos) {
     if (modelId <= 0 || modelId >= 20000) return nullptr;
-    if (!CModelInfo::GetModelInfo(modelId)) return nullptr;
+    CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+    if (!mi) return nullptr;
     if (!CStreaming::HasModelLoaded(modelId)) {
         if (!CStreaming::HasValidStreamEntry(modelId)) return nullptr;
         CStreaming::RequestModel(modelId, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
@@ -951,18 +953,32 @@ CObject *SpawnVisualObject(int modelId, const Vec3 &pos) {
     }
     if (!CStreaming::HasModelLoaded(modelId)) return nullptr;
 
+    // Attach a shared non-collidable bounding-box CColModel for visual-only custom models
+    // (hlk_krathong / hlk_lantern / vkrathong1..5) so CWorld::Add renders them through GTA:SA's
+    // full world lighting & alpha pipeline without null CColModel derefs.
+    if (!mi->HasColModel()) {
+        static CColModel s_fallbackVisualCol;
+        static bool s_fallbackColInited = false;
+        if (!s_fallbackColInited) {
+            s_fallbackColInited = true;
+            s_fallbackVisualCol.SetBoundBoxMin(CVector(-1.5f, -1.5f, -1.5f));
+            s_fallbackVisualCol.SetBoundBoxMax(CVector(1.5f, 1.5f, 1.5f));
+            s_fallbackVisualCol.SetBoundOffset(CVector(0.0f, 0.0f, 0.0f));
+            s_fallbackVisualCol.SetBoundRadius(2.6f);
+            s_fallbackVisualCol.m_hasCollisionVolumes = 0;
+            s_fallbackVisualCol.m_pColData = nullptr;
+        }
+        mi->SetColModel(&s_fallbackVisualCol, false);
+    }
+
     CObject *obj = CObject::Create(modelId, false);
     if (!obj) return nullptr;
     obj->ObjectCreatedBy = MISSION_OBJECT;
     obj->SetUsesCollision(false);
-    obj->m_nFlags.bIsStatic = true;
-    obj->SetPosition(CVector(pos.x, pos.y, pos.z));
+    obj->m_nFlags.bIsVisible = true;
+    obj->Teleport(CVector(pos.x, pos.y, pos.z), false);
     obj->SetOrientation(0.0f, 0.0f, 0.0f);
-    if (!obj->m_pRwObject) {
-        obj->CreateRwObject();
-    }
-    // Do NOT add to CWorld: custom krathong/lantern models have no CColModel,
-    // and direct rendering in Render3D() avoids CWorld sector culling & CCover null-col derefs.
+    CWorld::Add(obj);
     return obj;
 }
 
@@ -970,6 +986,7 @@ void DestroyVisualObject(CObject *&obj, int32 &handle) {
     if (handle >= 0) {
         if (CObject *cur = CPools::GetObject(handle)) {
             if (cur == obj) {
+                CWorld::Remove(cur);
                 cur->RemoveFromMovingList();
                 delete cur;
             }
@@ -1547,10 +1564,12 @@ void Update(float dtSeconds) {
         }
 
         if (obj) {
-            obj->SetPosition(CVector(k.pos.x, k.pos.y, k.pos.z));
+            obj->Teleport(CVector(k.pos.x, k.pos.y, k.pos.z), false);
             float tiltX = (k.phase == 2) ? sinf(k.age * 1.9f + k.phaseSeed) * 0.06f : 0.0f;
             float tiltY = (k.phase == 2) ? cosf(k.age * 1.5f + k.phaseSeed) * 0.06f : 0.0f;
             obj->SetOrientation(tiltX, tiltY, k.heading);
+            obj->UpdateRwMatrix();
+            obj->UpdateRwFrame();
         }
     }
 
@@ -1603,9 +1622,11 @@ void Update(float dtSeconds) {
         }
 
         if (obj) {
-            obj->SetPosition(CVector(l.pos.x, l.pos.y, l.pos.z));
+            obj->Teleport(CVector(l.pos.x, l.pos.y, l.pos.z), false);
             float swayTilt = (l.phase == 1) ? sinf(l.age * l.swayFreq + l.phaseSeed) * 0.08f : 0.0f;
             obj->SetOrientation(swayTilt, 0.0f, l.heading);
+            obj->UpdateRwMatrix();
+            obj->UpdateRwFrame();
         }
     }
 
@@ -1700,33 +1721,6 @@ void Render3D() {
             if (g_handhelds[i].alive && g_handhelds[i].hasPose) {
                 RenderHandheldTube(g_handhelds[i].gripPos, g_handhelds[i].tipPos, g_handhelds[i].tubeDir);
             }
-        }
-    }
-
-    // 0b. Render floating Krathong & Sky Lantern 3D models directly (no CWorld/ColModel required)
-    DefinedState();
-    for (int i = 0; i < kMaxKrathongs; ++i) {
-        const FloatingKrathong &k = g_krathongs[i];
-        if (!k.alive || k.objHandle < 0) continue;
-        CObject *obj = CPools::GetObject(k.objHandle);
-        if (!obj || obj != k.obj) continue;
-        if (!obj->m_pRwObject) obj->CreateRwObject();
-        if (obj->m_pRwObject) {
-            obj->UpdateRwMatrix();
-            obj->UpdateRwFrame();
-            obj->Render();
-        }
-    }
-    for (int i = 0; i < kMaxLanterns; ++i) {
-        const FloatingLantern &l = g_lanterns[i];
-        if (!l.alive || l.objHandle < 0) continue;
-        CObject *obj = CPools::GetObject(l.objHandle);
-        if (!obj || obj != l.obj) continue;
-        if (!obj->m_pRwObject) obj->CreateRwObject();
-        if (obj->m_pRwObject) {
-            obj->UpdateRwMatrix();
-            obj->UpdateRwFrame();
-            obj->Render();
         }
     }
 
