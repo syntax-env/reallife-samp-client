@@ -1061,18 +1061,50 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
     }
 #endif
 
-    // Configure AVAudioSession for OpenAL playback + SampVoice microphone capture with hardware AEC.
-    // AVAudioSessionModeVideoChat enables Apple's hardware Acoustic Echo Cancellation (AEC) and
-    // noise suppression while preserving full-volume loudspeaker output (unlike VoiceChat earpiece routing).
-    AVAudioSession *session = [AVAudioSession sharedInstance];
-    NSError *err = nil;
-    [session setCategory:AVAudioSessionCategoryPlayAndRecord
-                    mode:AVAudioSessionModeVideoChat
-                 options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
-                          AVAudioSessionCategoryOptionAllowBluetooth |
-                          AVAudioSessionCategoryOptionMixWithOthers)
-                   error:&err];
-    [session setActive:YES error:&err];
+    // Configure AVAudioSession for normal loud game/media loudspeaker output + SampVoice mic capture.
+    // IMPORTANT: Do NOT use AVAudioSessionModeVideoChat or VoiceChat — those switch iOS into
+    // phone-call audio mode (handset icon volume slider, low-volume earpiece/HFP routing).
+    // Acoustic echo cancellation is handled cleanly in software by VoiceAec (320 ms PBFDAF).
+    void (^configureGameAudioSession)(void) = ^{
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        NSError *err = nil;
+        [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                        mode:AVAudioSessionModeDefault
+                     options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
+                              AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                              AVAudioSessionCategoryOptionAllowBluetooth |
+                              AVAudioSessionCategoryOptionMixWithOthers)
+                       error:&err];
+        [session setActive:YES error:&err];
+        // Ensure built-in loudspeaker is used when no wired/Bluetooth headset is attached
+        BOOL hasExternalOut = NO;
+        for (AVAudioSessionPortDescription *outPort in session.currentRoute.outputs) {
+            AVAudioSessionPort p = outPort.portType;
+            if ([p isEqualToString:AVAudioSessionPortHeadphones] ||
+                [p isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
+                [p isEqualToString:AVAudioSessionPortBluetoothHFP] ||
+                [p isEqualToString:AVAudioSessionPortBluetoothLE] ||
+                [p isEqualToString:AVAudioSessionPortUSBAudio]) {
+                hasExternalOut = YES;
+                break;
+            }
+        }
+        if (!hasExternalOut) {
+            [session overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:&err];
+        }
+    };
+    configureGameAudioSession();
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:AVAudioSessionRouteChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+                    NSInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] integerValue];
+                    if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
+                        reason == AVAudioSessionRouteChangeReasonCategoryChange) {
+                        configureGameAudioSession();
+                    }
+                }];
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
