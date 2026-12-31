@@ -1,6 +1,7 @@
 #include "SampClient.h"
 #include "SampRpcWorld.h"
 #include "samp_engine_hooks.h"
+#include "../reallife/FireworkSystem.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -2459,6 +2460,58 @@ static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listI
 
 static void SendChatOrCommand(const char *text) {
     if (!text || text[0] == '\0') return;
+    if (strncasecmp(text, "/fw", 3) == 0 && (text[3] == '\0' || text[3] == ' ')) {
+        const char *arg = text + 3;
+        while (*arg == ' ') ++arg;
+
+        FireworkSystem::Pattern pat = FireworkSystem::Pattern::Finale;
+        const char *label = "Grand Finale";
+        if (strncasecmp(arg, "willow", 6) == 0 || strcmp(arg, "0") == 0) {
+            pat = FireworkSystem::Pattern::Willow;
+            label = "Golden Brocade / Willow";
+        } else if (strncasecmp(arg, "saturn", 6) == 0 || strcmp(arg, "1") == 0) {
+            pat = FireworkSystem::Pattern::Saturn;
+            label = "Saturn (Ring + Core)";
+        } else if (strncasecmp(arg, "chrys", 5) == 0 || strcmp(arg, "2") == 0) {
+            pat = FireworkSystem::Pattern::Chrysanthemum;
+            label = "Chrysanthemum";
+        } else if (strncasecmp(arg, "palm", 4) == 0 || strcmp(arg, "3") == 0) {
+            pat = FireworkSystem::Pattern::Palm;
+            label = "Palm Tree";
+        } else if (strncasecmp(arg, "heart", 5) == 0 || strcmp(arg, "4") == 0) {
+            pat = FireworkSystem::Pattern::Heart;
+            label = "Heart";
+        } else if (strncasecmp(arg, "star", 4) == 0 || strcmp(arg, "5") == 0) {
+            pat = FireworkSystem::Pattern::Star;
+            label = "5-Point Star";
+        } else if (arg[0] == '\0' || strncasecmp(arg, "finale", 6) == 0 || strcmp(arg, "6") == 0) {
+            pat = FireworkSystem::Pattern::Finale;
+            label = "Grand Finale";
+        } else {
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Usage: /fw [willow|saturn|chrys|palm|heart|star|finale]");
+            return;
+        }
+
+        CVector base = FindPlayerCoors(-1);
+        const CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+        float fx = cam.Front.x;
+        float fy = cam.Front.y;
+        float flen = sqrtf(fx * fx + fy * fy);
+        if (flen > 0.001f) { fx /= flen; fy /= flen; } else { fx = 0.0f; fy = 1.0f; }
+
+        float lx = base.x + fx * 34.0f;
+        float ly = base.y + fy * 34.0f;
+        float lz = base.z;
+        if (pat == FireworkSystem::Pattern::Finale) {
+            FireworkSystem::LaunchFinale(lx, ly, lz, fx, fy);
+        } else {
+            FireworkSystem::Launch(lx, ly, lz, pat);
+        }
+        char msg[128];
+        snprintf(msg, sizeof(msg), "-> Launched firework: %s (types: willow, saturn, chrys, palm, heart, star, finale)", label);
+        SampOverlay::AddChatMessage(0xFFD966FF, msg);
+        return;
+    }
     if (strncasecmp(text, "/debug", 6) == 0 && (text[6] == '\0' || text[6] == ' ')) {
         bool on = SampOverlay::ToggleDebugHud();
         SampOverlay::AddChatMessage(0xA9C4E4FF, on ? "-> Debug HUD: ON" : "-> Debug HUD: OFF");
@@ -2911,6 +2964,7 @@ static void RPC_OnGameModeRestart(RPCParameters *) {
     ResetWorldRpcs();
     SampWorldPools::ResetAll();
     RealLifeProtocols::ResetAll();
+    FireworkSystem::ResetAll();
     SampHook_SetGravity(0.008f);
     SampHook_SetUseCJWalk(false);
     g_spawned = false;
@@ -4254,6 +4308,16 @@ static void OnGameProcess() {
                   g_frameCount, g_connected ? 1 : 0, g_spawned ? 1 : 0);
     }
 
+    {
+        static uint32_t s_lastFwMs = 0;
+        uint32_t fwNow = CTimer::m_snTimeInMillisecondsNonClipped;
+        if (s_lastFwMs != 0) {
+            float dt = (float)(fwNow - s_lastFwMs) * 0.001f;
+            FireworkSystem::Update(dt);
+        }
+        s_lastFwMs = fwNow;
+    }
+
     if (!g_rakClient) return;
 
     uint32_t nowMs = CTimer::m_snTimeInMillisecondsNonClipped;
@@ -4651,6 +4715,7 @@ static void OnGameProcess() {
 static void OnRenderWorld() {
     SampWorldPools::Render3D();
     RealLifeProtocols::Render3D();
+    FireworkSystem::Render3D();
 }
 
 static void OnRender2D() {
@@ -4673,6 +4738,7 @@ static void OnGameShutdown() {
     ResetWorldRpcs();
     SampWorldPools::ResetAll();
     RealLifeProtocols::ResetAll();
+    FireworkSystem::Shutdown();
     if (g_rakClient) {
         g_rakClient->Disconnect(0);
         RakNetworkFactory::DestroyRakClientInterface(g_rakClient);
