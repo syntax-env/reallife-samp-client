@@ -41,8 +41,8 @@ void AttachHandheld(CPed *ped,
 void ClearHandheld(CPed *ped = nullptr);
 
 // Loy Krathong: ped kneels (REALLIFE:lkd_kr_a -> lkd_kr_b) holding a glowing lotus krathong
-// (modelId 15573 = hlk_krathong, or 15216..15220 = vkrathong1..5) and floats it onto the water.
-void FloatKrathong(CPed *ped, int modelId = 15573);
+// (modelId 15216..15220 = vkrathong1..5) and floats it onto the water.
+void FloatKrathong(CPed *ped, int modelId = 15216);
 
 // Floating Sky Lantern (Kom Loi): ped plays REALLIFE:lkd_khom holding a glowing sky lantern
 // (modelId 15574 = hlk_lantern) with warm face lighting, then releases it into the night sky.

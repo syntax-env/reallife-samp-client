@@ -2466,7 +2466,7 @@ static void SendChatOrCommand(const char *text) {
         const char *arg = text + 9;
         while (*arg == ' ') ++arg;
         int variant = atoi(arg);
-        int modelId = (variant >= 1 && variant <= 5) ? (15215 + variant) : 15573;
+        int modelId = (variant >= 1 && variant <= 5) ? (15215 + variant) : 15216;
         FireworkSystem::FloatKrathong(ped, modelId);
         char msg[96];
         snprintf(msg, sizeof(msg), "-> Floating Krathong (model %d, REALLIFE:lkd_kr_a/b). Use /krathong [1-5] for variants.", modelId);

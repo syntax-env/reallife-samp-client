@@ -978,8 +978,87 @@ CObject *SpawnVisualObject(int modelId, const Vec3 &pos) {
     obj->m_nFlags.bIsVisible = true;
     obj->Teleport(CVector(pos.x, pos.y, pos.z), false);
     obj->SetOrientation(0.0f, 0.0f, 0.0f);
+    if (!obj->m_pRwObject) {
+        obj->CreateRwObject();
+    }
+    if (!obj->m_pRwObject) {
+        delete obj;
+        return nullptr;
+    }
     CWorld::Add(obj);
     return obj;
+}
+
+void RenderSkyLanternMesh(const Vec3 &pos, float heading, float swayTilt, float flick) {
+    // 3D glowing Thai Paper Sky Lantern (Kom Loi):
+    // Narrow glowing bottom opening -> wide golden middle -> softly rounded warm amber dome top
+    constexpr int kSides = 8;
+    const float rBot = 0.16f, zBot = 0.00f;
+    const float rMid = 0.30f, zMid = 0.36f;
+    const float rTop = 0.24f, zTop = 0.66f;
+    const float zCap = 0.74f;
+
+    float cs = cosf(swayTilt), sn = sinf(swayTilt);
+    auto makePt = [&](float lx, float ly, float lz) -> Vec3 {
+        // Rotate around Z by heading, slight X tilt by sway
+        float ch = cosf(heading), sh = sinf(heading);
+        float rx = lx * ch - ly * sh;
+        float ry = lx * sh + ly * ch;
+        float rz = lz * cs - ry * sn;
+        float ry2 = lz * sn + ry * cs;
+        return {pos.x + rx, pos.y + ry2, pos.z + rz};
+    };
+
+    RwIm3DVertex lower[(kSides + 1) * 2];
+    RwIm3DVertex upper[(kSides + 1) * 2];
+    RwIm3DVertex cap[kSides * 3];
+
+    uint8_t botR = 255, botG = FloatToByte(0.95f * flick), botB = FloatToByte(0.58f * flick);
+    uint8_t midR = 255, midG = FloatToByte(0.78f * flick), midB = FloatToByte(0.24f * flick);
+    uint8_t topR = FloatToByte(0.96f * flick), topG = FloatToByte(0.54f * flick), topB = FloatToByte(0.10f * flick);
+
+    Vec3 apex = makePt(0.0f, 0.0f, zCap);
+    for (int i = 0; i <= kSides; ++i) {
+        float a = (kTwoPi * (float)i) / (float)kSides;
+        float ca = cosf(a), sa = sinf(a);
+        Vec3 pb = makePt(ca * rBot, sa * rBot, zBot);
+        Vec3 pm = makePt(ca * rMid, sa * rMid, zMid);
+        Vec3 pt = makePt(ca * rTop, sa * rTop, zTop);
+
+        RwIm3DVertexSetPos(&lower[i * 2],     pb.x, pb.y, pb.z);
+        RwIm3DVertexSetRGBA(&lower[i * 2],    botR, botG, botB, 235);
+        RwIm3DVertexSetPos(&lower[i * 2 + 1], pm.x, pm.y, pm.z);
+        RwIm3DVertexSetRGBA(&lower[i * 2 + 1], midR, midG, midB, 240);
+
+        RwIm3DVertexSetPos(&upper[i * 2],     pm.x, pm.y, pm.z);
+        RwIm3DVertexSetRGBA(&upper[i * 2],    midR, midG, midB, 240);
+        RwIm3DVertexSetPos(&upper[i * 2 + 1], pt.x, pt.y, pt.z);
+        RwIm3DVertexSetRGBA(&upper[i * 2 + 1], topR, topG, topB, 230);
+
+        if (i < kSides) {
+            float aNext = (kTwoPi * (float)(i + 1)) / (float)kSides;
+            Vec3 pt2 = makePt(cosf(aNext) * rTop, sinf(aNext) * rTop, zTop);
+            RwIm3DVertexSetPos(&cap[i * 3 + 0], apex.x, apex.y, apex.z);
+            RwIm3DVertexSetRGBA(&cap[i * 3 + 0], topR, topG, topB, 225);
+            RwIm3DVertexSetPos(&cap[i * 3 + 1], pt.x, pt.y, pt.z);
+            RwIm3DVertexSetRGBA(&cap[i * 3 + 1], topR, topG, topB, 230);
+            RwIm3DVertexSetPos(&cap[i * 3 + 2], pt2.x, pt2.y, pt2.z);
+            RwIm3DVertexSetRGBA(&cap[i * 3 + 2], topR, topG, topB, 230);
+        }
+    }
+
+    if (RwIm3DTransform(lower, (kSides + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+        RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+        RwIm3DEnd();
+    }
+    if (RwIm3DTransform(upper, (kSides + 1) * 2, nullptr, rwIM3D_VERTEXRGBA)) {
+        RwIm3DRenderPrimitive(rwPRIMTYPETRISTRIP);
+        RwIm3DEnd();
+    }
+    if (RwIm3DTransform(cap, kSides * 3, nullptr, rwIM3D_VERTEXRGBA)) {
+        RwIm3DRenderPrimitive(rwPRIMTYPETRILIST);
+        RwIm3DEnd();
+    }
 }
 
 void DestroyVisualObject(CObject *&obj, int32 &handle) {
@@ -1062,7 +1141,7 @@ void FloatKrathong(CPed *ped, int modelId) {
     FloatingKrathong &k = g_krathongs[slot];
     k = FloatingKrathong{};
     k.alive = true;
-    k.modelId = (modelId > 0) ? modelId : 15573;
+    k.modelId = (modelId > 0) ? modelId : 15216;
     k.phase = 0;
     k.ped = ped;
     k.pedHandle = pedRef;
@@ -1721,6 +1800,28 @@ void Render3D() {
             if (g_handhelds[i].alive && g_handhelds[i].hasPose) {
                 RenderHandheldTube(g_handhelds[i].gripPos, g_handhelds[i].tipPos, g_handhelds[i].tubeDir);
             }
+        }
+    }
+
+    // 0b. Draw procedural glowing 3D Sky Lantern bodies when custom DFF wasn't loaded
+    bool anyProcLantern = false;
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        if (g_lanterns[i].alive && !g_lanterns[i].obj) { anyProcLantern = true; break; }
+    }
+    if (anyProcLantern) {
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nullptr);
+        for (int i = 0; i < kMaxLanterns; ++i) {
+            const FloatingLantern &l = g_lanterns[i];
+            if (!l.alive || l.obj) continue;
+            float flick = 0.90f + 0.10f * sinf(l.age * 18.0f + l.phaseSeed);
+            float swayTilt = (l.phase == 1) ? sinf(l.age * l.swayFreq + l.phaseSeed) * 0.08f : 0.0f;
+            RenderSkyLanternMesh(l.pos, l.heading, swayTilt, flick);
         }
     }
 
