@@ -10,9 +10,12 @@
 #include "Code/Core/World.h"
 #include "Code/Core/pools.h"
 #include "Code/Maths/Vector.h"
+#include "Code/Objects/Object.h"
 #include "Code/Peds/Ped.h"
+#include "Code/Renderer/Streaming.h"
 #include "Code/Renderer/pointlights.h"
 #include "Code/RwStuff/handy.h"
+#include "Code/Vehicles/WaterLevel.h"
 #include "pools/SampWorldPools.h"
 #include "RWMBR/SDK/plugin/hanim/rphanim.h"
 #include "RWMBR/SDK/src/baimage.h"
@@ -36,6 +39,8 @@ constexpr int kMaxFlashes = 24;
 constexpr int kMaxPendingSounds = 32;
 constexpr int kMaxScheduled = 32;
 constexpr int kMaxHandhelds = 16;
+constexpr int kMaxKrathongs = 48;
+constexpr int kMaxLanterns = 64;
 constexpr int kBatchMaxQuads = 512;
 
 struct Vec3 {
@@ -178,6 +183,50 @@ struct HandheldFirework {
     Vec3 faceLightPos{};
 };
 
+struct FloatingKrathong {
+    bool alive = false;
+    int modelId = 15573;
+    CObject *obj = nullptr;
+    int32 objHandle = -1;
+
+    // Ped releasing state (phase 0 = holding lkd_kr_a, 1 = releasing lkd_kr_b, 2 = floating on water)
+    int phase = 2;
+    CPed *ped = nullptr;
+    int32 pedHandle = -1;
+    bool switchedToB = false;
+
+    float age = 0.0f;
+    float maxLife = 120.0f;
+    Vec3 pos{};
+    Vec3 startPos{};
+    Vec3 targetWaterPos{};
+    Vec3 driftDir{0.0f, 1.0f, 0.0f};
+    float driftSpeed = 0.42f;
+    float phaseSeed = 0.0f;
+    float heading = 0.0f;
+};
+
+struct FloatingLantern {
+    bool alive = false;
+    int modelId = 15574;
+    CObject *obj = nullptr;
+    int32 objHandle = -1;
+
+    // phase 0 = holding (REALLIFE:lkd_khom), 1 = rising in night sky
+    int phase = 1;
+    CPed *ped = nullptr;
+    int32 pedHandle = -1;
+
+    float age = 0.0f;
+    float maxLife = 85.0f;
+    Vec3 pos{};
+    float riseSpeed = 1.85f;
+    float swayAmp = 0.65f;
+    float swayFreq = 0.75f;
+    float phaseSeed = 0.0f;
+    float heading = 0.0f;
+};
+
 Particle g_particles[kMaxParticles];
 int g_particleCursor = 0;
 RocketShell g_shells[kMaxShells];
@@ -185,6 +234,8 @@ DetonationFlash g_flashes[kMaxFlashes];
 PendingSound g_sounds[kMaxPendingSounds];
 ScheduledLaunch g_scheduled[kMaxScheduled];
 HandheldFirework g_handhelds[kMaxHandhelds];
+FloatingKrathong g_krathongs[kMaxKrathongs];
+FloatingLantern g_lanterns[kMaxLanterns];
 
 RwRaster *g_glowRaster = nullptr;
 bool g_glowInitTried = false;
@@ -889,7 +940,178 @@ void RenderHandheldTube(const Vec3 &basePos, const Vec3 &tipPos, const Vec3 &dir
     }
 }
 
+CObject *SpawnVisualObject(int modelId, const Vec3 &pos) {
+    if (modelId <= 0) return nullptr;
+    CStreaming::RequestModel(modelId, STRFLAG_MISSION_REQUIRED | STRFLAG_PRIORITY_LOAD);
+    CStreaming::LoadAllRequestedModels(true);
+    CObject *obj = CObject::Create(modelId, false);
+    if (!obj) return nullptr;
+    obj->m_nFlags.bUsesCollision = false;
+    obj->m_nFlags.bIsStatic = true;
+    obj->SetPosition(CVector(pos.x, pos.y, pos.z));
+    obj->SetOrientation(0.0f, 0.0f, 0.0f);
+    CWorld::Add(obj);
+    return obj;
+}
+
+void DestroyVisualObject(CObject *&obj, int32 &handle) {
+    if (handle >= 0) {
+        if (CObject *cur = CPools::GetObject(handle)) {
+            if (cur == obj) {
+                CWorld::Remove(cur);
+                delete cur;
+            }
+        }
+    }
+    obj = nullptr;
+    handle = -1;
+}
+
+bool GetPedHandsMidpoint(CPed *ped, Vec3 &outMid, Vec3 &outFwd, Vec3 &outHead) {
+    if (!ped || !ped->m_pRwObject || !ped->m_nFlags.bIsVisible) return false;
+    ped->UpdateRpHAnim();
+    RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump((RpClump *)ped->m_pRwObject);
+    if (!hier) return false;
+    RwMatrix *boneMats = RpHAnimHierarchyGetMatrixArray(hier);
+    if (!boneMats) return false;
+
+    const CMatrix &pm = ped->GetMatrix();
+    outFwd = {pm.xy, pm.yy, 0.0f};
+    float fl = sqrtf(outFwd.x * outFwd.x + outFwd.y * outFwd.y);
+    if (fl > 0.001f) { outFwd.x /= fl; outFwd.y /= fl; }
+    else { outFwd = {0.0f, 1.0f, 0.0f}; }
+
+    int rIdx = RpHAnimIDGetIndex(hier, 24);
+    int lIdx = RpHAnimIDGetIndex(hier, 34);
+    if (rIdx >= 0 && lIdx >= 0) {
+        outMid = {
+            (boneMats[rIdx].pos.x + boneMats[lIdx].pos.x) * 0.5f,
+            (boneMats[rIdx].pos.y + boneMats[lIdx].pos.y) * 0.5f,
+            (boneMats[rIdx].pos.z + boneMats[lIdx].pos.z) * 0.5f,
+        };
+    } else if (rIdx >= 0) {
+        outMid = {boneMats[rIdx].pos.x, boneMats[rIdx].pos.y, boneMats[rIdx].pos.z};
+    } else {
+        CVector p = ped->GetPosition();
+        outMid = {p.x + outFwd.x * 0.45f, p.y + outFwd.y * 0.45f, p.z + 0.1f};
+    }
+
+    int hIdx = RpHAnimIDGetIndex(hier, 8);
+    if (hIdx < 0) hIdx = RpHAnimIDGetIndex(hier, 5);
+    if (hIdx >= 0) {
+        outHead = {boneMats[hIdx].pos.x, boneMats[hIdx].pos.y, boneMats[hIdx].pos.z};
+    } else {
+        CVector p = ped->GetPosition();
+        outHead = {p.x, p.y, p.z + 0.65f};
+    }
+    return true;
+}
+
 } // namespace
+
+void FloatKrathong(CPed *ped, int modelId) {
+    if (!ped) return;
+    int32 pedRef = CPools::GetPedRef(ped);
+    if (pedRef < 0) return;
+
+    int slot = -1;
+    for (int i = 0; i < kMaxKrathongs; ++i) {
+        if (!g_krathongs[i].alive) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = 0;
+        DestroyVisualObject(g_krathongs[0].obj, g_krathongs[0].objHandle);
+    }
+
+    Vec3 mid{}, fwd{}, head{};
+    if (!GetPedHandsMidpoint(ped, mid, fwd, head)) {
+        CVector p = ped->GetPosition();
+        mid = {p.x, p.y, p.z};
+        fwd = {0.0f, 1.0f, 0.0f};
+    }
+
+    FloatingKrathong &k = g_krathongs[slot];
+    k = FloatingKrathong{};
+    k.alive = true;
+    k.modelId = (modelId > 0) ? modelId : 15573;
+    k.phase = 0;
+    k.ped = ped;
+    k.pedHandle = pedRef;
+    k.pos = mid;
+    k.driftDir = fwd;
+    k.driftSpeed = RandRange(0.32f, 0.52f);
+    k.phaseSeed = RandRange(0.0f, kTwoPi);
+    k.heading = atan2f(-fwd.x, fwd.y);
+    k.obj = SpawnVisualObject(k.modelId, mid);
+    k.objHandle = k.obj ? CPools::GetObjectRef(k.obj) : -1;
+
+    // Play Loy Krathong kneeling & holding animation from REALLIFE.ifp
+    SampWorldPools::ApplyPlayerAnimation(ped, "REALLIFE", "lkd_kr_a", 4.1f, true, false, false, true, 0);
+}
+
+void ReleaseSkyLantern(CPed *ped, int modelId) {
+    if (!ped) return;
+    int32 pedRef = CPools::GetPedRef(ped);
+    if (pedRef < 0) return;
+
+    int slot = -1;
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        if (!g_lanterns[i].alive) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = 0;
+        DestroyVisualObject(g_lanterns[0].obj, g_lanterns[0].objHandle);
+    }
+
+    Vec3 mid{}, fwd{}, head{};
+    if (!GetPedHandsMidpoint(ped, mid, fwd, head)) {
+        CVector p = ped->GetPosition();
+        mid = {p.x, p.y, p.z + 0.5f};
+    }
+
+    FloatingLantern &l = g_lanterns[slot];
+    l = FloatingLantern{};
+    l.alive = true;
+    l.modelId = (modelId > 0) ? modelId : 15574;
+    l.phase = 0;
+    l.ped = ped;
+    l.pedHandle = pedRef;
+    l.pos = {mid.x, mid.y, mid.z + 0.18f};
+    l.riseSpeed = RandRange(1.45f, 2.25f);
+    l.swayAmp = RandRange(0.45f, 0.95f);
+    l.swayFreq = RandRange(0.55f, 0.95f);
+    l.phaseSeed = RandRange(0.0f, kTwoPi);
+    l.heading = RandRange(0.0f, kTwoPi);
+    l.obj = SpawnVisualObject(l.modelId, l.pos);
+    l.objHandle = l.obj ? CPools::GetObjectRef(l.obj) : -1;
+
+    // Play Loy Krathong sky lantern release animation from REALLIFE.ifp
+    SampWorldPools::ApplyPlayerAnimation(ped, "REALLIFE", "lkd_khom", 4.1f, false, false, false, true, 0);
+}
+
+void SpawnSkyLanternAt(float x, float y, float z, int modelId) {
+    int slot = -1;
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        if (!g_lanterns[i].alive) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = 0;
+        DestroyVisualObject(g_lanterns[0].obj, g_lanterns[0].objHandle);
+    }
+    FloatingLantern &l = g_lanterns[slot];
+    l = FloatingLantern{};
+    l.alive = true;
+    l.modelId = (modelId > 0) ? modelId : 15574;
+    l.phase = 1;
+    l.pos = {x, y, z};
+    l.riseSpeed = RandRange(1.35f, 2.35f);
+    l.swayAmp = RandRange(0.55f, 1.15f);
+    l.swayFreq = RandRange(0.45f, 0.90f);
+    l.phaseSeed = RandRange(0.0f, kTwoPi);
+    l.heading = RandRange(0.0f, kTwoPi);
+    l.obj = SpawnVisualObject(l.modelId, l.pos);
+    l.objHandle = l.obj ? CPools::GetObjectRef(l.obj) : -1;
+}
 
 void AttachHandheld(CPed *ped,
                     float durationSec,
@@ -1217,7 +1439,165 @@ void Update(float dtSeconds) {
         }
     }
 
-    // 6. Sparks & ribbons physics
+    // 6. Floating Krathongs (kneeling hold -> water release -> smooth wave bobbing & drift)
+    for (int i = 0; i < kMaxKrathongs; ++i) {
+        FloatingKrathong &k = g_krathongs[i];
+        if (!k.alive) continue;
+        k.age += dtSeconds;
+        if (k.age >= k.maxLife) {
+            DestroyVisualObject(k.obj, k.objHandle);
+            k.alive = false;
+            continue;
+        }
+
+        CObject *obj = (k.objHandle >= 0) ? CPools::GetObject(k.objHandle) : nullptr;
+        if (obj != k.obj) obj = nullptr;
+
+        if (k.phase == 0 || k.phase == 1) {
+            CPed *ped = (k.pedHandle >= 0) ? CPools::GetPed(k.pedHandle) : nullptr;
+            if (!ped || ped != k.ped) {
+                k.phase = 2;
+            } else {
+                Vec3 mid{}, fwd{}, head{};
+                if (GetPedHandsMidpoint(ped, mid, fwd, head)) {
+                    k.driftDir = fwd;
+                    if (k.phase == 0) {
+                        // Holding krathong between both hands while kneeling (0..2.2s)
+                        k.pos = {mid.x + fwd.x * 0.14f, mid.y + fwd.y * 0.14f, mid.z + 0.05f};
+                        if (k.age >= 2.2f) {
+                            k.phase = 1;
+                            k.startPos = k.pos;
+                            float tx = mid.x + fwd.x * 1.15f;
+                            float ty = mid.y + fwd.y * 1.15f;
+                            float wz = 0.0f;
+                            if (!CWaterLevel::GetWaterLevel(tx, ty, ped->GetPosition().z, &wz, true, nullptr)) {
+                                wz = ped->GetPosition().z - 0.88f;
+                            }
+                            k.targetWaterPos = {tx, ty, wz};
+                            if (!k.switchedToB) {
+                                k.switchedToB = true;
+                                SampWorldPools::ApplyPlayerAnimation(ped, "REALLIFE", "lkd_kr_b", 4.1f, false, false, false, false, 0);
+                            }
+                        }
+                    } else {
+                        // Smoothly lowering onto the water surface (2.2s..3.3s)
+                        float u = Clamp01((k.age - 2.2f) / 1.1f);
+                        float ease = u * u * (3.0f - 2.0f * u);
+                        k.pos = {
+                            k.startPos.x + (k.targetWaterPos.x - k.startPos.x) * ease,
+                            k.startPos.y + (k.targetWaterPos.y - k.startPos.y) * ease,
+                            k.startPos.z + (k.targetWaterPos.z - k.startPos.z) * ease,
+                        };
+                        if (u >= 1.0f) {
+                            k.phase = 2;
+                            SampWorldPools::ClearPlayerAnimations(ped);
+                            k.ped = nullptr;
+                            k.pedHandle = -1;
+                        }
+                    }
+
+                    // Warm candlelight glow illuminating the krathong petals, player's hands & face
+                    float flick = 0.88f + 0.12f * sinf(k.age * 29.0f + k.phaseSeed);
+                    CPointLights::AddLight(
+                        CPointLights::PLTYPE_POINTLIGHT,
+                        CVector(k.pos.x, k.pos.y, k.pos.z + 0.24f),
+                        CVector(0.0f, 0.0f, 0.0f),
+                        5.2f,
+                        1.0f * flick, 0.78f * flick, 0.34f * flick,
+                        CPointLights::FOGEFF_OFF,
+                        false,
+                        nullptr);
+                }
+            }
+        } else {
+            // Gently drifting outward & bobbing on the water surface
+            k.pos.x += (k.driftDir.x * k.driftSpeed + kWind.x * 0.12f) * dtSeconds;
+            k.pos.y += (k.driftDir.y * k.driftSpeed + kWind.y * 0.12f) * dtSeconds;
+            float wz = 0.0f;
+            if (CWaterLevel::GetWaterLevel(k.pos.x, k.pos.y, k.pos.z + 1.0f, &wz, true, nullptr)) {
+                k.pos.z = wz + 0.03f + sinf(k.age * 2.4f + k.phaseSeed) * 0.035f;
+            } else {
+                k.pos.z += sinf(k.age * 2.4f + k.phaseSeed) * 0.0015f;
+            }
+            k.heading += 0.12f * dtSeconds;
+
+            // Soft warm candlelight glow on the water for nearby krathongs
+            float flick = 0.86f + 0.14f * sinf(k.age * 23.0f + k.phaseSeed);
+            CPointLights::AddLight(
+                CPointLights::PLTYPE_POINTLIGHT,
+                CVector(k.pos.x, k.pos.y, k.pos.z + 0.22f),
+                CVector(0.0f, 0.0f, 0.0f),
+                4.0f,
+                0.95f * flick, 0.72f * flick, 0.28f * flick,
+                CPointLights::FOGEFF_OFF,
+                false,
+                nullptr);
+        }
+
+        if (obj) {
+            obj->SetPosition(CVector(k.pos.x, k.pos.y, k.pos.z));
+            float tiltX = (k.phase == 2) ? sinf(k.age * 1.9f + k.phaseSeed) * 0.06f : 0.0f;
+            float tiltY = (k.phase == 2) ? cosf(k.age * 1.5f + k.phaseSeed) * 0.06f : 0.0f;
+            obj->SetOrientation(tiltX, tiltY, k.heading);
+        }
+    }
+
+    // 7. Floating Sky Lanterns (REALLIFE:lkd_khom hold -> warm rise into the night sky)
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        FloatingLantern &l = g_lanterns[i];
+        if (!l.alive) continue;
+        l.age += dtSeconds;
+        if (l.age >= l.maxLife) {
+            DestroyVisualObject(l.obj, l.objHandle);
+            l.alive = false;
+            continue;
+        }
+
+        CObject *obj = (l.objHandle >= 0) ? CPools::GetObject(l.objHandle) : nullptr;
+        if (obj != l.obj) obj = nullptr;
+
+        if (l.phase == 0) {
+            CPed *ped = (l.pedHandle >= 0) ? CPools::GetPed(l.pedHandle) : nullptr;
+            if (!ped || ped != l.ped) {
+                l.phase = 1;
+            } else {
+                Vec3 mid{}, fwd{}, head{};
+                if (GetPedHandsMidpoint(ped, mid, fwd, head)) {
+                    l.pos = {mid.x + fwd.x * 0.16f, mid.y + fwd.y * 0.16f, mid.z + 0.24f};
+                    // Warm golden lantern glow lighting up the player's face & hands
+                    float flick = 0.88f + 0.12f * sinf(l.age * 21.0f + l.phaseSeed);
+                    CPointLights::AddLight(
+                        CPointLights::PLTYPE_POINTLIGHT,
+                        CVector(l.pos.x, l.pos.y, l.pos.z + 0.10f),
+                        CVector(0.0f, 0.0f, 0.0f),
+                        6.8f,
+                        1.0f * flick, 0.74f * flick, 0.26f * flick,
+                        CPointLights::FOGEFF_OFF,
+                        false,
+                        nullptr);
+                }
+                if (l.age >= 2.2f) {
+                    l.phase = 1;
+                    SampWorldPools::ClearPlayerAnimations(ped);
+                    l.ped = nullptr;
+                    l.pedHandle = -1;
+                }
+            }
+        } else {
+            l.pos.x += (kWind.x * 0.55f + sinf(l.age * l.swayFreq + l.phaseSeed) * l.swayAmp) * dtSeconds;
+            l.pos.y += (kWind.y * 0.55f + cosf(l.age * l.swayFreq * 0.85f + l.phaseSeed) * l.swayAmp) * dtSeconds;
+            l.pos.z += l.riseSpeed * dtSeconds;
+            l.heading += 0.22f * dtSeconds;
+        }
+
+        if (obj) {
+            obj->SetPosition(CVector(l.pos.x, l.pos.y, l.pos.z));
+            float swayTilt = (l.phase == 1) ? sinf(l.age * l.swayFreq + l.phaseSeed) * 0.08f : 0.0f;
+            obj->SetOrientation(swayTilt, 0.0f, l.heading);
+        }
+    }
+
+    // 8. Sparks & ribbons physics
     for (int i = 0; i < kMaxParticles; ++i) {
         Particle &p = g_particles[i];
         if (!p.alive) continue;
@@ -1279,6 +1659,16 @@ void Render3D() {
     if (!anyActive) {
         for (int i = 0; i < kMaxHandhelds; ++i) {
             if (g_handhelds[i].alive && g_handhelds[i].hasPose) { anyActive = true; break; }
+        }
+    }
+    if (!anyActive) {
+        for (int i = 0; i < kMaxKrathongs; ++i) {
+            if (g_krathongs[i].alive) { anyActive = true; break; }
+        }
+    }
+    if (!anyActive) {
+        for (int i = 0; i < kMaxLanterns; ++i) {
+            if (g_lanterns[i].alive) { anyActive = true; break; }
         }
     }
     if (!anyActive) return;
@@ -1389,6 +1779,24 @@ void Render3D() {
         pushBillboard(h.tipPos, 0.26f * flick, 255, 255, 255, 255);
     }
 
+    // 2b. Warm additive candle halos on floating Krathongs & Sky Lanterns
+    for (int i = 0; i < kMaxKrathongs; ++i) {
+        const FloatingKrathong &k = g_krathongs[i];
+        if (!k.alive) continue;
+        float flick = 0.88f + 0.12f * sinf(k.age * 27.0f + k.phaseSeed);
+        Vec3 candlePos = {k.pos.x, k.pos.y, k.pos.z + 0.24f};
+        pushBillboard(candlePos, 0.65f * flick, 255, 200, 90, 175);
+        pushBillboard(candlePos, 0.22f * flick, 255, 250, 225, 235);
+    }
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        const FloatingLantern &l = g_lanterns[i];
+        if (!l.alive) continue;
+        float flick = 0.90f + 0.10f * sinf(l.age * 18.0f + l.phaseSeed);
+        Vec3 flamePos = {l.pos.x, l.pos.y, l.pos.z + 0.18f};
+        pushBillboard(flamePos, 1.35f * flick, 255, 195, 70, 160);
+        pushBillboard(flamePos, 0.55f * flick, 255, 240, 165, 220);
+    }
+
     // 3. Particles (tapered ribbons + glowing heads)
     const Rgb kWhiteHot = {1.0f, 0.99f, 0.95f};
     const Rgb kDeepEmber = {1.0f, 0.34f, 0.06f};
@@ -1483,6 +1891,18 @@ void ResetAll() {
     for (int i = 0; i < kMaxPendingSounds; ++i) g_sounds[i].alive = false;
     for (int i = 0; i < kMaxScheduled; ++i) g_scheduled[i].alive = false;
     for (int i = 0; i < kMaxHandhelds; ++i) g_handhelds[i].alive = false;
+    for (int i = 0; i < kMaxKrathongs; ++i) {
+        if (g_krathongs[i].alive) {
+            DestroyVisualObject(g_krathongs[i].obj, g_krathongs[i].objHandle);
+            g_krathongs[i].alive = false;
+        }
+    }
+    for (int i = 0; i < kMaxLanterns; ++i) {
+        if (g_lanterns[i].alive) {
+            DestroyVisualObject(g_lanterns[i].obj, g_lanterns[i].objHandle);
+            g_lanterns[i].alive = false;
+        }
+    }
     g_particleCursor = 0;
 }
 

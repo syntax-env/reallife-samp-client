@@ -40,6 +40,17 @@ void AttachHandheld(CPed *ped,
 // Extinguish / remove any handheld firework from a ped (pass nullptr to clear all).
 void ClearHandheld(CPed *ped = nullptr);
 
+// Loy Krathong: ped kneels (REALLIFE:lkd_kr_a -> lkd_kr_b) holding a glowing lotus krathong
+// (modelId 15573 = hlk_krathong, or 15216..15220 = vkrathong1..5) and floats it onto the water.
+void FloatKrathong(CPed *ped, int modelId = 15573);
+
+// Floating Sky Lantern (Kom Loi): ped plays REALLIFE:lkd_khom holding a glowing sky lantern
+// (modelId 15574 = hlk_lantern) with warm face lighting, then releases it into the night sky.
+void ReleaseSkyLantern(CPed *ped, int modelId = 15574);
+
+// Spawn an ambient floating sky lantern directly at (x, y, z) rising into the night sky.
+void SpawnSkyLanternAt(float x, float y, float z, int modelId = 15574);
+
 // Per-frame physics & audio update (call from OnGameProcess).
 void Update(float dtSeconds);
 

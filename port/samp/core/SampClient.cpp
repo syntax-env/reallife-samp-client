@@ -2460,6 +2460,43 @@ static void SendDialogResponse(int16_t dialogId, uint8_t response, int16_t listI
 
 static void SendChatOrCommand(const char *text) {
     if (!text || text[0] == '\0') return;
+    if (strncasecmp(text, "/krathong", 9) == 0 && (text[9] == '\0' || text[9] == ' ')) {
+        CPlayerPed *ped = FindPlayerPed(-1);
+        if (!ped) return;
+        const char *arg = text + 9;
+        while (*arg == ' ') ++arg;
+        int variant = atoi(arg);
+        int modelId = (variant >= 1 && variant <= 5) ? (15215 + variant) : 15573;
+        FireworkSystem::FloatKrathong(ped, modelId);
+        char msg[96];
+        snprintf(msg, sizeof(msg), "-> Floating Krathong (model %d, REALLIFE:lkd_kr_a/b). Use /krathong [1-5] for variants.", modelId);
+        SampOverlay::AddChatMessage(0xFFB3D9FF, msg);
+        return;
+    }
+    if (strncasecmp(text, "/lantern", 8) == 0 && (text[8] == '\0' || text[8] == ' ')) {
+        CPlayerPed *ped = FindPlayerPed(-1);
+        if (!ped) return;
+        const char *arg = text + 8;
+        while (*arg == ' ') ++arg;
+        int count = atoi(arg);
+        FireworkSystem::ReleaseSkyLantern(ped, 15574);
+        if (count > 1) {
+            if (count > 30) count = 30;
+            CVector p = ped->GetPosition();
+            for (int i = 1; i < count; ++i) {
+                float ang = (6.2831853f * (float)i) / (float)(count - 1);
+                float dist = 4.0f + (float)(i % 6) * 2.5f;
+                float zOff = 0.8f + (float)(i % 5) * 1.4f;
+                FireworkSystem::SpawnSkyLanternAt(p.x + cosf(ang) * dist, p.y + sinf(ang) * dist, p.z + zOff, 15574);
+            }
+            char msg[96];
+            snprintf(msg, sizeof(msg), "-> Released %d glowing sky lanterns (model 15574, REALLIFE:lkd_khom)!", count);
+            SampOverlay::AddChatMessage(0xFFD966FF, msg);
+        } else {
+            SampOverlay::AddChatMessage(0xFFD966FF, "-> Releasing glowing sky lantern (model 15574, REALLIFE:lkd_khom). Try /lantern 15!");
+        }
+        return;
+    }
     if (strncasecmp(text, "/fw", 3) == 0 && (text[3] == '\0' || text[3] == ' ')) {
         const char *arg = text + 3;
         while (*arg == ' ') ++arg;
