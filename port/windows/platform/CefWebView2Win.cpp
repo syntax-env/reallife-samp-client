@@ -9,6 +9,7 @@
 
 #include "WebView2.h"
 #include "reallife/OmpCefHandshake.h"
+#include "ui/SampOverlay.h"
 
 namespace CefWebView2Win {
 namespace {
@@ -145,6 +146,7 @@ static void NavigateIfReady() {
     }
     g_webview->Navigate(wurl.c_str());
     printf("[GTASA-Win] Embedded WebView2 navigating to %s\n", url.c_str());
+    OmpCefHandshake::LogDiagnostic("WebView2", ("Navigating to " + url).c_str());
 }
 
 class ControllerCompletedHandler final : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
@@ -167,7 +169,11 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Controller *controller) override {
         if (FAILED(result) || !controller) {
-            printf("[GTASA-Win] WebView2 controller creation failed: 0x%08lX\n", result);
+            char msg[160];
+            snprintf(msg, sizeof(msg), "Controller creation failed: HRESULT=0x%08lX", (unsigned long)result);
+            printf("[GTASA-Win] WebView2 %s\n", msg);
+            OmpCefHandshake::LogDiagnostic("WebView2", msg);
+            SampOverlay::AddChatMessage(0xFF6666FF, "[CEF Error] WebView2 failed to start. Please install Microsoft Edge WebView2 Runtime.");
             return S_OK;
         }
         g_controller = controller;
@@ -202,6 +208,7 @@ public:
         SyncOverlayGeometry(true);
         g_ready = true;
         printf("[GTASA-Win] Embedded transparent WebView2 overlay ready!\n");
+        OmpCefHandshake::LogDiagnostic("WebView2", "Controller ready!");
         NavigateIfReady();
         return S_OK;
     }
@@ -285,9 +292,14 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Environment *env) override {
         if (FAILED(result) || !env || !g_overlayHwnd) {
-            printf("[GTASA-Win] WebView2 env creation failed: 0x%08lX\n", result);
+            char msg[160];
+            snprintf(msg, sizeof(msg), "Env creation failed: HRESULT=0x%08lX", (unsigned long)result);
+            printf("[GTASA-Win] WebView2 %s\n", msg);
+            OmpCefHandshake::LogDiagnostic("WebView2", msg);
+            SampOverlay::AddChatMessage(0xFF6666FF, "[CEF Error] Microsoft Edge WebView2 Runtime is missing or blocked. Install WebView2 Runtime and restart.");
             return S_OK;
         }
+        OmpCefHandshake::LogDiagnostic("WebView2", "Env created, creating controller...");
         g_env = env;
         g_env->AddRef();
         g_env->CreateCoreWebView2Controller(g_overlayHwnd, new ControllerCompletedHandler());
@@ -326,18 +338,45 @@ void Init(HWND parentHwnd) {
     DwmExtendFrameIntoClientArea(g_overlayHwnd, &margins);
     g_inputEnabled = false;
 
-    g_loaderDll = LoadLibraryA("WebView2Loader.dll");
+    wchar_t exePath[MAX_PATH] = {};
+    DWORD exeLen = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring exeDir;
+    if (exeLen > 0 && exeLen < MAX_PATH) {
+        std::wstring full(exePath, exeLen);
+        size_t slash = full.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) exeDir = full.substr(0, slash + 1);
+    }
+
+    if (!exeDir.empty()) {
+        std::wstring loaderPath = exeDir + L"WebView2Loader.dll";
+        g_loaderDll = LoadLibraryW(loaderPath.c_str());
+    }
     if (!g_loaderDll) {
-        printf("[GTASA-Win] WebView2Loader.dll not found — embedded CEF disabled\n");
+        g_loaderDll = LoadLibraryA("WebView2Loader.dll");
+    }
+    if (!g_loaderDll) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "WebView2Loader.dll load failed (err=%lu)", (unsigned long)GetLastError());
+        printf("[GTASA-Win] %s — embedded CEF disabled\n", msg);
+        OmpCefHandshake::LogDiagnostic("WebView2", msg);
+        SampOverlay::AddChatMessage(0xFF6666FF, "[CEF Error] WebView2Loader.dll is missing. Re-run the launcher to repair files.");
         return;
     }
 
     auto createEnv = (CreateEnvFn)GetProcAddress(g_loaderDll, "CreateCoreWebView2EnvironmentWithOptions");
-    if (!createEnv) return;
+    if (!createEnv) {
+        OmpCefHandshake::LogDiagnostic("WebView2", "Missing CreateCoreWebView2EnvironmentWithOptions export");
+        return;
+    }
 
-    wchar_t tempDir[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, tempDir);
-    std::wstring userData = std::wstring(tempDir) + L"RealLifeSampWebView2";
+    std::wstring userData;
+    if (!exeDir.empty()) {
+        userData = exeDir + L"WebView2Data";
+    } else {
+        wchar_t tempDir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tempDir);
+        userData = std::wstring(tempDir) + L"RealLifeSampWebView2";
+    }
     auto *opts = new EnvOptions(
         L"--enable-gpu-rasterization "
         L"--enable-zero-copy "
@@ -345,8 +384,16 @@ void Init(HWND parentHwnd) {
         L"--disable-renderer-backgrounding "
         L"--disable-backgrounding-occluded-windows "
         L"--autoplay-policy=no-user-gesture-required");
-    createEnv(nullptr, userData.c_str(), opts, new EnvCompletedHandler());
+    OmpCefHandshake::LogDiagnostic("WebView2", "Calling CreateCoreWebView2EnvironmentWithOptions...");
+    HRESULT hr = createEnv(nullptr, userData.c_str(), opts, new EnvCompletedHandler());
     opts->Release();
+    if (FAILED(hr)) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "CreateCoreWebView2EnvironmentWithOptions sync fail: HRESULT=0x%08lX", (unsigned long)hr);
+        printf("[GTASA-Win] WebView2 %s\n", msg);
+        OmpCefHandshake::LogDiagnostic("WebView2", msg);
+        SampOverlay::AddChatMessage(0xFF6666FF, "[CEF Error] Microsoft Edge WebView2 Runtime is not installed. Please install WebView2 Runtime.");
+    }
 }
 
 void Tick() {
