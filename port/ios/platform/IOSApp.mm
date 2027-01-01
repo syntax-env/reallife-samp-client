@@ -997,7 +997,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 
     NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if (![bundleVer isKindOfClass:[NSString class]] || bundleVer.length == 0) {
-        bundleVer = @"1.0.12";
+        bundleVer = @"1.0.13";
     }
 
     return @{
