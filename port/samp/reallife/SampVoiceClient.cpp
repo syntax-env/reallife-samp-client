@@ -65,13 +65,12 @@ constexpr int64_t kKeepAliveIntervalMs = 2000;
 constexpr int kPreBufferFrames = 1;
 constexpr int64_t kPreBufferMaxWaitMs = 80;
 
-// Compensate for GTA:SA's alListenerf(AL_GAIN, 0.5f) at a clean, natural speech level
-// without creating a TX*RX acoustic feedback loop (> 4x round-trip gain causes speaker howling).
-constexpr float kRxDefaultGain = 1.65f;
-constexpr float kRxMinGain = 0.85f;
-constexpr float kRxMaxGain = 2.1f;
-constexpr float kRxTargetRms = 7200.0f;
-constexpr float kRxSpeechFloorRms = 550.0f;
+// Clean conversational loudness (Discord / PUBG level) without clipping or TX*RX feedback loops.
+constexpr float kRxDefaultGain = 1.20f;
+constexpr float kRxMinGain = 0.75f;
+constexpr float kRxMaxGain = 1.65f;
+constexpr float kRxTargetRms = 4200.0f;
+constexpr float kRxSpeechFloorRms = 500.0f;
 
 enum SVControlType : uint16_t {
     kCtrlServerInfo = 0,
@@ -640,22 +639,22 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
 
 #if defined(__ANDROID__) || defined(__APPLE__)
     constexpr bool kIsMobile = true;
-    constexpr float kBaseNoiseFloor = 140.0f;
-    constexpr float kAcousticCoupling = 0.30f; // Strong speakerphone echo guard
-    constexpr float kMaxAgcGain = 2.2f;
-    constexpr float kDoubleTalkMaxAgc = 1.15f;
+    constexpr float kBaseNoiseFloor = 160.0f;
+    constexpr float kAcousticCoupling = 0.35f; // Strong speakerphone echo guard
+    constexpr float kMaxAgcGain = 1.60f;
+    constexpr float kDoubleTalkMaxAgc = 0.85f;
 #else
     constexpr bool kIsMobile = false;
-    constexpr float kBaseNoiseFloor = 100.0f;
-    constexpr float kAcousticCoupling = 0.22f; // Protects laptop speakers without headphones
-    constexpr float kMaxAgcGain = 2.2f;
-    constexpr float kDoubleTalkMaxAgc = 1.15f;
+    constexpr float kBaseNoiseFloor = 120.0f;
+    constexpr float kAcousticCoupling = 0.25f; // Protects laptop speakers without headphones
+    constexpr float kMaxAgcGain = 1.60f;
+    constexpr float kDoubleTalkMaxAgc = 0.85f;
 #endif
 
-    constexpr float kTargetRms = 5800.0f;
-    constexpr float kMinAgcGain = 0.65f;
-    constexpr float kClosedGateFloor = 0.01f;  // -40 dB hard silence when not speaking (kills feedback loops)
-    constexpr int kHangoverSubFrames = 12;     // 240 ms speech tail hangover (12 x 20 ms)
+    constexpr float kTargetRms = 4200.0f;
+    constexpr float kMinAgcGain = 0.55f;
+    constexpr float kClosedGateFloor = 0.005f; // -46 dB hard silence when not speaking (kills feedback loops)
+    constexpr int kHangoverSubFrames = 10;     // 200 ms speech tail hangover (10 x 20 ms)
     constexpr int kSubFrameSamples = 960;      // 20 ms at 48 kHz (= 2 x 480 RNNoise frames)
     constexpr int kRnnoiseFrame = 480;         // 10 ms at 48 kHz
 
@@ -943,9 +942,11 @@ static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16
     // on both mobile speakerphones and laptops without headphones (still audible during double-talk).
     if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
 #if defined(__ANDROID__) || defined(__APPLE__)
-        g *= 0.22f;
+        // -24 dB speakerphone half-duplex duck while holding mic so other players NEVER hear their own echo
+        g *= 0.06f;
 #else
-        g *= 0.30f;
+        // -18 dB speaker duck on PC while holding mic to prevent laptop speaker-to-mic echo
+        g *= 0.12f;
 #endif
     }
     alSourcef(ch.source, AL_GAIN, g);
@@ -1111,9 +1112,11 @@ static void PumpMicCapture() {
     }
     if (!haveFrame) return;
 
-    // 1. Real-time PBFDAF Acoustic Echo Cancellation + Residual Echo Suppression
+#if defined(__ANDROID__)
+    // 1. Real-time PBFDAF Acoustic Echo Cancellation (uses exact hardware OpenSL speaker mix on Android)
     VoiceAec::ProcessMicFrame48k(pcm, kFrameSamples);
-    // 2. HPF + adaptive noise gate + echo-safe AGC + soft-knee limiter
+#endif
+    // 2. 160 Hz HPF + RNNoise 48 kHz AI denoiser + neural-VAD echo gate + balanced AGC + limiter
     ProcessMicPcm(pcm, kFrameSamples);
 
     uint8_t pktBuf[kMaxVoicePacketSize];
@@ -1215,7 +1218,8 @@ static void HandleIncomingVoicePacket(const SVVoiceHeader &hdr, const uint8_t *o
         spk.expectedPackId = hdr.packid + 1;
 
         if (gain > 0.005f) {
-            const float extraBoost = (gain > 1.0f) ? gain : 1.0f;
+            // Do not stack server >1.0 volume boosts on top of RX AGC (prevents +12 dB clipping/howl)
+            constexpr float extraBoost = 1.0f;
             for (int i = 0; i < recoveryCount; ++i) {
                 ProcessRxVoicePcm(recoveryPcm[i], recoveryLens[i], spk.rxAgcGain, spk.prevRxGain, extraBoost);
             }
@@ -1704,9 +1708,9 @@ void UpdateListener(float x, float y, float z) {
             float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
             if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
 #if defined(__ANDROID__) || defined(__APPLE__)
-                g *= 0.22f;
+                g *= 0.06f;
 #else
-                g *= 0.30f;
+                g *= 0.12f;
 #endif
             }
             alSourcef(ch.source, AL_GAIN, g);
@@ -1727,6 +1731,24 @@ void SetTalking(bool talking) {
         std::lock_guard<std::mutex> lock(g_sv.mutex);
         cb = g_sv.sendControl;
         key = g_sv.pressedKey;
+        // Immediately duck/restore active OpenAL voice channels so there is zero 50ms echo burst on PTT press
+        std::unique_lock<std::mutex> alLock(g_sv.alMutex, std::try_to_lock);
+        if (alLock.owns_lock() && g_sv.alPlayInit) {
+            const bool duckNow = talking || g_sv.serverRecording.load(std::memory_order_relaxed);
+            for (int i = 0; i < g_sv.alChannelCount; ++i) {
+                const auto &ch = g_sv.alChannels[i];
+                if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
+                float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
+                if (duckNow) {
+#if defined(__ANDROID__) || defined(__APPLE__)
+                    g *= 0.06f;
+#else
+                    g *= 0.12f;
+#endif
+                }
+                alSourcef(ch.source, AL_GAIN, g);
+            }
+        }
     }
     if (cb && g_sv.connected) {
         cb(talking ? kCtrlPressKey : kCtrlReleaseKey, &key, 1);
