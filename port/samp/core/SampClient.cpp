@@ -2630,7 +2630,14 @@ static void SendChatOrCommand(const char *text) {
         SAMP_LOGI("Sent RPC_ServerCommand: %s", text);
     } else {
         size_t rawLen = strlen(text);
-        uint8_t len = (rawLen > 144) ? 144 : (uint8_t)rawLen;
+        if (rawLen > 144) {
+            rawLen = 144;
+            // Avoid slicing a multi-byte UTF-8 sequence (e.g. 3-byte Khmer codepoint) in half
+            while (rawLen > 0 && ((unsigned char)text[rawLen] & 0xC0) == 0x80) {
+                --rawLen;
+            }
+        }
+        uint8_t len = (uint8_t)rawLen;
         RakNet::BitStream bs;
         bs.Write(len);
         bs.Write(text, len);
@@ -3291,7 +3298,7 @@ static void RPC_OnCreate3DTextLabel(RPCParameters *params) {
     float x = 0, y = 0, z = 0, drawDist = 50.0f;
     uint8_t testLOS = 0;
     uint16_t attachPlayer = 0xFFFF, attachVeh = 0xFFFF;
-    char text[256] = {};
+    char text[384] = {};
 
     bs.Read(id);
     bs.Read(color);

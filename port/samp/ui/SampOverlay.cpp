@@ -62,7 +62,7 @@ constexpr int kMaxDialogRows = 128;
 
 struct ChatLine {
     uint32_t rgba = 0xFFFFFFFF;
-    char text[256] = {};
+    char text[384] = {};
 };
 
 static std::unordered_map<std::string, RwTexture *> g_mobileIconCache;
@@ -99,9 +99,9 @@ SampDialogData g_dialog;
 int g_selectedListItem = 0;
 char g_dialogInput[256] = {};
 bool g_dialogFocusInputNext = false;
-char g_dialogRows[kMaxDialogRows][256];
+char g_dialogRows[kMaxDialogRows][384];
 int g_dialogRowCount = 0;
-char g_dialogHeader[256] = {};
+char g_dialogHeader[384] = {};
 bool g_dialogScrollToSelected = false;
 
 SampOverlayStats g_stats;
@@ -259,27 +259,100 @@ static void StripSampColorTags(const char *src, char *dst, size_t dstSize) {
     dst[out] = '\0';
 }
 
+static ImU32 Vec4ToImCol(const ImVec4 &c) {
+    auto clampByte = [](float v) -> uint8_t {
+        if (v <= 0.0f) return 0;
+        if (v >= 1.0f) return 255;
+        return (uint8_t)(v * 255.0f + 0.5f);
+    };
+    return IM_COL32(clampByte(c.x), clampByte(c.y), clampByte(c.z), clampByte(c.w));
+}
+
+// Measures a single plain (no color tags) UTF-8 line with native OpenType shaping when non-ASCII is present.
+static ImVec2 MeasureTextSmart(ImFont *font, float fontSize, const char *text, float wrapWidth = 0.0f) {
+    if (!text || !text[0]) return ImVec2(0.0f, fontSize);
+    if (SampShapedText::HasComplexScript(text)) {
+        return SampShapedText::CalcSize(font, fontSize, text, wrapWidth, false);
+    }
+    if (font) {
+        return font->CalcTextSizeA(fontSize, FLT_MAX, wrapWidth, text);
+    }
+    return ImGui::CalcTextSize(text);
+}
+
 // Renders a single line of SA-MP text with inline {RRGGBB} color tags.
-static void RenderColoredLine(const char *text, ImVec4 baseColor) {
+// Uses native OpenType shaping (SampShapedText) automatically whenever Khmer/non-ASCII is present.
+static void RenderColoredLine(const char *text, ImVec4 baseColor, bool shadowed = false) {
     if (!text || text[0] == '\0') {
         ImGui::NewLine();
         return;
     }
+
+    if (!SampShapedText::HasComplexScript(text)) {
+        ImVec4 curColor = baseColor;
+        const char *segStart = text;
+        const char *p = text;
+        bool firstSegment = true;
+
+        while (*p != '\0') {
+            ImVec4 nextColor;
+            if (ParseSampColorTag(p, nextColor)) {
+                if (p > segStart) {
+                    if (!firstSegment) ImGui::SameLine(0.0f, 0.0f);
+                    ImGui::PushStyleColor(ImGuiCol_Text, curColor);
+                    ImGui::TextUnformatted(segStart, p);
+                    ImGui::PopStyleColor();
+                    firstSegment = false;
+                }
+                curColor = nextColor;
+                p += 8;
+                segStart = p;
+            } else {
+                ++p;
+            }
+        }
+
+        if (p > segStart || firstSegment) {
+            if (!firstSegment) ImGui::SameLine(0.0f, 0.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, curColor);
+            ImGui::TextUnformatted(segStart, p);
+            ImGui::PopStyleColor();
+        }
+        return;
+    }
+
+    // Shaped path: split only on {RRGGBB} boundaries so Khmer syllables/coengs stay intact
+    ImFont *font = ImGui::GetFont();
+    float fontSize = ImGui::GetFontSize();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 startPos = ImGui::GetCursorScreenPos();
+
+    struct Span {
+        std::string text;
+        ImU32 col;
+        ImVec2 sz;
+        bool complex;
+    };
+    std::vector<Span> spans;
+    spans.reserve(8);
+
     ImVec4 curColor = baseColor;
     const char *segStart = text;
     const char *p = text;
-    bool firstSegment = true;
+    auto pushSpan = [&](const char *a, const char *b, const ImVec4 &col) {
+        if (b <= a) return;
+        Span s;
+        s.text.assign(a, (size_t)(b - a));
+        s.col = Vec4ToImCol(col);
+        s.complex = SampShapedText::HasComplexScript(s.text.c_str());
+        s.sz = MeasureTextSmart(font, fontSize, s.text.c_str(), 0.0f);
+        spans.push_back(std::move(s));
+    };
 
     while (*p != '\0') {
         ImVec4 nextColor;
         if (ParseSampColorTag(p, nextColor)) {
-            if (p > segStart) {
-                if (!firstSegment) ImGui::SameLine(0.0f, 0.0f);
-                ImGui::PushStyleColor(ImGuiCol_Text, curColor);
-                ImGui::TextUnformatted(segStart, p);
-                ImGui::PopStyleColor();
-                firstSegment = false;
-            }
+            pushSpan(segStart, p, curColor);
             curColor = nextColor;
             p += 8;
             segStart = p;
@@ -287,12 +360,38 @@ static void RenderColoredLine(const char *text, ImVec4 baseColor) {
             ++p;
         }
     }
+    pushSpan(segStart, p, curColor);
 
-    if (p > segStart || firstSegment) {
-        if (!firstSegment) ImGui::SameLine(0.0f, 0.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, curColor);
-        ImGui::TextUnformatted(segStart, p);
-        ImGui::PopStyleColor();
+    float totalW = 0.0f;
+    float maxH = fontSize;
+    for (size_t i = 0; i < spans.size(); ++i) {
+        float advance = spans[i].sz.x;
+        if (spans[i].complex && i + 1 < spans.size() && advance > 4.0f) {
+            advance -= 4.0f; // trim rasterizer right padding between adjacent colored spans
+        }
+        totalW += advance;
+        if (spans[i].sz.y > maxH) maxH = spans[i].sz.y;
+    }
+
+    ImGui::Dummy(ImVec2(totalW, maxH));
+    if (dl) {
+        ImU32 shd = IM_COL32(0, 0, 0, 210);
+        float curX = 0.0f;
+        for (size_t i = 0; i < spans.size(); ++i) {
+            const Span &s = spans[i];
+            float yOff = (maxH - s.sz.y) * 0.5f;
+            ImVec2 pos(startPos.x + curX, startPos.y + yOff);
+            if (shadowed) {
+                SampShapedText::DrawShadowed(dl, font, fontSize, pos, s.col, shd, s.text.c_str(), 0.0f, false);
+            } else {
+                SampShapedText::Draw(dl, font, fontSize, pos, s.col, s.text.c_str(), 0.0f, false);
+            }
+            float advance = s.sz.x;
+            if (s.complex && i + 1 < spans.size() && advance > 4.0f) {
+                advance -= 4.0f;
+            }
+            curX += advance;
+        }
     }
 }
 
@@ -305,6 +404,44 @@ static void RenderColoredLineWrapped(const char *text, ImVec4 baseColor, float m
         RenderColoredLine(text, baseColor);
         return;
     }
+
+    if (SampShapedText::HasComplexScript(text)) {
+        // Check if there are any inline color tags after the start of the string.
+        // If single-color (or only a leading color tag), pass the whole string to the OS
+        // shaper with wrapWidth so native Khmer word-breaking & line wrapping is used!
+        ImVec4 leadCol = baseColor;
+        const char *body = text;
+        while (ParseSampColorTag(body, leadCol)) {
+            body += 8;
+        }
+        bool hasInlineTags = false;
+        ImVec4 dummy;
+        for (const char *q = body; *q != '\0'; ++q) {
+            if (ParseSampColorTag(q, dummy)) {
+                hasInlineTags = true;
+                break;
+            }
+        }
+        if (!hasInlineTags) {
+            if (!body[0]) {
+                ImGui::NewLine();
+                return;
+            }
+            ImFont *font = ImGui::GetFont();
+            float fontSize = ImGui::GetFontSize();
+            ImVec2 sz = SampShapedText::CalcSize(font, fontSize, body, maxWidth, false);
+            ImVec2 pos = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(sz);
+            if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+                SampShapedText::Draw(dl, font, fontSize, pos, Vec4ToImCol(leadCol), body, maxWidth, false);
+            }
+            return;
+        }
+        // Multi-color complex line: render colored segments cleanly via RenderColoredLine
+        RenderColoredLine(text, baseColor);
+        return;
+    }
+
     ImVec4 curColor = baseColor;
     const char *p = text;
     float curX = 0.0f;
@@ -343,6 +480,62 @@ static void RenderColoredLineWrapped(const char *text, ImVec4 baseColor, float m
     }
 }
 
+// Renders ImGui::InputText (or InputTextWithHint) with native OpenType Khmer shaping overlaid
+// whenever the buffer contains non-ASCII/Khmer characters. Plain ASCII uses stock ImGui rendering.
+static bool RenderShapedInputText(const char *label, const char *hint, char *buf, size_t bufSize,
+                                  ImGuiInputTextFlags flags, ImGuiInputTextCallback cb = nullptr) {
+    const bool isPassword = (flags & ImGuiInputTextFlags_Password) != 0;
+    const bool useShaped = !isPassword && buf && buf[0] != '\0' && SampShapedText::HasComplexScript(buf);
+
+    if (useShaped) {
+        // Hide ImGui's unshaped/fallback '?' glyphs while keeping InputText active for focus/IME/editing
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+    bool submitted = hint
+        ? ImGui::InputTextWithHint(label, hint, buf, bufSize, flags, cb)
+        : ImGui::InputText(label, buf, bufSize, flags, cb);
+    if (useShaped) {
+        ImGui::PopStyleColor();
+    }
+
+    if (useShaped && buf[0] != '\0') {
+        ImVec2 rMin = ImGui::GetItemRectMin();
+        ImVec2 rMax = ImGui::GetItemRectMax();
+        const ImGuiStyle &st = ImGui::GetStyle();
+        ImVec2 clipMin(rMin.x + st.FramePadding.x, rMin.y + 1.0f);
+        ImVec2 clipMax(rMax.x - st.FramePadding.x, rMax.y - 1.0f);
+        float innerW = clipMax.x - clipMin.x;
+        if (innerW > 4.0f) {
+            ImFont *font = ImGui::GetFont();
+            float fontSize = ImGui::GetFontSize();
+            ImVec2 sz = SampShapedText::CalcSize(font, fontSize, buf, 0.0f, false);
+            float scrollX = (sz.x > innerW - 6.0f) ? (sz.x - (innerW - 6.0f)) : 0.0f;
+            float drawX = clipMin.x - scrollX;
+            float drawY = rMin.y + ((rMax.y - rMin.y) - sz.y) * 0.5f;
+
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            if (dl) {
+                dl->PushClipRect(clipMin, clipMax, true);
+                SampShapedText::Draw(dl, font, fontSize, ImVec2(drawX, drawY),
+                                     IM_COL32(245, 247, 252, 255), buf, 0.0f, false);
+                // Blinking caret at the end of shaped text when input is focused
+                if (ImGui::IsItemActive()) {
+                    double t = ImGui::GetTime();
+                    if (fmod(t, 1.0) < 0.55) {
+                        float caretX = drawX + sz.x - 3.0f;
+                        if (caretX > clipMax.x - 2.0f) caretX = clipMax.x - 2.0f;
+                        dl->AddLine(ImVec2(caretX, rMin.y + st.FramePadding.y * 0.65f),
+                                    ImVec2(caretX, rMax.y - st.FramePadding.y * 0.65f),
+                                    IM_COL32(255, 255, 255, 235), 1.5f);
+                    }
+                }
+                dl->PopClipRect();
+            }
+        }
+    }
+    return submitted;
+}
+
 static void RenderTablistRow(const char *row, ImVec4 baseColor, const float *colOffsets, int colCount) {
     if (!row) return;
     const char *p = row;
@@ -350,7 +543,7 @@ static void RenderTablistRow(const char *row, ImVec4 baseColor, const float *col
     for (int col = 0; col < colCount && *p != '\0'; ++col) {
         const char *tab = strchr(p, '\t');
         size_t len = tab ? (size_t)(tab - p) : strlen(p);
-        char cell[256];
+        char cell[384];
         size_t cpy = len < sizeof(cell) - 1 ? len : sizeof(cell) - 1;
         memcpy(cell, p, cpy);
         cell[cpy] = '\0';
@@ -1620,11 +1813,11 @@ static void DrawChatWindow(float sw, float sh) {
             const float btnGap = 6.0f;
             ImGui::SetNextItemWidth(-(sendW + closeW + btnGap * 2.0f));
 #endif
-            bool submitted = ImGui::InputTextWithHint("##ChatInput", "Type message or /cmd...",
-                                                      g_chatInputBuf, sizeof(g_chatInputBuf),
-                                                      ImGuiInputTextFlags_EnterReturnsTrue |
-                                                          ImGuiInputTextFlags_CallbackAlways,
-                                                      cursorEndCb);
+            bool submitted = RenderShapedInputText("##ChatInput", "Type message or /cmd...",
+                                                   g_chatInputBuf, sizeof(g_chatInputBuf),
+                                                   ImGuiInputTextFlags_EnterReturnsTrue |
+                                                       ImGuiInputTextFlags_CallbackAlways,
+                                                   cursorEndCb);
             if (g_chatSubmitFromKey) {
                 g_chatSubmitFromKey = false;
                 submitted = true;
@@ -1775,7 +1968,7 @@ static void DrawChatWindow(float sw, float sh) {
             float b = ((line.rgba >> 8) & 0xFF) / 255.0f;
             float a = (line.rgba & 0xFF) / 255.0f;
             if (a < 0.2f) a = 1.0f;
-            RenderColoredLine(line.text, ImVec4(r, g, b, a));
+            RenderColoredLine(line.text, ImVec4(r, g, b, a), true);
         }
         if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 20.0f) {
             ImGui::SetScrollHereY(1.0f);
@@ -1809,10 +2002,11 @@ static void DrawChatWindow(float sw, float sh) {
 #else
             ImGui::SetNextItemWidth(-64.0f);
 #endif
-            bool submitted = ImGui::InputText("##ChatInput", g_chatInputBuf, sizeof(g_chatInputBuf),
-                                              ImGuiInputTextFlags_EnterReturnsTrue |
-                                                  ImGuiInputTextFlags_CallbackAlways,
-                                              cursorEndCb);
+            bool submitted = RenderShapedInputText("##ChatInput", nullptr,
+                                                   g_chatInputBuf, sizeof(g_chatInputBuf),
+                                                   ImGuiInputTextFlags_EnterReturnsTrue |
+                                                       ImGuiInputTextFlags_CallbackAlways,
+                                                   cursorEndCb);
             if (g_chatSubmitFromKey) {
                 g_chatSubmitFromKey = false;
                 submitted = true;
@@ -2063,24 +2257,99 @@ static void DrawTextLabels3D() {
     if (g_label3DCount <= 0) return;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
+    ImFont *font = ImGui::GetFont();
+    float fontSize = ImGui::GetFontSize();
+
+    struct LabelSpan {
+        std::string text;
+        ImU32 col;
+        ImVec2 sz;
+        bool complex;
+    };
+    struct LabelLine {
+        std::vector<LabelSpan> spans;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
 
     for (int i = 0; i < g_label3DCount; ++i) {
         const SampTextLabel3DEntry &e = g_labels3D[i];
-        char clean[160];
-        StripSampColorTags(e.text, clean, sizeof(clean));
-        if (!clean[0]) continue;
+        if (!e.text[0]) continue;
 
         uint8_t r = (e.rgbaColor >> 24) & 0xFF;
         uint8_t g = (e.rgbaColor >> 16) & 0xFF;
         uint8_t b = (e.rgbaColor >> 8) & 0xFF;
-        ImU32 col = IM_COL32(r, g, b, 245);
+        ImVec4 curCol(r / 255.0f, g / 255.0f, b / 255.0f, 245.0f / 255.0f);
         ImU32 shd = IM_COL32(0, 0, 0, 210);
 
-        ImVec2 sz = ImGui::CalcTextSize(clean);
-        float tx = e.screenX - sz.x * 0.5f;
-        float ty = e.screenY - sz.y * 0.5f;
-        dl->AddText(ImVec2(tx + 1.0f, ty + 1.0f), shd, clean);
-        dl->AddText(ImVec2(tx, ty), col, clean);
+        std::vector<LabelLine> lines;
+        const char *p = e.text;
+        while (*p != '\0') {
+            const char *nl = strchr(p, '\n');
+            const char *lineEnd = nl ? nl : (p + strlen(p));
+            while (lineEnd > p && *(lineEnd - 1) == '\r') --lineEnd;
+
+            LabelLine line;
+            line.height = fontSize;
+            const char *segStart = p;
+            const char *q = p;
+            auto pushSpan = [&](const char *a, const char *b, const ImVec4 &c) {
+                if (b <= a) return;
+                LabelSpan sp;
+                sp.text.assign(a, (size_t)(b - a));
+                sp.col = Vec4ToImCol(c);
+                sp.complex = SampShapedText::HasComplexScript(sp.text.c_str());
+                sp.sz = MeasureTextSmart(font, fontSize, sp.text.c_str(), 0.0f);
+                line.spans.push_back(std::move(sp));
+            };
+
+            while (q < lineEnd) {
+                ImVec4 nextCol;
+                if ((lineEnd - q) >= 8 && ParseSampColorTag(q, nextCol)) {
+                    pushSpan(segStart, q, curCol);
+                    curCol = ImVec4(nextCol.x, nextCol.y, nextCol.z, 245.0f / 255.0f);
+                    q += 8;
+                    segStart = q;
+                } else {
+                    ++q;
+                }
+            }
+            pushSpan(segStart, lineEnd, curCol);
+
+            for (size_t s = 0; s < line.spans.size(); ++s) {
+                float adv = line.spans[s].sz.x;
+                if (line.spans[s].complex && s + 1 < line.spans.size() && adv > 4.0f) adv -= 4.0f;
+                line.width += adv;
+                if (line.spans[s].sz.y > line.height) line.height = line.spans[s].sz.y;
+            }
+            lines.push_back(std::move(line));
+
+            if (!nl) break;
+            p = nl + 1;
+        }
+
+        if (lines.empty()) continue;
+        float totalH = 0.0f;
+        for (size_t li = 0; li < lines.size(); ++li) {
+            totalH += lines[li].height;
+            if (li + 1 < lines.size()) totalH += 2.0f;
+        }
+
+        float curY = e.screenY - totalH * 0.5f;
+        for (size_t li = 0; li < lines.size(); ++li) {
+            const LabelLine &line = lines[li];
+            float curX = e.screenX - line.width * 0.5f;
+            for (size_t s = 0; s < line.spans.size(); ++s) {
+                const LabelSpan &sp = line.spans[s];
+                float yOff = (line.height - sp.sz.y) * 0.5f;
+                SampShapedText::DrawShadowed(dl, font, fontSize, ImVec2(curX, curY + yOff),
+                                             sp.col, shd, sp.text.c_str(), 0.0f, false);
+                float adv = sp.sz.x;
+                if (sp.complex && s + 1 < line.spans.size() && adv > 4.0f) adv -= 4.0f;
+                curX += adv;
+            }
+            curY += line.height + 2.0f;
+        }
     }
 }
 
@@ -2518,7 +2787,20 @@ static void DrawDialogModal(float sw, float sh) {
     if (uiScale > 1.75f) uiScale = 1.75f;
 
     // Measure content to auto-size the dialog to medium proportions
-    float maxContentW = ImGui::CalcTextSize(g_dialog.title[0] ? g_dialog.title : "Server Dialog").x * invScale * uiScale + 56.0f;
+    ImFont *dlgFont = ImGui::GetFont();
+    float dlgFontSz = ImGui::GetFontSize() * invScale * uiScale;
+    auto measureCleanW = [&](const char *raw) -> float {
+        if (!raw || !raw[0]) return 0.0f;
+        char clean[384];
+        StripSampColorTags(raw, clean, sizeof(clean));
+        if (!clean[0]) return 0.0f;
+        if (SampShapedText::HasComplexScript(clean)) {
+            return SampShapedText::CalcSize(dlgFont, dlgFontSz, clean, 0.0f, false).x;
+        }
+        return ImGui::CalcTextSize(clean).x * invScale * uiScale;
+    };
+
+    float maxContentW = measureCleanW(g_dialog.title[0] ? g_dialog.title : "Server Dialog") + 56.0f;
     constexpr int kMaxCols = 4;
     float colWidths[kMaxCols] = {};
     int colCount = 1;
@@ -2528,12 +2810,11 @@ static void DrawDialogModal(float sw, float sh) {
         for (int c = 0; c < kMaxCols && *p != '\0'; ++c) {
             const char *tab = strchr(p, '\t');
             size_t len = tab ? (size_t)(tab - p) : strlen(p);
-            char cell[256], clean[256];
+            char cell[384];
             size_t cpy = len < sizeof(cell) - 1 ? len : sizeof(cell) - 1;
             memcpy(cell, p, cpy);
             cell[cpy] = '\0';
-            StripSampColorTags(cell, clean, sizeof(clean));
-            float w = ImGui::CalcTextSize(clean).x * invScale * uiScale;
+            float w = measureCleanW(cell);
             if (w > colWidths[c]) colWidths[c] = w;
             if (c + 1 > colCount) colCount = c + 1;
             if (!tab) break;
@@ -2551,9 +2832,7 @@ static void DrawDialogModal(float sw, float sh) {
         if (rowTotalW > maxContentW) maxContentW = rowTotalW;
     } else {
         for (int i = 0; i < g_dialogRowCount; ++i) {
-            char clean[256];
-            StripSampColorTags(g_dialogRows[i], clean, sizeof(clean));
-            float w = ImGui::CalcTextSize(clean).x * invScale * uiScale + 44.0f;
+            float w = measureCleanW(g_dialogRows[i]) + 44.0f;
             if (w > maxContentW) maxContentW = w;
         }
     }
@@ -2566,7 +2845,7 @@ static void DrawDialogModal(float sw, float sh) {
     if (g_dialog.style == 1 || g_dialog.style == 3) {
         footerH += 42.0f;
     }
-    float rowH = 32.0f;
+    float rowH = (dlgFontSz + 10.0f > 32.0f) ? (dlgFontSz + 10.0f) : 32.0f;
     float bodyH = 0.0f;
     if (g_dialog.style == 2 || g_dialog.style == 4 || g_dialog.style == 5) {
         int visRows = g_dialogRowCount > 0 ? g_dialogRowCount : 1;
@@ -2657,7 +2936,7 @@ static void DrawDialogModal(float sw, float sh) {
                 ImGui::SetNextItemWidth(-1.0f);
                 ImGuiInputTextFlags inFlags = ImGuiInputTextFlags_EnterReturnsTrue;
                 if (g_dialog.style == 3) inFlags |= ImGuiInputTextFlags_Password;
-                if (ImGui::InputText("##DlgInput", g_dialogInput, sizeof(g_dialogInput), inFlags)) {
+                if (RenderShapedInputText("##DlgInput", nullptr, g_dialogInput, sizeof(g_dialogInput), inFlags)) {
                     SendDialogResp(1);
                     ImGui::GetIO().KeysDown[SAMP_KEY_ENTER] = false;
                 }
@@ -2672,12 +2951,30 @@ static void DrawDialogModal(float sw, float sh) {
         ImGui::SetCursorPosX((dlgW - totalW) * 0.5f);
 
         const char *b1 = g_dialog.button1[0] ? g_dialog.button1 : "OK";
+        auto drawDialogButton = [&](const char *id, const char *label, ImU32 textCol) -> bool {
+            bool complex = SampShapedText::HasComplexScript(label);
+            bool clicked = ImGui::Button(complex ? id : label, ImVec2(btnW, btnH));
+            if (complex) {
+                ImVec2 bMin = ImGui::GetItemRectMin();
+                ImVec2 bMax = ImGui::GetItemRectMax();
+                ImFont *f = ImGui::GetFont();
+                float fSz = ImGui::GetFontSize();
+                ImVec2 sz = SampShapedText::CalcSize(f, fSz, label, 0.0f, false);
+                ImVec2 pos(bMin.x + ((bMax.x - bMin.x) - sz.x) * 0.5f,
+                           bMin.y + ((bMax.y - bMin.y) - sz.y) * 0.5f);
+                if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+                    SampShapedText::Draw(dl, f, fSz, pos, textCol, label, 0.0f, false);
+                }
+            }
+            return clicked;
+        };
+
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 18.0f);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.96f, 0.98f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.84f, 0.86f, 0.90f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.07f, 0.08f, 0.10f, 1.0f));
-        if (ImGui::Button(b1, ImVec2(btnW, btnH))) {
+        if (drawDialogButton("##DlgBtn1", b1, IM_COL32(18, 20, 26, 255))) {
             SendDialogResp(1);
         }
         ImGui::PopStyleColor(4);
@@ -2690,7 +2987,7 @@ static void DrawDialogModal(float sw, float sh) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.22f, 0.26f, 0.95f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.10f, 0.11f, 0.14f, 0.95f));
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.90f, 0.92f, 0.95f, 1.0f));
-            if (ImGui::Button(g_dialog.button2, ImVec2(btnW, btnH))) {
+            if (drawDialogButton("##DlgBtn2", g_dialog.button2, IM_COL32(230, 235, 242, 255))) {
                 SendDialogResp(0);
             }
             ImGui::PopStyleColor(4);
@@ -2773,6 +3070,8 @@ void Init() {
             "/System/Library/Fonts/Core/Helvetica.ttc",
         };
         const char *khmerCandidates[] = {
+            "/System/Library/Fonts/LanguageSupport/KhmerSangamMN.ttc",
+            "/System/Library/Fonts/CoreAddition/KhmerSangamMN.ttc",
             "/System/Library/Fonts/LanguageSupport/KhmerSangamMN.ttf",
             "/System/Library/Fonts/CoreAddition/KhmerSangamMN.ttf",
         };

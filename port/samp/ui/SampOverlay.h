@@ -56,7 +56,7 @@ struct SampTextLabel3DEntry {
     float screenX = 0.0f;
     float screenY = 0.0f;
     uint32_t rgbaColor = 0xFFFFFFFF;
-    char text[160] = {};
+    char text[384] = {};
 };
 
 struct SampTextDrawEntry {

@@ -12,7 +12,7 @@ namespace SampShapedText {
 
 namespace {
 
-constexpr int kCacheSize = 128;
+constexpr int kCacheSize = 512;
 
 struct CacheEntry {
     uint64_t key = 0;
@@ -47,14 +47,6 @@ static uint64_t HashKey(const char *text, int fontSizePx, int maxWidthPx, bool b
     mix((uint8_t)((maxWidthPx >> 8) & 0xFF));
     mix(bold ? 1 : 0);
     return h ? h : 1;
-}
-
-static bool HasComplexScript(const char *utf8) {
-    if (!utf8) return false;
-    for (const unsigned char *p = (const unsigned char *)utf8; *p; ++p) {
-        if (*p >= 0x80) return true;
-    }
-    return false;
 }
 
 static int NextPow2(int v) {
@@ -155,6 +147,14 @@ static CacheEntry *GetOrCreate(const char *utf8Text, float fontSize, float wrapW
 
 } // namespace
 
+bool HasComplexScript(const char *utf8Text) {
+    if (!utf8Text) return false;
+    for (const unsigned char *p = (const unsigned char *)utf8Text; *p; ++p) {
+        if (*p >= 0x80) return true;
+    }
+    return false;
+}
+
 ImVec2 CalcSize(ImFont *fallbackFont, float fontSize, const char *utf8Text,
                 float wrapWidth, bool bold) {
     if (!utf8Text || !utf8Text[0]) return ImVec2(0.0f, 0.0f);
@@ -180,6 +180,25 @@ void Draw(ImDrawList *dl, ImFont *fallbackFont, float fontSize, ImVec2 pos, ImU3
             return;
         }
     }
+    dl->AddText(fallbackFont, fontSize, pos, col, utf8Text, nullptr, wrapWidth);
+}
+
+void DrawShadowed(ImDrawList *dl, ImFont *fallbackFont, float fontSize, ImVec2 pos,
+                  ImU32 col, ImU32 shadowCol, const char *utf8Text,
+                  float wrapWidth, bool bold) {
+    if (!dl || !utf8Text || !utf8Text[0]) return;
+    if (HasComplexScript(utf8Text)) {
+        if (CacheEntry *e = GetOrCreate(utf8Text, fontSize, wrapWidth, bold)) {
+            ImVec2 p0(floorf(pos.x), floorf(pos.y));
+            ImVec2 p1(p0.x + (float)e->width, p0.y + (float)e->height);
+            dl->AddImage((ImTextureID)e->raster, ImVec2(p0.x + 1.0f, p0.y + 1.0f),
+                         ImVec2(p1.x + 1.0f, p1.y + 1.0f),
+                         ImVec2(0.0f, 0.0f), ImVec2(e->uMax, e->vMax), shadowCol);
+            dl->AddImage((ImTextureID)e->raster, p0, p1, ImVec2(0.0f, 0.0f), ImVec2(e->uMax, e->vMax), col);
+            return;
+        }
+    }
+    dl->AddText(fallbackFont, fontSize, ImVec2(pos.x + 1.0f, pos.y + 1.0f), shadowCol, utf8Text, nullptr, wrapWidth);
     dl->AddText(fallbackFont, fontSize, pos, col, utf8Text, nullptr, wrapWidth);
 }
 

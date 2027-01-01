@@ -249,7 +249,7 @@ struct TextLabel3DSlot {
     bool testLOS = false;
     uint16_t attachPlayerId = 0xFFFF;
     uint16_t attachVehicleId = 0xFFFF;
-    char text[160] = {};
+    char text[384] = {};
 };
 
 constexpr int kMaxTextLabels3D = 2048 + SampWorldPools::kMaxPlayers;  // 0..2047 server labels, 2048+playerId chat bubbles
