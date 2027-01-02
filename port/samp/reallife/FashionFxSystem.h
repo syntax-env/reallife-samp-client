@@ -16,6 +16,7 @@ enum class Style : uint8_t {
     LightningAura   = 7, // Crackling 3D electric arcs around body + shockwave footsteps
     ShadowPhantom   = 8, // Dark violet/crimson void wisps + ghost shadow ribbon trail
     GoldenVip       = 9, // Floating 3D royal crown + golden carpet trail + gold sparks
+    DragonAura      = 10, // Super Aura / Dragon Energy: roaring flames + dual helix + pressure rings
 };
 
 // Optional bitmask flags for SetPlayerFx (0 = default: dynamic light on, visible while idle)

@@ -147,6 +147,10 @@ void GetSignaturePalette(Style style, uint32_t pHex, uint32_t sHex, Rgb &outP, R
             outP = RgbFromHex(0xFFD447); // Royal Sovereign Gold
             outS = RgbFromHex(0xFFF4B8); // Champagne Starlight
             break;
+        case Style::DragonAura:
+            outP = RgbFromHex(0xFFAE00); // Super Solar Gold
+            outS = RgbFromHex(0xFFF5B8); // White-Hot Core Energy
+            break;
         default:
             outP = {1.0f, 1.0f, 1.0f};
             outS = {1.0f, 1.0f, 1.0f};
@@ -229,6 +233,7 @@ enum class GroundMarkKind : uint8_t {
     ShockwaveRing = 5,
     VoidVortex    = 6,
     GoldenCrest   = 7,
+    DragonSurge   = 8,
 };
 
 struct GroundMark {
@@ -634,6 +639,31 @@ void SpawnFootstepBurst(const PlayerFxSlot &slot, const Vec3 &footPos, float gro
             }
             break;
         }
+        case Style::DragonAura: {
+            m->kind = GroundMarkKind::DragonSurge;
+            m->radius = 0.58f * sc;
+            m->maxLife = 0.90f;
+
+            for (int i = 0; i < 10; ++i) {
+                Particle *p = AllocParticle();
+                p->kind = (i < 4) ? ParticleKind::Flame : ParticleKind::Spark;
+                float a = RandRange(0.0f, kTwoPi);
+                float r = RandRange(0.08f, 0.34f * sc);
+                p->pos = {gPos.x + cosf(a) * r, gPos.y + sinf(a) * r, gPos.z + 0.06f};
+                p->vel = {cosf(a) * RandRange(0.45f, 1.35f), sinf(a) * RandRange(0.45f, 1.35f), RandRange(1.8f, 3.6f)};
+                p->color = (i % 2 == 0) ? sCol : pCol;
+                p->colorEnd = pCol;
+                p->maxLife = RandRange(0.32f, 0.68f);
+                p->size = ((i < 4) ? RandRange(0.18f, 0.30f) : RandRange(0.08f, 0.15f)) * sc;
+                p->drag = 1.5f;
+                p->gravity = -1.4f;
+                p->swayAmp = 0.25f;
+                p->swayFreq = 9.0f;
+                p->phase = RandRange(0.0f, kTwoPi);
+                p->twinkle = true;
+            }
+            break;
+        }
         case Style::NeonRibbon:
         case Style::RainbowTrail:
         default: {
@@ -763,6 +793,21 @@ void SpawnIdleAmbient(const PlayerFxSlot &slot) {
             p->gravity = -0.12f;
             p->swayAmp = 0.18f;
             p->swayFreq = 3.2f;
+            p->twinkle = true;
+            break;
+        case Style::DragonAura:
+            p->kind = (Rand01() < 0.45f) ? ParticleKind::Flame : ParticleKind::Spark;
+            p->pos = {g.x + cosf(a) * RandRange(0.30f, 0.72f) * sc,
+                      g.y + sinf(a) * RandRange(0.30f, 0.72f) * sc,
+                      g.z + RandRange(0.05f, 0.65f) * sc};
+            p->vel = {cosf(a) * 0.22f, sinf(a) * 0.22f, RandRange(2.0f, 3.8f)};
+            p->color = (Rand01() < 0.45f) ? sCol : pCol;
+            p->colorEnd = pCol;
+            p->maxLife = RandRange(0.38f, 0.75f);
+            p->size = RandRange(0.11f, 0.22f) * sc;
+            p->gravity = -1.6f;
+            p->swayAmp = 0.24f;
+            p->swayFreq = 9.5f;
             p->twinkle = true;
             break;
         case Style::NeonRibbon:
@@ -1186,6 +1231,94 @@ void RenderGoldenVipCrown(const PlayerFxSlot &slot, const Vec3 &camPos,
     PushFlatGlowDisc(slot.groundPos, 0.90f * sc, pr, pg, pb, FloatToByte(0.22f * pulse));
 }
 
+void RenderDragonAura(const PlayerFxSlot &slot, const Vec3 &camPos) {
+    const float sc = slot.scale;
+    const float t = slot.time;
+    const Vec3 &g = slot.groundPos;
+    const float totalH = std::max(1.65f, (slot.headPos.z - g.z) + 0.58f) * sc;
+
+    const uint8_t pr = FloatToByte(slot.primary.r);
+    const uint8_t pg = FloatToByte(slot.primary.g);
+    const uint8_t pb = FloatToByte(slot.primary.b);
+    const uint8_t sr = FloatToByte(slot.secondary.r);
+    const uint8_t sg = FloatToByte(slot.secondary.g);
+    const uint8_t sb = FloatToByte(slot.secondary.b);
+
+    // 1. Pulsing Ground Wind-Pressure Shockwave Rings (2 staggered expanding waves)
+    const float basePulse = 0.82f + 0.18f * sinf(t * 14.0f);
+    PushFlatGlowDisc(g, 1.32f * sc, pr, pg, pb, FloatToByte(0.36f * basePulse));
+    PushFlatRing(g, 0.88f * sc, 0.095f * sc, 32, t * 2.4f, pr, pg, pb, FloatToByte(0.85f * basePulse), false);
+    for (int w = 0; w < 2; ++w) {
+        float phase = fmodf(t * 1.45f + (float)w * 0.5f, 1.0f);
+        float waveR = (0.58f + phase * 1.12f) * sc;
+        float waveA = (1.0f - phase) * (1.0f - phase) * 0.82f;
+        PushFlatRing(g, waveR, (0.10f * (1.0f - 0.5f * phase)) * sc, 28,
+                     t * (w == 0 ? 1.8f : -1.8f),
+                     w == 0 ? pr : sr, w == 0 ? pg : sg, w == 0 ? pb : sb,
+                     FloatToByte(waveA), false);
+    }
+
+    // 2. 10 Roaring Vertical Energy Flame Columns enveloping the body
+    const int flameCount = 10;
+    const int flameSegs = 4;
+    for (int f = 0; f < flameCount; ++f) {
+        float baseAng = (kTwoPi * (float)f) / (float)flameCount + t * 0.55f;
+        float fPhase = (float)f * 1.37f;
+        float flameH = totalH * (0.76f + 0.24f * sinf(t * 8.5f + fPhase));
+        float baseR = (0.48f + 0.12f * sinf(t * 6.0f + fPhase)) * sc;
+
+        Vec3 prev{};
+        for (int s = 0; s <= flameSegs; ++s) {
+            float u = (float)s / (float)flameSegs;
+            // Taper inward above shoulders like a blazing Super Saiyan flame shell
+            float radEnv = (u < 0.55f) ? (1.0f + 0.18f * sinf(u * kPi)) : (1.08f - 0.62f * ((u - 0.55f) / 0.45f));
+            float sway = sinf(t * 11.0f - u * 4.2f + fPhase) * 0.11f * u * sc;
+            float ang = baseAng + sway * 1.4f;
+            float r = baseR * radEnv;
+            Vec3 cur = {
+                slot.torsoPos.x + cosf(ang) * r,
+                slot.torsoPos.y + sinf(ang) * r,
+                g.z + 0.04f + u * flameH,
+            };
+            if (s > 0) {
+                float fade = sinf(u * kPi);
+                float wOuter = (0.19f * (1.0f - 0.55f * u)) * sc;
+                float wCore  = wOuter * 0.40f;
+                Push3DBeamSegment(prev, cur, wOuter, camPos, pr, pg, pb, FloatToByte(0.68f * fade * basePulse));
+                Push3DBeamSegment(prev, cur, wCore,  camPos, sr, sg, sb, FloatToByte(0.86f * fade * basePulse));
+            }
+            prev = cur;
+        }
+    }
+
+    // 3. Dual 3D Spiraling Dragon Energy Helices coiling rapidly upward around the character
+    const int helixSteps = 18;
+    for (int h = 0; h < 2; ++h) {
+        float hOff = (h == 0) ? 0.0f : kPi;
+        Vec3 prev{};
+        for (int s = 0; s <= helixSteps; ++s) {
+            float u = (float)s / (float)helixSteps;
+            float ang = hOff + t * 5.2f + u * kTwoPi * 1.65f;
+            float rad = (0.72f - 0.24f * u + 0.06f * sinf(t * 9.0f + u * 6.0f)) * sc;
+            Vec3 cur = {
+                slot.torsoPos.x + cosf(ang) * rad,
+                slot.torsoPos.y + sinf(ang) * rad,
+                g.z + 0.06f + u * (totalH * 1.05f),
+            };
+            if (s > 0) {
+                float env = sinf(u * kPi);
+                float w = (0.085f * (0.45f + 0.55f * env)) * sc;
+                Push3DBeamSegment(prev, cur, w, camPos,
+                                  h == 0 ? pr : sr, h == 0 ? pg : sg, h == 0 ? pb : sb,
+                                  FloatToByte(0.82f * env));
+                Push3DBeamSegment(prev, cur, w * 0.38f, camPos,
+                                  255, 255, 255, FloatToByte(0.76f * env));
+            }
+            prev = cur;
+        }
+    }
+}
+
 void RenderGroundMark(const GroundMark &m) {
     float u = Clamp01(m.age / m.maxLife);
     float fade = (u < 0.12f) ? (u / 0.12f) : Clamp01(1.0f - (u - 0.12f) / 0.88f);
@@ -1255,6 +1388,13 @@ void RenderGroundMark(const GroundMark &m) {
             PushFlatGlowDisc(m.pos, rad * 0.85f, pr, pg, pb, FloatToByte(fade * 0.36f));
             PushFlatRing(m.pos, rad, 0.070f, 24, m.yaw + u * 0.7f, pr, pg, pb, FloatToByte(fade * 0.88f), false);
             PushFlatPolygon(m.pos, rad * 0.78f, 0.024f, 4, m.yaw + u * 0.9f, sr, sg, sb, FloatToByte(fade * 0.80f));
+            break;
+        }
+        case GroundMarkKind::DragonSurge: {
+            float rad = m.radius * (0.48f + 1.15f * u);
+            PushFlatGlowDisc(m.pos, rad * 0.82f, pr, pg, pb, FloatToByte(fade * 0.45f));
+            PushFlatRing(m.pos, rad, 0.095f, 22, m.yaw + u * 1.8f, pr, pg, pb, FloatToByte(fade * 0.92f), false);
+            PushFlatRing(m.pos, rad * 0.65f, 0.055f, 16, m.yaw - u * 2.4f, sr, sg, sb, FloatToByte(fade * 0.85f), true);
             break;
         }
         case GroundMarkKind::NeonRing:
@@ -1381,7 +1521,7 @@ void OnFashionFxPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) 
             readU32(sRgb);
             readF32(scale);
             readU8(flags);
-            if (styleU8 > (uint8_t)Style::GoldenVip) styleU8 = 0;
+            if (styleU8 > (uint8_t)Style::DragonAura) styleU8 = 0;
             SetPlayerFx(normalizePid(pid), (Style)styleU8, pRgb, sRgb, scale, flags);
             break;
         }
@@ -1472,7 +1612,8 @@ void Update(float dtSeconds) {
              slot.style == Style::IceFootsteps ||
              slot.style == Style::SakuraFootsteps ||
              slot.style == Style::ShadowPhantom ||
-             slot.style == Style::GoldenVip);
+             slot.style == Style::GoldenVip ||
+             slot.style == Style::DragonAura);
 
         if (hasFootRibbons && slot.movingThisFrame) {
             slot.leftRibbon.sampleAccum += dtSeconds;
@@ -1481,7 +1622,8 @@ void Update(float dtSeconds) {
                 float ribbonLife = (slot.style == Style::NeonRibbon ||
                                     slot.style == Style::RainbowTrail ||
                                     slot.style == Style::ShadowPhantom ||
-                                    slot.style == Style::GoldenVip) ? 0.65f : 0.42f;
+                                    slot.style == Style::GoldenVip ||
+                                    slot.style == Style::DragonAura) ? 0.65f : 0.42f;
                 Rgb lCol = slot.primary;
                 Rgb rCol = slot.secondary;
                 if (slot.style == Style::RainbowTrail) {
@@ -1491,11 +1633,12 @@ void Update(float dtSeconds) {
                 slot.leftRibbon.Push(leftFoot, ribbonLife, lCol);
                 slot.rightRibbon.Push(rightFoot, ribbonLife, rCol);
 
-                // Extra sleek waist speed-stream / golden carpet / phantom shadow ribbon
+                // Extra sleek waist speed-stream / golden carpet / phantom shadow / dragon wake ribbon
                 const bool wantCore =
                     ((slot.style == Style::NeonRibbon || slot.style == Style::RainbowTrail) && slot.speed > 3.2f) ||
                     (slot.style == Style::ShadowPhantom && slot.speed > 1.2f) ||
-                    (slot.style == Style::GoldenVip && slot.speed > 1.2f);
+                    (slot.style == Style::GoldenVip && slot.speed > 1.2f) ||
+                    (slot.style == Style::DragonAura && slot.speed > 1.4f);
                 if (wantCore) {
                     Rgb cCol = (slot.style == Style::RainbowTrail)
                                    ? HsvToRgb(slot.time * 0.55f + 0.66f, 0.92f, 1.0f)
@@ -1654,6 +1797,8 @@ void Render3D() {
             RenderShadowPhantom(slot, camPos, camRight, camUp);
         } else if (slot.style == Style::GoldenVip) {
             RenderGoldenVipCrown(slot, camPos, camRight, camUp);
+        } else if (slot.style == Style::DragonAura) {
+            RenderDragonAura(slot, camPos);
         }
     }
 
@@ -1670,13 +1815,14 @@ void Render3D() {
         if (!slot.active) continue;
         const bool isNeon = (slot.style == Style::NeonRibbon ||
                              slot.style == Style::RainbowTrail ||
-                             slot.style == Style::GoldenVip);
+                             slot.style == Style::GoldenVip ||
+                             slot.style == Style::DragonAura);
         const bool hasCore = (isNeon || slot.style == Style::ShadowPhantom);
         const float footWidth = (isNeon ? 0.14f : (slot.style == Style::ShadowPhantom ? 0.13f : 0.085f)) * slot.scale;
         RenderRibbonStrip(slot.leftRibbon, footWidth, camPos, isNeon);
         RenderRibbonStrip(slot.rightRibbon, footWidth, camPos, isNeon);
         if (hasCore) {
-            float coreW = (slot.style == Style::GoldenVip ? 0.28f : 0.20f) * slot.scale;
+            float coreW = (slot.style == Style::GoldenVip || slot.style == Style::DragonAura ? 0.28f : 0.20f) * slot.scale;
             RenderRibbonStrip(slot.coreRibbon, coreW, camPos, isNeon);
         }
     }

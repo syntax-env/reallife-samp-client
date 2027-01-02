@@ -2662,7 +2662,7 @@ static void SendChatOrCommand(const char *text) {
         }
 
         if (token[0] == '\0' || strcasecmp(token, "help") == 0) {
-            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|off] [RRGGBB]");
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|dragon|off] [RRGGBB]");
             return;
         } else if (strcasecmp(token, "off") == 0 || strcasecmp(token, "stop") == 0 || strcmp(token, "0") == 0) {
             FashionFxSystem::ClearPlayerFx(0xFFFF);
@@ -2695,8 +2695,11 @@ static void SendChatOrCommand(const char *text) {
         } else if (strncasecmp(token, "vip", 3) == 0 || strncasecmp(token, "gold", 4) == 0 || strncasecmp(token, "crown", 5) == 0 || strcmp(token, "9") == 0) {
             st = FashionFxSystem::Style::GoldenVip;
             label = "Golden VIP Royal Crown Aura";
+        } else if (strncasecmp(token, "dragon", 6) == 0 || strncasecmp(token, "super", 5) == 0 || strncasecmp(token, "aura", 4) == 0 || strncasecmp(token, "ssj", 3) == 0 || strcmp(token, "10") == 0) {
+            st = FashionFxSystem::Style::DragonAura;
+            label = "Super Aura / Dragon Energy";
         } else {
-            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|off]");
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|dragon|off]");
             return;
         }
 
