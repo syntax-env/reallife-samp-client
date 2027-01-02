@@ -1726,6 +1726,14 @@ static void FormatCommaMoney(int32_t val, char *out, size_t outSize) {
     out[pos] = '\0';
 }
 
+struct NormHudRect {
+    bool valid = false;
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+};
+static std::mutex g_cefHitboxMtx;
+// 0..5 = Top-Right buttons (inv, anim, phone, menu, interact, settings), 6 = QB toggle, 7..13 = QB slots 0..6
+static NormHudRect g_cefHitboxes[14];
+
 static bool ShouldShowTopRightHud() {
     if (!g_stats.connected || !g_stats.spawned) return false;
     if (g_hideHudHeld || g_dialog.active || g_chatInputOpen || g_scoreboardOpen ||
@@ -1810,6 +1818,20 @@ static void LayoutTopRightHud(float sw, float sh, const char *cashStr) {
     g_topRightHud.btns[4].h = actH;
     g_topRightHud.btns[4].x = g_topRightHud.btns[5].x - actGap - nW;
     g_topRightHud.btns[4].y = actY;
+
+    // Override with exact DPI-independent normalized rects reported by CEF hud/app.js when available
+    {
+        std::lock_guard<std::mutex> lk(g_cefHitboxMtx);
+        for (int i = 0; i < 6; ++i) {
+            const NormHudRect &nr = g_cefHitboxes[i];
+            if (nr.valid && nr.x1 > nr.x0 && nr.y1 > nr.y0) {
+                g_topRightHud.btns[i].x = nr.x0 * sw;
+                g_topRightHud.btns[i].y = nr.y0 * sh;
+                g_topRightHud.btns[i].w = (nr.x1 - nr.x0) * sw;
+                g_topRightHud.btns[i].h = (nr.y1 - nr.y0) * sh;
+            }
+        }
+    }
 }
 
 static void DrawGlassPill(ImDrawList *dl, float x, float y, float w, float h,
@@ -2288,6 +2310,27 @@ static void LayoutQuickbarHud(float sw, float sh, bool expanded) {
     g_quickbarHud.togH = togH;
     g_quickbarHud.togX = (sw - togW) * 0.5f;
     g_quickbarHud.togY = expanded ? (g_quickbarHud.dockY - 6.0f * s - togH) : (sh - marginB - togH);
+
+    // Override with exact DPI-independent normalized rects reported by CEF hud/app.js when available
+    {
+        std::lock_guard<std::mutex> lk(g_cefHitboxMtx);
+        const NormHudRect &tr = g_cefHitboxes[6];
+        if (tr.valid && tr.x1 > tr.x0 && tr.y1 > tr.y0) {
+            g_quickbarHud.togX = tr.x0 * sw;
+            g_quickbarHud.togY = tr.y0 * sh;
+            g_quickbarHud.togW = (tr.x1 - tr.x0) * sw;
+            g_quickbarHud.togH = (tr.y1 - tr.y0) * sh;
+        }
+        for (int i = 0; i < 7; ++i) {
+            const NormHudRect &sr = g_cefHitboxes[7 + i];
+            if (sr.valid && sr.x1 > sr.x0 && sr.y1 > sr.y0) {
+                g_quickbarHud.slots[i].x = sr.x0 * sw;
+                g_quickbarHud.slots[i].y = sr.y0 * sh;
+                g_quickbarHud.slots[i].w = (sr.x1 - sr.x0) * sw;
+                g_quickbarHud.slots[i].h = (sr.y1 - sr.y0) * sh;
+            }
+        }
+    }
 }
 
 static void DrawQuickbarHud(float sw, float sh) {
@@ -4407,6 +4450,28 @@ void SetQuickbarState(bool visible, bool expanded, int activeSlot) {
     g_quickbarHud.serverVisible = visible;
     g_quickbarHud.expanded = expanded;
     g_quickbarHud.activeSlot = activeSlot;
+}
+
+void SetHudHitboxesNormalized(const char *csv) {
+    if (!csv || !csv[0]) return;
+    std::lock_guard<std::mutex> lk(g_cefHitboxMtx);
+    const char *p = csv;
+    while (*p) {
+        int id = -1;
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        if (sscanf(p, "%d,%f,%f,%f,%f", &id, &x0, &y0, &x1, &y1) == 5) {
+            if (id >= 0 && id < 14 && x1 > x0 && y1 > y0) {
+                g_cefHitboxes[id].valid = true;
+                g_cefHitboxes[id].x0 = x0;
+                g_cefHitboxes[id].y0 = y0;
+                g_cefHitboxes[id].x1 = x1;
+                g_cefHitboxes[id].y1 = y1;
+            }
+        }
+        const char *semi = strchr(p, ';');
+        if (!semi) break;
+        p = semi + 1;
+    }
 }
 
 static void DrawHitmarker(float sw, float sh, float dt) {

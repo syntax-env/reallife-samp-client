@@ -2350,6 +2350,11 @@ void SendClientEventJson(int32_t browserId, const std::string &eventName, const 
         }
     }
 
+    if (eventName == "hud:hitboxes" && !args.empty() && args[0].type == kArgString) {
+        SampOverlay::SetHudHitboxesNormalized(args[0].strVal.c_str());
+        return;
+    }
+
     if (eventName == "cam:cmd" && !args.empty() && args[0].type == kArgString) {
         float fVal = 0.0f;
         int iVal = 0;

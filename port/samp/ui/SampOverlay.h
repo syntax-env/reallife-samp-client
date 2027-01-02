@@ -167,6 +167,7 @@ void ShowGameText(int style, int timeMs, const char *text);
 void TriggerHitmarker(bool heavy = false);
 void SetQuickbarSlot(int slotIdx, const char *itemName, int modelId, int qty);
 void SetQuickbarState(bool visible, bool expanded, int activeSlot);
+void SetHudHitboxesNormalized(const char *csv);
 bool ToggleDebugHud();
 bool IsDebugHudVisible();
 
