@@ -1029,13 +1029,15 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 - (void)launchGameViewController {
     printf("[GTASA-iOS] launchGameViewController: switching from Flutter launcher to RealLifeViewController\n");
     // Configure AVAudioSession only when entering the game (never during Flutter launcher startup).
-    // Uses AVAudioSessionModeDefault + DefaultToSpeaker + AllowBluetoothA2DP so iOS stays in
-    // normal loud stereo media mode (no phone-call handset slider, no HFP earpiece routing).
+    // Uses AVAudioSessionModeVideoChat + DefaultToSpeaker + AllowBluetooth/A2DP so iOS activates
+    // Apple's hardware speakerphone echo canceller (VPIO) while keeping loud loudspeaker routing
+    // (never forcing earpiece) and seamless AirPods/headset switching.
     AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *err = nil;
     [session setCategory:AVAudioSessionCategoryPlayAndRecord
-                    mode:AVAudioSessionModeDefault
+                    mode:AVAudioSessionModeVideoChat
                  options:(AVAudioSessionCategoryOptionDefaultToSpeaker |
+                          AVAudioSessionCategoryOptionAllowBluetooth |
                           AVAudioSessionCategoryOptionAllowBluetoothA2DP |
                           AVAudioSessionCategoryOptionMixWithOthers)
                    error:&err];

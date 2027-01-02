@@ -23,6 +23,25 @@
 #include <SLES/OpenSLES_Android.h>
 #endif
 
+#if defined(__APPLE__)
+extern "C" {
+bool IosVoice_EnsureStarted();
+void IosVoice_SetMicActive(bool active);
+bool IosVoice_PopMicFrame(int16_t *out, int samples);
+bool IosVoice_QueuePlayback(uint64_t channelKey, uint32_t streamId, const int16_t *samples, int count, float gain);
+void IosVoice_UpdateStreamGain(uint32_t streamId, float gain);
+bool IosVoice_IsActive();
+void IosVoice_Shutdown();
+}
+#endif
+
+#if defined(_WIN32)
+extern "C" {
+void WinVoice_StartLoopback();
+void WinVoice_StopLoopback();
+}
+#endif
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -577,7 +596,7 @@ static float ComputeStreamGainLocked(uint32_t streamId) {
     return std::max(0.0f, std::min(2.0f, atten * baseVol));
 }
 
-static void ResetMicDspState() {
+static void ResetMicDspState(bool fullAecReset = false) {
     g_sv.hpfX1 = g_sv.hpfX2 = 0.0f;
     g_sv.hpfY1 = g_sv.hpfY2 = 0.0f;
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -593,7 +612,12 @@ static void ResetMicDspState() {
     if (g_sv.rnnoiseState) {
         rnnoise_init(g_sv.rnnoiseState, nullptr);
     }
-    VoiceAec::Reset();
+    if (fullAecReset) {
+        VoiceAec::Reset();
+    } else {
+        // Keep learned room echo weights W converged across utterances
+        VoiceAec::ResetTransient();
+    }
 }
 
 static void FeedFarEndVoicePcm(const int16_t *pcm, int count, float gain) {
@@ -637,18 +661,27 @@ static void ProcessMicPcm(int16_t *pcm, int count) {
     constexpr float kA1 = -1.9703771f;
     constexpr float kA2 =  0.9708101f;
 
-#if defined(__ANDROID__) || defined(__APPLE__)
+#if defined(__APPLE__)
     constexpr bool kIsMobile = true;
-    constexpr float kBaseNoiseFloor = 160.0f;
-    constexpr float kAcousticCoupling = 0.35f; // Strong speakerphone echo guard
+    constexpr float kBaseNoiseFloor = 130.0f;
+    // Apple hardware VPIO already cancels speaker echo before ProcessMicPcm runs
+    constexpr float kAcousticCoupling = 0.06f;
+    constexpr float kMaxAgcGain = 1.50f;
+    constexpr float kDoubleTalkMaxAgc = 1.30f;
+#elif defined(__ANDROID__)
+    constexpr bool kIsMobile = true;
+    constexpr float kBaseNoiseFloor = 150.0f;
+    // PBFDAF VoiceAec + OpenSL speaker-mix reference already cancelled linear/residual echo
+    constexpr float kAcousticCoupling = 0.14f;
     constexpr float kMaxAgcGain = 1.60f;
-    constexpr float kDoubleTalkMaxAgc = 0.85f;
+    constexpr float kDoubleTalkMaxAgc = 1.25f;
 #else
     constexpr bool kIsMobile = false;
-    constexpr float kBaseNoiseFloor = 120.0f;
-    constexpr float kAcousticCoupling = 0.25f; // Protects laptop speakers without headphones
+    constexpr float kBaseNoiseFloor = 110.0f;
+    // PBFDAF VoiceAec + WASAPI speaker loopback already cancelled speaker echo
+    constexpr float kAcousticCoupling = 0.12f;
     constexpr float kMaxAgcGain = 1.60f;
-    constexpr float kDoubleTalkMaxAgc = 0.85f;
+    constexpr float kDoubleTalkMaxAgc = 1.25f;
 #endif
 
     constexpr float kTargetRms = 4200.0f;
@@ -875,6 +908,13 @@ static void TeardownAlPlaybackLocked() {
 
 static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16_t *samples, int count, float gain) {
     if (!samples || count <= 0 || gain <= 0.005f) return;
+#if defined(__APPLE__)
+    // On iOS, route voice playback through Apple Hardware VoiceProcessingIO (VPIO) at 100% volume
+    // so Apple's hardware AEC cancels speaker bleed cleanly during full-duplex double-talk.
+    if (IosVoice_QueuePlayback(channelKey, streamId, samples, count, std::min(1.0f, gain))) {
+        return;
+    }
+#endif
     std::lock_guard<std::mutex> alLock(g_sv.alMutex);
     EnsureAlPlaybackLocked();
     if (!g_sv.alPlayInit || g_sv.alChannelCount <= 0) return;
@@ -937,18 +977,9 @@ static void QueuePcmToOpenAL(uint64_t channelKey, uint32_t streamId, const int16
     ALuint buf = ch.freeBuffers.back();
     ch.freeBuffers.pop_back();
 
+    // Full-duplex 100% voice playback volume (real AEC on iOS VPIO / Windows WASAPI loopback /
+    // Android OpenSL speaker-mix handles echo cancellation without crushing incoming voices).
     float g = std::max(0.0f, std::min(1.0f, gain));
-    // While holding PTT, gently duck incoming voice to break speaker-to-mic feedback loops
-    // on both mobile speakerphones and laptops without headphones (still audible during double-talk).
-    if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
-#if defined(__ANDROID__) || defined(__APPLE__)
-        // -24 dB speakerphone half-duplex duck while holding mic so other players NEVER hear their own echo
-        g *= 0.06f;
-#else
-        // -18 dB speaker duck on PC while holding mic to prevent laptop speaker-to-mic echo
-        g *= 0.12f;
-#endif
-    }
     alSourcef(ch.source, AL_GAIN, g);
 
     // Duplicate mono to stereo (L=R) to bypass OpenAL's -3 dB mono-to-stereo pan law
@@ -1003,6 +1034,9 @@ static void PauseMicCaptureLocked() {
 #if defined(__ANDROID__)
     g_sv.androidMic.Stop();
 #else
+#if defined(__APPLE__)
+    IosVoice_SetMicActive(false);
+#endif
     if (g_sv.alCaptureDev && g_sv.alCapturing) {
         alcCaptureStop(g_sv.alCaptureDev);
 #if !defined(__APPLE__)
@@ -1052,14 +1086,23 @@ static void PumpMicCapture() {
         if (wasCapturing) {
             std::lock_guard<std::mutex> lock(g_sv.mutex);
             if (g_sv.encoder) opus_encoder_ctl(g_sv.encoder, OPUS_RESET_STATE);
-            ResetMicDspState();
+            ResetMicDspState(false);
         }
         return;
     }
 
     int16_t pcm[kFrameSamples];
     bool haveFrame = false;
+#if defined(__APPLE__)
+    // Primary iOS path: Apple Hardware VoiceProcessingIO (VPIO) full-duplex AEC mic capture
+    if (IosVoice_EnsureStarted()) {
+        IosVoice_SetMicActive(true);
+        haveFrame = IosVoice_PopMicFrame(pcm, kFrameSamples);
+        if (!haveFrame) return;
+    } else
+#endif
 #if !defined(__ANDROID__)
+    {
     // Open mic capture device OUTSIDE alMutex so WASAPI/CoreAudio init never blocks
     // the main render thread or OpenAL playback.
     bool needOpenCapture = false;
@@ -1084,17 +1127,8 @@ static void PumpMicCapture() {
             SV_LOGW("OpenAL alcCaptureOpenDevice failed — retrying in 3s");
         }
     }
-#endif
     {
         std::lock_guard<std::mutex> alLock(g_sv.alMutex);
-#if defined(__ANDROID__)
-        if (!g_sv.androidMic.recording) {
-            g_sv.androidMic.Start();
-        }
-        if (g_sv.androidMic.recording) {
-            haveFrame = g_sv.androidMic.PopFrame(pcm, kFrameSamples);
-        }
-#else
         if (g_sv.alCaptureDev && !g_sv.alCapturing) {
             alcCaptureStart(g_sv.alCaptureDev);
             g_sv.alCapturing = true;
@@ -1108,12 +1142,30 @@ static void PumpMicCapture() {
                 haveFrame = true;
             }
         }
-#endif
     }
+    }
+#else
+    {
+        std::lock_guard<std::mutex> alLock(g_sv.alMutex);
+        if (!g_sv.androidMic.recording) {
+            g_sv.androidMic.Start();
+        }
+        if (g_sv.androidMic.recording) {
+            haveFrame = g_sv.androidMic.PopFrame(pcm, kFrameSamples);
+        }
+    }
+#endif
     if (!haveFrame) return;
 
-#if defined(__ANDROID__)
-    // 1. Real-time PBFDAF Acoustic Echo Cancellation (uses exact hardware OpenSL speaker mix on Android)
+#if defined(__APPLE__)
+    // If VPIO is active, Apple's hardware AEC already cancelled speaker echo inside the AudioUnit.
+    if (!IosVoice_IsActive()) {
+        VoiceAec::ProcessMicFrame48k(pcm, kFrameSamples);
+    }
+#else
+    // 1. Real-time PBFDAF Acoustic Echo Cancellation
+    //    - Android: uses exact hardware OpenSL speaker mix (SampVoice_OnAndroidSpeakerMix)
+    //    - Windows: uses exact WASAPI speaker loopback (WinVoiceLoopback) or far-end voice ref
     VoiceAec::ProcessMicFrame48k(pcm, kFrameSamples);
 #endif
     // 2. 160 Hz HPF + RNNoise 48 kHz AI denoiser + neural-VAD echo gate + balanced AGC + limiter
@@ -1346,6 +1398,12 @@ static void StopAll() {
     // Join non-blocking voiceThread BEFORE closing udpSock to avoid FD-reuse race
     if (g_sv.voiceThread.joinable()) g_sv.voiceThread.join();
 
+#if defined(_WIN32)
+    WinVoice_StopLoopback();
+#elif defined(__APPLE__)
+    IosVoice_Shutdown();
+#endif
+
     SvSocket toClose = kInvalidSvSock;
     {
         std::lock_guard<std::mutex> lock(g_sv.mutex);
@@ -1353,7 +1411,7 @@ static void StopAll() {
         g_sv.udpSock = kInvalidSvSock;
         g_sv.activeKeys.clear();
         g_sv.outPackId = 0;
-        ResetMicDspState();
+        ResetMicDspState(true);
         g_sv.farEndSpeakerRms.store(0.0f, std::memory_order_relaxed);
         g_sv.farEndVoiceRms.store(0.0f, std::memory_order_relaxed);
         g_sv.gameAudioDuck.store(1.0f, std::memory_order_relaxed);
@@ -1459,6 +1517,11 @@ void OnControlPacket(const uint8_t *payload, uint32_t length) {
                 g_sv.running = true;
             }
             SV_LOGI("Connecting SampVoice UDP to %s:%u (key=0x%08X)", host.c_str(), info.serverPort, info.serverKey);
+#if defined(_WIN32)
+            WinVoice_StartLoopback();
+#elif defined(__APPLE__)
+            IosVoice_EnsureStarted();
+#endif
             g_sv.voiceThread = std::thread(VoiceLoop);
             break;
         }
@@ -1700,19 +1763,21 @@ void UpdateListener(float x, float y, float z) {
         }
     }
 
+#if defined(__APPLE__)
+    if (IosVoice_IsActive()) {
+        for (const auto &kv : g_sv.streams) {
+            float g = std::min(1.0f, ComputeStreamGainLocked(kv.first));
+            IosVoice_UpdateStreamGain(kv.first, g);
+        }
+    }
+#endif
+
     std::unique_lock<std::mutex> alLock(g_sv.alMutex, std::try_to_lock);
     if (alLock.owns_lock() && g_sv.alPlayInit) {
         for (int i = 0; i < g_sv.alChannelCount; ++i) {
             const auto &ch = g_sv.alChannels[i];
             if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
             float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
-            if (g_sv.talking.load(std::memory_order_relaxed) || g_sv.serverRecording.load(std::memory_order_relaxed)) {
-#if defined(__ANDROID__) || defined(__APPLE__)
-                g *= 0.06f;
-#else
-                g *= 0.12f;
-#endif
-            }
             alSourcef(ch.source, AL_GAIN, g);
         }
     }
@@ -1725,30 +1790,17 @@ void SetLocalPlayerId(uint16_t playerId) {
 void SetTalking(bool talking) {
     if (talking == g_sv.talking.load()) return;
     g_sv.talking = talking;
+#if defined(__APPLE__)
+    if (IosVoice_IsActive()) {
+        IosVoice_SetMicActive(talking || g_sv.serverRecording.load(std::memory_order_relaxed));
+    }
+#endif
     SendControlFn cb = nullptr;
     uint8_t key = 0x42;
     {
         std::lock_guard<std::mutex> lock(g_sv.mutex);
         cb = g_sv.sendControl;
         key = g_sv.pressedKey;
-        // Immediately duck/restore active OpenAL voice channels so there is zero 50ms echo burst on PTT press
-        std::unique_lock<std::mutex> alLock(g_sv.alMutex, std::try_to_lock);
-        if (alLock.owns_lock() && g_sv.alPlayInit) {
-            const bool duckNow = talking || g_sv.serverRecording.load(std::memory_order_relaxed);
-            for (int i = 0; i < g_sv.alChannelCount; ++i) {
-                const auto &ch = g_sv.alChannels[i];
-                if (!ch.valid || ch.ownerKey == 0 || !ch.source) continue;
-                float g = std::min(1.0f, ComputeStreamGainLocked(ch.streamId));
-                if (duckNow) {
-#if defined(__ANDROID__) || defined(__APPLE__)
-                    g *= 0.06f;
-#else
-                    g *= 0.12f;
-#endif
-                }
-                alSourcef(ch.source, AL_GAIN, g);
-            }
-        }
     }
     if (cb && g_sv.connected) {
         cb(talking ? kCtrlPressKey : kCtrlReleaseKey, &key, 1);
@@ -1837,15 +1889,16 @@ extern "C" float SampVoice_GetGameAudioDuckFactor() {
                                (now - SampVoiceClient::g_sv.farEndVoiceMs.load(std::memory_order_relaxed) <= 350) &&
                                (SampVoiceClient::g_sv.farEndVoiceRms.load(std::memory_order_relaxed) >= 150.0f);
 #if defined(__APPLE__)
-    // Apple's closed-source OpenAL.framework does not expose the raw game-SFX speaker mix to VoiceAec,
-    // so duck GTA:SA SFX/rain to 0.04x while holding PTT on iOS to eliminate SFX echo into the mic.
+    // With Apple Hardware VPIO active, iOS cancels speaker SFX echo in hardware — keep game audio
+    // comfortable (0.55x while talking) instead of muting it; fall back to 0.10x only if VPIO failed.
     const bool activeMic = connected &&
                            !SampVoiceClient::g_sv.serverMuted.load(std::memory_order_relaxed) &&
                            (SampVoiceClient::g_sv.talking.load(std::memory_order_relaxed) ||
                             SampVoiceClient::g_sv.serverRecording.load(std::memory_order_relaxed));
-    const float target = activeMic ? 0.04f : (activeRxVoice ? 0.75f : 1.0f);
+    const float micDuck = IosVoice_IsActive() ? 0.55f : 0.10f;
+    const float target = activeMic ? micDuck : (activeRxVoice ? 0.75f : 1.0f);
 #else
-    // On Android (OpenAL Soft speaker-mix hook) & PC, VoiceAec cancels speaker bleed so SFX stays ON.
+    // On Android (OpenAL Soft speaker-mix hook) & PC (WASAPI loopback), VoiceAec cancels speaker bleed.
     const float target = activeRxVoice ? 0.75f : 1.0f;
 #endif
     const int64_t prev = SampVoiceClient::g_sv.lastDuckUpdateMs.exchange(now, std::memory_order_relaxed);
@@ -1860,6 +1913,11 @@ extern "C" float SampVoice_GetGameAudioDuckFactor() {
         SampVoiceClient::g_sv.gameAudioDuck.store(cur, std::memory_order_relaxed);
     }
     return cur;
+}
+
+extern "C" void SampVoice_OnWinSpeakerRms(float rms) {
+    SampVoiceClient::g_sv.farEndSpeakerRms.store(rms, std::memory_order_relaxed);
+    SampVoiceClient::g_sv.farEndSpeakerMs.store(SampVoiceClient::NowMs(), std::memory_order_relaxed);
 }
 
 extern "C" void SampVoice_OnAndroidSpeakerMix(const short *stereoPcm, int frames) {

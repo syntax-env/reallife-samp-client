@@ -11,16 +11,27 @@
 
 namespace VoiceAec {
 
-// Reset adaptive filter weights and ring buffers (call on connect/disconnect or mic restart).
+// Full reset of adaptive filter weights and ring buffers (call on disconnect or device change).
 void Reset();
+
+// Soft reset of transient overlap/ring state while PRESERVING learned room echo weights W
+// (call when restarting mic capture between utterances so AEC stays converged instantly).
+void ResetTransient();
 
 // Push stereo speaker PCM from Android OpenSL ES mixer (44.1 kHz stereo int16).
 // Lock-free: safe to call directly from the real-time audio callback thread.
 void FeedSpeakerStereo44k(const int16_t *stereoPcm, int frames);
 
+// Push pre-resampled 16 kHz mono speaker PCM (e.g. from Windows WASAPI loopback capture).
+// Lock-free: safe to call directly from the loopback audio thread.
+void FeedSpeakerMono16k(const float *mono16k, int samples);
+
 // Push mono far-end voice PCM (48 kHz mono int16, already scaled or with gain applied).
-// Used on platforms without a raw speaker-mix hook (Windows/iOS). Lock-free.
+// Fallback when no raw OS speaker-mix/loopback hook is active. Lock-free.
 void FeedFarEndMono48k(const int16_t *monoPcm, int samples, float gain);
+
+// Returns true if a live hardware/OS speaker loopback reference is currently feeding VoiceAec.
+bool HasHardwareSpeakerRef();
 
 // Cancel acoustic echo in-place on a 48 kHz mono mic capture frame (e.g. 4800 samples = 100 ms).
 // Call on the voice processing thread before mic gate/AGC and Opus encoding.

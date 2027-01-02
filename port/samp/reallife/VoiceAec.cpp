@@ -78,7 +78,7 @@ struct AecState {
     float refRing[kRefCap] = {};
     std::atomic<uint32_t> refWrite{0};
     std::atomic<uint32_t> refRead{0};
-    std::atomic<bool> hasAndroidSpeakerRef{false};
+    std::atomic<bool> hasHardwareSpeakerRef{false};
 
     // 44.1 kHz -> 16 kHz resampler state (owned exclusively by OpenSL callback thread)
     double resampPhase44k = 0.0;
@@ -136,11 +136,13 @@ struct AecState {
         uint32_t r = refRead.load(std::memory_order_relaxed);
         uint32_t avail = w - r;
 
-        // If stale reference piled up while mic was idle, fast-forward to keep ~10 ms cushion
-        const uint32_t maxKeep = (uint32_t)count + 160u;
-        if (avail > maxKeep) {
-            r = w - maxKeep;
-            avail = maxKeep;
+        // Only fast-forward when stale reference piled up while mic was idle (>100 ms excess);
+        // avoid tiny per-frame trims that shift acoustic delay and break adaptive filter alignment.
+        const uint32_t trimTrigger = (uint32_t)count + 1600u;
+        const uint32_t targetKeep = (uint32_t)count + 320u; // ~20 ms jitter cushion
+        if (avail > trimTrigger) {
+            r = w - targetKeep;
+            avail = targetKeep;
         }
 
         int take = (int)std::min<uint32_t>(avail, (uint32_t)count);
@@ -318,18 +320,19 @@ struct AecState {
         }
         Fft256(echoSpec, false);
 
-        const float minResGain = doubleTalk ? 0.25f : 0.04f;
+        const float minResGain = doubleTalk ? 0.14f : 0.015f;
         const float invPartitions = 1.0f / (float)kPartitions;
+        const float overSub = doubleTalk ? 1.45f : 2.10f;
         for (int k = 0; k < kBins; ++k) {
             float ePow = resSpec[k].r * resSpec[k].r + resSpec[k].i * resSpec[k].i;
             float yPow = (echoSpec[k].r * echoSpec[k].r + echoSpec[k].i * echoSpec[k].i) * leakEst;
             // Normalized per-partition far-end leakage (only meaningful before filter converges)
-            float refLeak = (powerX[k] * invPartitions) * (doubleTalk ? 0.002f : 0.02f);
+            float refLeak = (powerX[k] * invPartitions) * (doubleTalk ? 0.003f : 0.035f);
             float resEchoPow = farEndActive ? std::max(yPow, refLeak) : 0.0f;
 
             float g = 1.0f;
             if (resEchoPow > 1.0f && ePow > 1.0f) {
-                float cleanPow = std::max(0.0f, ePow - resEchoPow * 1.65f);
+                float cleanPow = std::max(0.0f, ePow - resEchoPow * overSub);
                 g = cleanPow / (ePow + 1e-3f);
                 g = std::max(minResGain, std::min(1.0f, g));
             }
@@ -377,9 +380,20 @@ void Reset() {
     g_aec.prevClean16 = 0.0f;
 }
 
+void ResetTransient() {
+    g_aec.refRead.store(g_aec.refWrite.load(std::memory_order_acquire), std::memory_order_release);
+    std::memset(g_aec.refOverlap, 0, sizeof(g_aec.refOverlap));
+    std::memset(g_aec.resPrevErr, 0, sizeof(g_aec.resPrevErr));
+    std::memset(g_aec.resOutOverlap, 0, sizeof(g_aec.resOutOverlap));
+    for (int k = 0; k < kBins; ++k) {
+        g_aec.resGainSmooth[k] = 1.0f;
+    }
+    g_aec.prevClean16 = 0.0f;
+}
+
 void FeedSpeakerStereo44k(const int16_t *stereoPcm, int frames) {
     if (!stereoPcm || frames <= 0) return;
-    g_aec.hasAndroidSpeakerRef.store(true, std::memory_order_relaxed);
+    g_aec.hasHardwareSpeakerRef.store(true, std::memory_order_relaxed);
 
     // Exact 44100 Hz -> 16000 Hz linear resampler (step = 2.75625)
     constexpr double kStep = 44100.0 / 16000.0;
@@ -401,10 +415,23 @@ void FeedSpeakerStereo44k(const int16_t *stereoPcm, int frames) {
     g_aec.prevMono44k = prev;
 }
 
+void FeedSpeakerMono16k(const float *mono16k, int samples) {
+    if (!mono16k || samples <= 0) return;
+    g_aec.hasHardwareSpeakerRef.store(true, std::memory_order_relaxed);
+    for (int i = 0; i < samples; ++i) {
+        g_aec.PushRef16k(mono16k[i]);
+    }
+}
+
+bool HasHardwareSpeakerRef() {
+    return g_aec.hasHardwareSpeakerRef.load(std::memory_order_relaxed);
+}
+
 void FeedFarEndMono48k(const int16_t *monoPcm, int samples, float gain) {
     if (!monoPcm || samples < 3 || gain <= 0.005f) return;
-    // On Android, FeedSpeakerStereo44k already supplies the exact combined speaker mix (SFX + Voice)
-    if (g_aec.hasAndroidSpeakerRef.load(std::memory_order_relaxed)) return;
+    // When Android OpenSL speaker mix or Windows WASAPI loopback is active, it already
+    // supplies the exact combined speaker output (SFX + all voices).
+    if (g_aec.hasHardwareSpeakerRef.load(std::memory_order_relaxed)) return;
 
     // Exact 48000 Hz -> 16000 Hz 3:1 boxcar downsample (scaled by AL_GAIN * 0.5 listener gain)
     const float scale = (gain * 0.5f) / 3.0f;

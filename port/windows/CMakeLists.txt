@@ -89,6 +89,7 @@ add_executable(gtasa
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/CefOsrWin.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/DiscordRpcWin.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/IntegrityWin.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/WinVoiceLoopback.cpp"
 )
 
 target_include_directories(gtasa PRIVATE

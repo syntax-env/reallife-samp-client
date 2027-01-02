@@ -92,6 +92,7 @@ add_executable(RealLifeSA MACOSX_BUNDLE
   ${GAME_SOURCES}
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/OSWrapperIOS.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/IOSApp.mm"
+  "${CMAKE_CURRENT_SOURCE_DIR}/platform/IosVoiceVpio.mm"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/IntegrityIOS.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/Stubs.cpp"
   "${ROOT}/port/samp/samp_engine_hooks.cpp"
