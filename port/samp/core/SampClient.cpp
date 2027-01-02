@@ -2609,7 +2609,7 @@ static void SendChatOrCommand(const char *text) {
         }
 
         if (token[0] == '\0' || strcasecmp(token, "help") == 0) {
-            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|off] [RRGGBB]");
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|off] [RRGGBB]");
             return;
         } else if (strcasecmp(token, "off") == 0 || strcasecmp(token, "stop") == 0 || strcmp(token, "0") == 0) {
             FashionFxSystem::ClearPlayerFx(0xFFFF);
@@ -2633,8 +2633,17 @@ static void SendChatOrCommand(const char *text) {
         } else if (strncasecmp(token, "rain", 4) == 0 || strncasecmp(token, "prism", 5) == 0 || strcmp(token, "6") == 0) {
             st = FashionFxSystem::Style::RainbowTrail;
             label = "Prismatic Rainbow Trail";
+        } else if (strncasecmp(token, "light", 5) == 0 || strncasecmp(token, "thund", 5) == 0 || strcmp(token, "7") == 0) {
+            st = FashionFxSystem::Style::LightningAura;
+            label = "Lightning / Thunder Aura";
+        } else if (strncasecmp(token, "shadow", 6) == 0 || strncasecmp(token, "void", 4) == 0 || strncasecmp(token, "phantom", 7) == 0 || strcmp(token, "8") == 0) {
+            st = FashionFxSystem::Style::ShadowPhantom;
+            label = "Shadow / Void Phantom";
+        } else if (strncasecmp(token, "vip", 3) == 0 || strncasecmp(token, "gold", 4) == 0 || strncasecmp(token, "crown", 5) == 0 || strcmp(token, "9") == 0) {
+            st = FashionFxSystem::Style::GoldenVip;
+            label = "Golden VIP Royal Crown Aura";
         } else {
-            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|off] [RRGGBB]");
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|off]");
             return;
         }
 

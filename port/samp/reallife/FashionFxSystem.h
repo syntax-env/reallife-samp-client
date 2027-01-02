@@ -13,6 +13,9 @@ enum class Style : uint8_t {
     SakuraFootsteps = 4, // Blooming cherry blossom footsteps + fluttering petals
     GroundRune      = 5, // Rotating 3D arcane magic circle + hexagram + rising mana wisps
     RainbowTrail    = 6, // Prismatic HSV-cycling neon ribbon + rainbow footstep rings
+    LightningAura   = 7, // Crackling 3D electric arcs around body + shockwave footsteps
+    ShadowPhantom   = 8, // Dark violet/crimson void wisps + ghost shadow ribbon trail
+    GoldenVip       = 9, // Floating 3D royal crown + golden carpet trail + gold sparks
 };
 
 // Optional bitmask flags for SetPlayerFx (0 = default: dynamic light on, visible while idle)

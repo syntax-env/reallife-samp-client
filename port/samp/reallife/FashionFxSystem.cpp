@@ -135,6 +135,18 @@ void GetSignaturePalette(Style style, uint32_t pHex, uint32_t sHex, Rgb &outP, R
             outP = RgbFromHex(0xFF4D88);
             outS = RgbFromHex(0x3DF5FF);
             break;
+        case Style::LightningAura:
+            outP = RgbFromHex(0x38D9FF); // High-Voltage Electric Blue
+            outS = RgbFromHex(0xE0F9FF); // Arc-Flash White-Cyan
+            break;
+        case Style::ShadowPhantom:
+            outP = RgbFromHex(0x7A1FFF); // Abyssal Void Violet
+            outS = RgbFromHex(0xFF1A5E); // Phantom Crimson
+            break;
+        case Style::GoldenVip:
+            outP = RgbFromHex(0xFFD447); // Royal Sovereign Gold
+            outS = RgbFromHex(0xFFF4B8); // Champagne Starlight
+            break;
         default:
             outP = {1.0f, 1.0f, 1.0f};
             outS = {1.0f, 1.0f, 1.0f};
@@ -209,11 +221,14 @@ struct Particle {
 };
 
 enum class GroundMarkKind : uint8_t {
-    FireRing   = 0,
-    IceStar    = 1,
-    SakuraRing = 2,
-    MiniRune   = 3,
-    NeonRing   = 4,
+    FireRing      = 0,
+    IceStar       = 1,
+    SakuraRing    = 2,
+    MiniRune      = 3,
+    NeonRing      = 4,
+    ShockwaveRing = 5,
+    VoidVortex    = 6,
+    GoldenCrest   = 7,
 };
 
 struct GroundMark {
@@ -250,6 +265,8 @@ struct PlayerFxSlot {
     bool visibleThisFrame = false;
     bool movingThisFrame = false;
     Vec3 groundPos{};
+    Vec3 torsoPos{};
+    Vec3 headPos{};
     float pedYaw = 0.0f;
     float speed = 0.0f;
 
@@ -355,8 +372,9 @@ CPed *ResolvePed(uint16_t playerId) {
     return SampWorldPools::GetRemotePlayerPed(playerId);
 }
 
-// Extract live left/right ankle & waist world positions using RpHAnim bones (with clean fallback)
-bool GetPedTrackPoints(CPed *ped, Vec3 &outLeftFoot, Vec3 &outRightFoot, Vec3 &outWaist, Vec3 &outGround, float &outYaw) {
+// Extract live left/right ankle, waist, torso & head world positions using RpHAnim bones
+bool GetPedTrackPoints(CPed *ped, Vec3 &outLeftFoot, Vec3 &outRightFoot, Vec3 &outWaist,
+                       Vec3 &outTorso, Vec3 &outHead, Vec3 &outGround, float &outYaw) {
     if (!ped || !ped->m_pRwObject || !ped->m_nFlags.bIsVisible) return false;
     if (ped->m_nPedFlags.bInVehicle || ped->m_nHealth <= 0.0f) return false;
 
@@ -371,6 +389,8 @@ bool GetPedTrackPoints(CPed *ped, Vec3 &outLeftFoot, Vec3 &outRightFoot, Vec3 &o
     outLeftFoot  = {pos.x - right.x * 0.16f, pos.y - right.y * 0.16f, baseGroundZ + 0.10f};
     outRightFoot = {pos.x + right.x * 0.16f, pos.y + right.y * 0.16f, baseGroundZ + 0.10f};
     outWaist     = {pos.x - fwd.x * 0.12f, pos.y - fwd.y * 0.12f, pos.z + 0.06f};
+    outTorso     = {pos.x, pos.y, pos.z + 0.25f};
+    outHead      = {pos.x, pos.y, pos.z + 0.68f};
     outGround    = {pos.x, pos.y, baseGroundZ + 0.035f};
 
     ped->UpdateRpHAnim();
@@ -378,12 +398,15 @@ bool GetPedTrackPoints(CPed *ped, Vec3 &outLeftFoot, Vec3 &outRightFoot, Vec3 &o
     if (hier) {
         RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
         if (mats) {
-            // GTA:SA bone IDs: Left Foot = 43 (Toe = 44), Right Foot = 53 (Toe = 54), Spine = 2
+            // GTA:SA bone IDs: Left Foot = 43/44, Right Foot = 53/54, Spine = 2/3, Head = 8/5
             int lIdx = RpHAnimIDGetIndex(hier, 43);
             if (lIdx < 0) lIdx = RpHAnimIDGetIndex(hier, 44);
             int rIdx = RpHAnimIDGetIndex(hier, 53);
             if (rIdx < 0) rIdx = RpHAnimIDGetIndex(hier, 54);
             int sIdx = RpHAnimIDGetIndex(hier, 2);
+            int tIdx = RpHAnimIDGetIndex(hier, 3);
+            int hIdx = RpHAnimIDGetIndex(hier, 8);
+            if (hIdx < 0) hIdx = RpHAnimIDGetIndex(hier, 5);
 
             if (lIdx >= 0) {
                 const RwMatrix &m = mats[lIdx];
@@ -396,6 +419,14 @@ bool GetPedTrackPoints(CPed *ped, Vec3 &outLeftFoot, Vec3 &outRightFoot, Vec3 &o
             if (sIdx >= 0) {
                 const RwMatrix &m = mats[sIdx];
                 outWaist = {m.pos.x - fwd.x * 0.14f, m.pos.y - fwd.y * 0.14f, m.pos.z};
+            }
+            if (tIdx >= 0) {
+                const RwMatrix &m = mats[tIdx];
+                outTorso = {m.pos.x, m.pos.y, m.pos.z};
+            }
+            if (hIdx >= 0) {
+                const RwMatrix &m = mats[hIdx];
+                outHead = {m.pos.x, m.pos.y, m.pos.z};
             }
             if (lIdx >= 0 && rIdx >= 0) {
                 float lowFootZ = std::min(outLeftFoot.z, outRightFoot.z) - 0.06f;
@@ -531,6 +562,78 @@ void SpawnFootstepBurst(const PlayerFxSlot &slot, const Vec3 &footPos, float gro
             }
             break;
         }
+        case Style::LightningAura: {
+            m->kind = GroundMarkKind::ShockwaveRing;
+            m->radius = 0.50f * sc;
+            m->maxLife = 0.85f;
+
+            for (int i = 0; i < 9; ++i) {
+                Particle *p = AllocParticle();
+                p->kind = ParticleKind::Spark;
+                float a = RandRange(0.0f, kTwoPi);
+                p->pos = {gPos.x + cosf(a) * 0.14f * sc, gPos.y + sinf(a) * 0.14f * sc, gPos.z + 0.08f};
+                p->vel = {cosf(a) * RandRange(0.9f, 2.3f), sinf(a) * RandRange(0.9f, 2.3f), RandRange(0.6f, 1.9f)};
+                p->color = (i % 3 == 0) ? sCol : pCol;
+                p->colorEnd = pCol;
+                p->maxLife = RandRange(0.22f, 0.48f);
+                p->size = RandRange(0.08f, 0.16f) * sc;
+                p->drag = 3.2f;
+                p->gravity = 1.6f;
+                p->twinkle = true;
+                p->phase = RandRange(0.0f, kTwoPi);
+            }
+            break;
+        }
+        case Style::ShadowPhantom: {
+            m->kind = GroundMarkKind::VoidVortex;
+            m->radius = 0.46f * sc;
+            m->maxLife = 1.50f;
+
+            for (int i = 0; i < 8; ++i) {
+                Particle *p = AllocParticle();
+                p->kind = ParticleKind::Wisp;
+                float a = RandRange(0.0f, kTwoPi);
+                float r = RandRange(0.06f, 0.30f * sc);
+                p->pos = {gPos.x + cosf(a) * r, gPos.y + sinf(a) * r, gPos.z + RandRange(0.06f, 0.25f)};
+                p->vel = {-sinf(a) * 0.55f, cosf(a) * 0.55f, RandRange(0.55f, 1.35f)};
+                p->color = (i % 3 == 0) ? sCol : pCol;
+                p->colorEnd = Rgb{0.18f, 0.02f, 0.32f};
+                p->maxLife = RandRange(0.70f, 1.25f);
+                p->size = RandRange(0.14f, 0.26f) * sc;
+                p->drag = 1.4f;
+                p->gravity = -0.25f;
+                p->swayAmp = 0.40f;
+                p->swayFreq = RandRange(4.0f, 7.0f);
+                p->phase = RandRange(0.0f, kTwoPi);
+                p->twinkle = (i % 2 == 0);
+            }
+            break;
+        }
+        case Style::GoldenVip: {
+            m->kind = GroundMarkKind::GoldenCrest;
+            m->radius = 0.44f * sc;
+            m->maxLife = 1.55f;
+
+            for (int i = 0; i < 8; ++i) {
+                Particle *p = AllocParticle();
+                p->kind = ParticleKind::Spark;
+                float a = RandRange(0.0f, kTwoPi);
+                float r = RandRange(0.05f, 0.26f * sc);
+                p->pos = {gPos.x + cosf(a) * r, gPos.y + sinf(a) * r, gPos.z + 0.06f};
+                p->vel = {cosf(a) * RandRange(0.18f, 0.65f), sinf(a) * RandRange(0.18f, 0.65f), RandRange(0.65f, 1.55f)};
+                p->color = (i % 2 == 0) ? sCol : pCol;
+                p->colorEnd = pCol;
+                p->maxLife = RandRange(0.65f, 1.25f);
+                p->size = RandRange(0.09f, 0.16f) * sc;
+                p->drag = 1.3f;
+                p->gravity = -0.15f;
+                p->swayAmp = 0.22f;
+                p->swayFreq = 4.0f;
+                p->phase = RandRange(0.0f, kTwoPi);
+                p->twinkle = true;
+            }
+            break;
+        }
         case Style::NeonRibbon:
         case Style::RainbowTrail:
         default: {
@@ -619,6 +722,47 @@ void SpawnIdleAmbient(const PlayerFxSlot &slot) {
             p->gravity = -0.25f;
             p->swayAmp = 0.22f;
             p->swayFreq = 5.0f;
+            p->twinkle = true;
+            break;
+        case Style::LightningAura:
+            p->kind = ParticleKind::Spark;
+            p->pos = {slot.torsoPos.x + cosf(a) * 0.42f * sc, slot.torsoPos.y + sinf(a) * 0.42f * sc,
+                      slot.torsoPos.z + RandRange(-0.55f, 0.48f) * sc};
+            p->vel = {cosf(a) * RandRange(0.6f, 1.6f), sinf(a) * RandRange(0.6f, 1.6f), RandRange(-0.4f, 1.2f)};
+            p->color = (Rand01() < 0.45f) ? sCol : pCol;
+            p->colorEnd = pCol;
+            p->maxLife = RandRange(0.18f, 0.42f);
+            p->size = RandRange(0.08f, 0.15f) * sc;
+            p->gravity = 0.8f;
+            p->twinkle = true;
+            break;
+        case Style::ShadowPhantom:
+            p->kind = ParticleKind::Wisp;
+            p->pos = {slot.torsoPos.x + cosf(a) * 0.50f * sc, slot.torsoPos.y + sinf(a) * 0.50f * sc,
+                      g.z + RandRange(0.15f, 1.35f) * sc};
+            p->vel = {-sinf(a) * 0.45f, cosf(a) * 0.45f, RandRange(0.35f, 0.95f)};
+            p->color = (Rand01() < 0.35f) ? sCol : pCol;
+            p->colorEnd = Rgb{0.18f, 0.02f, 0.32f};
+            p->maxLife = RandRange(0.85f, 1.45f);
+            p->size = RandRange(0.15f, 0.27f) * sc;
+            p->gravity = -0.18f;
+            p->swayAmp = 0.38f;
+            p->swayFreq = 4.6f;
+            p->twinkle = true;
+            break;
+        case Style::GoldenVip:
+            p->kind = ParticleKind::Spark;
+            p->pos = {g.x + cosf(a) * RandRange(0.28f, 0.72f) * sc,
+                      g.y + sinf(a) * RandRange(0.28f, 0.72f) * sc,
+                      g.z + RandRange(0.10f, 1.65f) * sc};
+            p->vel = {cosf(a) * 0.12f, sinf(a) * 0.12f, RandRange(0.40f, 0.95f)};
+            p->color = (Rand01() < 0.50f) ? sCol : pCol;
+            p->colorEnd = pCol;
+            p->maxLife = RandRange(0.80f, 1.45f);
+            p->size = RandRange(0.09f, 0.16f) * sc;
+            p->gravity = -0.12f;
+            p->swayAmp = 0.18f;
+            p->swayFreq = 3.2f;
             p->twinkle = true;
             break;
         case Style::NeonRibbon:
@@ -835,6 +979,213 @@ void RenderGroundRuneCircle(const PlayerFxSlot &slot) {
     }
 }
 
+// Camera-facing 3D glowing beam segment between two arbitrary 3D points
+void Push3DBeamSegment(const Vec3 &a, const Vec3 &b, float halfWidth, const Vec3 &camPos,
+                       uint8_t r, uint8_t g, uint8_t bl, uint8_t al) {
+    Vec3 seg = {b.x - a.x, b.y - a.y, b.z - a.z};
+    float segLen = sqrtf(seg.x * seg.x + seg.y * seg.y + seg.z * seg.z);
+    if (segLen < 0.002f) return;
+    Vec3 view = {a.x - camPos.x, a.y - camPos.y, a.z - camPos.z};
+    Vec3 side = {
+        seg.y * view.z - seg.z * view.y,
+        seg.z * view.x - seg.x * view.z,
+        seg.x * view.y - seg.y * view.x,
+    };
+    float sLen = sqrtf(side.x * side.x + side.y * side.y + side.z * side.z);
+    if (sLen < 0.0001f) return;
+    side.x = (side.x / sLen) * halfWidth;
+    side.y = (side.y / sLen) * halfWidth;
+    side.z = (side.z / sLen) * halfWidth;
+    Vec3 q0 = {a.x - side.x, a.y - side.y, a.z - side.z};
+    Vec3 q1 = {a.x + side.x, a.y + side.y, a.z + side.z};
+    Vec3 q2 = {b.x + side.x, b.y + side.y, b.z + side.z};
+    Vec3 q3 = {b.x - side.x, b.y - side.y, b.z - side.z};
+    g_batch.PushQuad(q0, q1, q2, q3, r, g, bl, al, r, g, bl, al);
+}
+
+// Deterministic hash for snappy crackling lightning jitter
+inline float HashSigned(uint32_t seed) {
+    seed ^= seed >> 16;
+    seed *= 0x7FEB352Du;
+    seed ^= seed >> 15;
+    seed *= 0x846CA68Bu;
+    seed ^= seed >> 16;
+    return ((float)(seed & 0xFFFFu) / 32767.5f) - 1.0f;
+}
+
+void Push3DLightningBolt(const Vec3 &start, const Vec3 &end, int segs, float jitter,
+                         float width, uint32_t seed, const Vec3 &camPos,
+                         const Rgb &outerCol, const Rgb &coreCol, float alpha) {
+    Vec3 prev = start;
+    const uint8_t pr = FloatToByte(outerCol.r);
+    const uint8_t pg = FloatToByte(outerCol.g);
+    const uint8_t pb = FloatToByte(outerCol.b);
+    const uint8_t sr = FloatToByte(coreCol.r);
+    const uint8_t sg = FloatToByte(coreCol.g);
+    const uint8_t sb = FloatToByte(coreCol.b);
+    const uint8_t aOuter = FloatToByte(alpha * 0.82f);
+    const uint8_t aCore  = FloatToByte(alpha);
+
+    for (int s = 1; s <= segs; ++s) {
+        float u = (float)s / (float)segs;
+        Vec3 cur = {
+            start.x + (end.x - start.x) * u,
+            start.y + (end.y - start.y) * u,
+            start.z + (end.z - start.z) * u,
+        };
+        if (s < segs) {
+            float env = sinf(u * kPi);
+            cur.x += HashSigned(seed + (uint32_t)s * 31u + 1u) * jitter * env;
+            cur.y += HashSigned(seed + (uint32_t)s * 31u + 7u) * jitter * env;
+            cur.z += HashSigned(seed + (uint32_t)s * 31u + 19u) * jitter * env;
+        }
+        Push3DBeamSegment(prev, cur, width, camPos, pr, pg, pb, aOuter);
+        Push3DBeamSegment(prev, cur, width * 0.36f, camPos, sr, sg, sb, aCore);
+        prev = cur;
+    }
+}
+
+void RenderLightningAura(const PlayerFxSlot &slot, const Vec3 &camPos) {
+    const float sc = slot.scale;
+    const float t = slot.time;
+    // Snap lightning geometry ~14 times/sec for crisp electric crackle
+    const uint32_t tick = (uint32_t)(t * 14.0f);
+    const uint8_t pr = FloatToByte(slot.primary.r);
+    const uint8_t pg = FloatToByte(slot.primary.g);
+    const uint8_t pb = FloatToByte(slot.primary.b);
+
+    // Subtle electric charge ring under feet
+    float pulse = 0.72f + 0.28f * sinf(t * 21.0f);
+    PushFlatRing(slot.groundPos, 0.72f * sc, 0.055f * sc, 24, t * 2.2f, pr, pg, pb, FloatToByte(0.55f * pulse), true);
+
+    // 5 dynamic 3D electric arcs wrapping around the character's body (ankles -> torso -> shoulders -> head)
+    for (int b = 0; b < 5; ++b) {
+        uint32_t seed = tick * 197u + (uint32_t)b * 7919u + (uint32_t)slot.playerId * 13u;
+        float a0 = HashSigned(seed + 3u) * kPi;
+        float a1 = a0 + 0.9f + HashSigned(seed + 9u) * 0.9f;
+        float r0 = (0.34f + 0.24f * fabsf(HashSigned(seed + 17u))) * sc;
+        float r1 = (0.34f + 0.24f * fabsf(HashSigned(seed + 23u))) * sc;
+
+        float zLow  = slot.groundPos.z + (0.08f + 0.55f * fabsf(HashSigned(seed + 29u))) * sc;
+        float zHigh = slot.torsoPos.z  + (0.10f + 0.55f * fabsf(HashSigned(seed + 37u))) * sc;
+
+        Vec3 pStart = {slot.torsoPos.x + cosf(a0) * r0, slot.torsoPos.y + sinf(a0) * r0, zLow};
+        Vec3 pEnd   = {slot.torsoPos.x + cosf(a1) * r1, slot.torsoPos.y + sinf(a1) * r1, zHigh};
+        float boltAlpha = (b == 4) ? 0.65f : 0.92f;
+        Push3DLightningBolt(pStart, pEnd, 6, 0.22f * sc, 0.048f * sc, seed, camPos,
+                            slot.primary, slot.secondary, boltAlpha);
+    }
+}
+
+void RenderShadowPhantom(const PlayerFxSlot &slot, const Vec3 &camPos,
+                         const Vec3 &camRight, const Vec3 &camUp) {
+    const float sc = slot.scale;
+    const float t = slot.time;
+    const uint8_t pr = FloatToByte(slot.primary.r);
+    const uint8_t pg = FloatToByte(slot.primary.g);
+    const uint8_t pb = FloatToByte(slot.primary.b);
+    const uint8_t sr = FloatToByte(slot.secondary.r);
+    const uint8_t sg = FloatToByte(slot.secondary.g);
+    const uint8_t sb = FloatToByte(slot.secondary.b);
+
+    // Swirling abyssal shadow vortex under feet
+    float pulse = 0.80f + 0.20f * sinf(t * 4.2f);
+    PushFlatGlowDisc(slot.groundPos, 1.05f * sc, pr, pg, pb, FloatToByte(0.32f * pulse));
+    PushFlatRing(slot.groundPos, 0.88f * sc, 0.075f * sc, 24, -t * 1.4f, pr, pg, pb, FloatToByte(0.75f * pulse), true);
+    PushFlatRing(slot.groundPos, 0.54f * sc, 0.055f * sc, 18, t * 2.1f, sr, sg, sb, FloatToByte(0.68f * pulse), true);
+
+    // 4 orbiting phantom wisps spiraling around torso & shoulders
+    for (int i = 0; i < 4; ++i) {
+        float ang = t * (i % 2 == 0 ? 2.4f : -1.9f) + (kTwoPi * (float)i) / 4.0f;
+        float rad = (0.58f + 0.14f * sinf(t * 3.1f + (float)i)) * sc;
+        float zOff = sinf(t * 2.7f + (float)i * 1.57f) * 0.36f * sc;
+        Vec3 orb = {
+            slot.torsoPos.x + cosf(ang) * rad,
+            slot.torsoPos.y + sinf(ang) * rad,
+            slot.torsoPos.z + zOff,
+        };
+        float rOrb = 0.22f * sc;
+        const Vec3 rx = {camRight.x * rOrb, camRight.y * rOrb, camRight.z * rOrb};
+        const Vec3 uy = {camUp.x * rOrb, camUp.y * rOrb, camUp.z * rOrb};
+        Vec3 p0 = {orb.x - rx.x - uy.x, orb.y - rx.y - uy.y, orb.z - rx.z - uy.z};
+        Vec3 p1 = {orb.x + rx.x - uy.x, orb.y + rx.y - uy.y, orb.z + rx.z - uy.z};
+        Vec3 p2 = {orb.x + rx.x + uy.x, orb.y + rx.y + uy.y, orb.z + rx.z + uy.z};
+        Vec3 p3 = {orb.x - rx.x + uy.x, orb.y - rx.y + uy.y, orb.z - rx.z + uy.z};
+        bool isCrimson = (i % 2 == 1);
+        g_batch.PushQuad(p0, p1, p2, p3,
+                         isCrimson ? sr : pr, isCrimson ? sg : pg, isCrimson ? sb : pb, 210,
+                         isCrimson ? sr : pr, isCrimson ? sg : pg, isCrimson ? sb : pb, 210);
+
+        // Short trailing arc behind each orbiting phantom orb
+        float prevAng = ang - (i % 2 == 0 ? 0.55f : -0.55f);
+        Vec3 tail = {
+            slot.torsoPos.x + cosf(prevAng) * rad,
+            slot.torsoPos.y + sinf(prevAng) * rad,
+            slot.torsoPos.z + sinf(t * 2.7f - 0.35f + (float)i * 1.57f) * 0.36f * sc,
+        };
+        Push3DBeamSegment(orb, tail, 0.065f * sc, camPos,
+                          isCrimson ? sr : pr, isCrimson ? sg : pg, isCrimson ? sb : pb, 165);
+    }
+}
+
+void RenderGoldenVipCrown(const PlayerFxSlot &slot, const Vec3 &camPos,
+                          const Vec3 &camRight, const Vec3 &camUp) {
+    const float sc = slot.scale;
+    const float t = slot.time;
+    const float bob = sinf(t * 3.0f) * 0.035f * sc;
+    const Vec3 crownCenter = {slot.headPos.x, slot.headPos.y, slot.headPos.z + 0.30f * sc + bob};
+
+    const uint8_t pr = FloatToByte(slot.primary.r);
+    const uint8_t pg = FloatToByte(slot.primary.g);
+    const uint8_t pb = FloatToByte(slot.primary.b);
+    const uint8_t sr = FloatToByte(slot.secondary.r);
+    const uint8_t sg = FloatToByte(slot.secondary.g);
+    const uint8_t sb = FloatToByte(slot.secondary.b);
+
+    // 1. Floating Golden Royal Halo Band
+    const float crownR = 0.24f * sc;
+    const int segs = 20;
+    for (int i = 0; i < segs; ++i) {
+        float a0 = t * 1.1f + (kTwoPi * (float)i) / (float)segs;
+        float a1 = t * 1.1f + (kTwoPi * (float)(i + 1)) / (float)segs;
+        Vec3 p0 = {crownCenter.x + cosf(a0) * crownR, crownCenter.y + sinf(a0) * crownR, crownCenter.z};
+        Vec3 p1 = {crownCenter.x + cosf(a1) * crownR, crownCenter.y + sinf(a1) * crownR, crownCenter.z};
+        Push3DBeamSegment(p0, p1, 0.030f * sc, camPos, pr, pg, pb, 225);
+        Push3DBeamSegment(p0, p1, 0.013f * sc, camPos, sr, sg, sb, 235);
+    }
+
+    // 2. 5 Royal Crown Peaks + Shimmering Starlight Jewels at the tips
+    const int peaks = 5;
+    for (int i = 0; i < peaks; ++i) {
+        float aMid = t * 1.1f + (kTwoPi * (float)i) / (float)peaks;
+        float aL = aMid - (kPi / (float)peaks) * 0.72f;
+        float aR = aMid + (kPi / (float)peaks) * 0.72f;
+        Vec3 baseL = {crownCenter.x + cosf(aL) * crownR, crownCenter.y + sinf(aL) * crownR, crownCenter.z};
+        Vec3 baseR = {crownCenter.x + cosf(aR) * crownR, crownCenter.y + sinf(aR) * crownR, crownCenter.z};
+        Vec3 tip   = {crownCenter.x + cosf(aMid) * (crownR * 1.08f),
+                      crownCenter.y + sinf(aMid) * (crownR * 1.08f),
+                      crownCenter.z + 0.14f * sc};
+
+        Push3DBeamSegment(baseL, tip, 0.024f * sc, camPos, pr, pg, pb, 220);
+        Push3DBeamSegment(baseR, tip, 0.024f * sc, camPos, pr, pg, pb, 220);
+
+        // Glowing jewel billboard at each crown tip
+        float jRad = (0.065f + 0.015f * sinf(t * 7.0f + (float)i * 1.2f)) * sc;
+        const Vec3 rx = {camRight.x * jRad, camRight.y * jRad, camRight.z * jRad};
+        const Vec3 uy = {camUp.x * jRad, camUp.y * jRad, camUp.z * jRad};
+        Vec3 q0 = {tip.x - rx.x - uy.x, tip.y - rx.y - uy.y, tip.z - rx.z - uy.z};
+        Vec3 q1 = {tip.x + rx.x - uy.x, tip.y + rx.y - uy.y, tip.z + rx.z - uy.z};
+        Vec3 q2 = {tip.x + rx.x + uy.x, tip.y + rx.y + uy.y, tip.z + rx.z + uy.z};
+        Vec3 q3 = {tip.x - rx.x + uy.x, tip.y - rx.y + uy.y, tip.z - rx.z + uy.z};
+        g_batch.PushQuad(q0, q1, q2, q3, 255, 250, 220, 240, 255, 250, 220, 240);
+    }
+
+    // 3. Soft royal gold aura ring on the ground
+    float pulse = 0.85f + 0.15f * sinf(t * 2.8f);
+    PushFlatRing(slot.groundPos, 0.78f * sc, 0.060f * sc, 28, t * 0.6f, pr, pg, pb, FloatToByte(0.65f * pulse), false);
+    PushFlatGlowDisc(slot.groundPos, 0.90f * sc, pr, pg, pb, FloatToByte(0.22f * pulse));
+}
+
 void RenderGroundMark(const GroundMark &m) {
     float u = Clamp01(m.age / m.maxLife);
     float fade = (u < 0.12f) ? (u / 0.12f) : Clamp01(1.0f - (u - 0.12f) / 0.88f);
@@ -884,6 +1235,26 @@ void RenderGroundMark(const GroundMark &m) {
             float rad = m.radius * (0.85f + 0.25f * u);
             PushFlatRing(m.pos, rad, 0.055f, 16, m.yaw + u * 1.4f, pr, pg, pb, FloatToByte(fade * 0.78f), true);
             PushFlatPolygon(m.pos, rad * 0.82f, 0.022f, 3, m.yaw - u * 1.2f, sr, sg, sb, FloatToByte(fade * 0.75f));
+            break;
+        }
+        case GroundMarkKind::ShockwaveRing: {
+            float rad = m.radius * (0.45f + 1.05f * u);
+            PushFlatRing(m.pos, rad, 0.085f, 20, m.yaw + u * 2.0f, pr, pg, pb, FloatToByte(fade * 0.92f), false);
+            PushFlatRing(m.pos, rad * 0.68f, 0.045f, 12, m.yaw - u * 3.0f, sr, sg, sb, FloatToByte(fade * 0.85f), true);
+            break;
+        }
+        case GroundMarkKind::VoidVortex: {
+            float rad = m.radius * (0.75f + 0.45f * u);
+            PushFlatGlowDisc(m.pos, rad * 0.95f, pr, pg, pb, FloatToByte(fade * 0.44f));
+            PushFlatRing(m.pos, rad, 0.075f, 18, m.yaw - u * 2.4f, pr, pg, pb, FloatToByte(fade * 0.82f), true);
+            PushFlatRing(m.pos, rad * 0.62f, 0.050f, 14, m.yaw + u * 3.1f, sr, sg, sb, FloatToByte(fade * 0.76f), true);
+            break;
+        }
+        case GroundMarkKind::GoldenCrest: {
+            float rad = m.radius * (0.70f + 0.55f * u);
+            PushFlatGlowDisc(m.pos, rad * 0.85f, pr, pg, pb, FloatToByte(fade * 0.36f));
+            PushFlatRing(m.pos, rad, 0.070f, 24, m.yaw + u * 0.7f, pr, pg, pb, FloatToByte(fade * 0.88f), false);
+            PushFlatPolygon(m.pos, rad * 0.78f, 0.024f, 4, m.yaw + u * 0.9f, sr, sg, sb, FloatToByte(fade * 0.80f));
             break;
         }
         case GroundMarkKind::NeonRing:
@@ -1010,7 +1381,7 @@ void OnFashionFxPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) 
             readU32(sRgb);
             readF32(scale);
             readU8(flags);
-            if (styleU8 > (uint8_t)Style::RainbowTrail) styleU8 = 0;
+            if (styleU8 > (uint8_t)Style::GoldenVip) styleU8 = 0;
             SetPlayerFx(normalizePid(pid), (Style)styleU8, pRgb, sRgb, scale, flags);
             break;
         }
@@ -1053,9 +1424,9 @@ void Update(float dtSeconds) {
         slot.movingThisFrame = false;
 
         CPed *ped = ResolvePed(slot.playerId);
-        Vec3 leftFoot{}, rightFoot{}, waist{}, ground{};
+        Vec3 leftFoot{}, rightFoot{}, waist{}, torso{}, head{}, ground{};
         float yaw = 0.0f;
-        if (!GetPedTrackPoints(ped, leftFoot, rightFoot, waist, ground, yaw)) {
+        if (!GetPedTrackPoints(ped, leftFoot, rightFoot, waist, torso, head, ground, yaw)) {
             slot.hasLastPos = false;
             continue;
         }
@@ -1071,6 +1442,8 @@ void Update(float dtSeconds) {
 
         slot.visibleThisFrame = true;
         slot.groundPos = ground;
+        slot.torsoPos = torso;
+        slot.headPos = head;
         slot.pedYaw = yaw;
 
         float moved = 0.0f;
@@ -1092,18 +1465,23 @@ void Update(float dtSeconds) {
         slot.speed = moved / dtSeconds;
         slot.movingThisFrame = (slot.speed > 0.35f);
 
-        // Ribbon emission for trail-based styles (NeonRibbon, RainbowTrail, IceFootsteps, SakuraFootsteps)
+        // Ribbon emission for trail-based styles
         const bool hasFootRibbons =
             (slot.style == Style::NeonRibbon ||
              slot.style == Style::RainbowTrail ||
              slot.style == Style::IceFootsteps ||
-             slot.style == Style::SakuraFootsteps);
+             slot.style == Style::SakuraFootsteps ||
+             slot.style == Style::ShadowPhantom ||
+             slot.style == Style::GoldenVip);
 
         if (hasFootRibbons && slot.movingThisFrame) {
             slot.leftRibbon.sampleAccum += dtSeconds;
             if (slot.leftRibbon.sampleAccum >= 0.022f) {
                 slot.leftRibbon.sampleAccum = 0.0f;
-                float ribbonLife = (slot.style == Style::NeonRibbon || slot.style == Style::RainbowTrail) ? 0.62f : 0.42f;
+                float ribbonLife = (slot.style == Style::NeonRibbon ||
+                                    slot.style == Style::RainbowTrail ||
+                                    slot.style == Style::ShadowPhantom ||
+                                    slot.style == Style::GoldenVip) ? 0.65f : 0.42f;
                 Rgb lCol = slot.primary;
                 Rgb rCol = slot.secondary;
                 if (slot.style == Style::RainbowTrail) {
@@ -1113,12 +1491,19 @@ void Update(float dtSeconds) {
                 slot.leftRibbon.Push(leftFoot, ribbonLife, lCol);
                 slot.rightRibbon.Push(rightFoot, ribbonLife, rCol);
 
-                // Extra sleek waist speed-stream when sprinting with Neon / Rainbow trail
-                if ((slot.style == Style::NeonRibbon || slot.style == Style::RainbowTrail) && slot.speed > 3.2f) {
+                // Extra sleek waist speed-stream / golden carpet / phantom shadow ribbon
+                const bool wantCore =
+                    ((slot.style == Style::NeonRibbon || slot.style == Style::RainbowTrail) && slot.speed > 3.2f) ||
+                    (slot.style == Style::ShadowPhantom && slot.speed > 1.2f) ||
+                    (slot.style == Style::GoldenVip && slot.speed > 1.2f);
+                if (wantCore) {
                     Rgb cCol = (slot.style == Style::RainbowTrail)
                                    ? HsvToRgb(slot.time * 0.55f + 0.66f, 0.92f, 1.0f)
                                    : LerpRgb(slot.primary, slot.secondary, 0.5f);
-                    slot.coreRibbon.Push(waist, 0.45f, cCol);
+                    Vec3 corePt = (slot.style == Style::GoldenVip)
+                                      ? Vec3{ground.x, ground.y, ground.z + 0.06f}
+                                      : waist;
+                    slot.coreRibbon.Push(corePt, 0.52f, cCol);
                 }
             }
         }
@@ -1254,35 +1639,45 @@ void Render3D() {
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)glowRaster);
 
-    // 1. Live Ground Rune Circles (under active GroundRune players)
+    // 1. Live Per-Player 3D Auras (GroundRune, LightningAura, ShadowPhantom, GoldenVip)
     for (int i = 0; i < kMaxActivePlayers; ++i) {
         const PlayerFxSlot &slot = g_slots[i];
         if (!slot.active || !slot.visibleThisFrame) continue;
+        if ((slot.flags & kFlagMoveOnly) != 0 && !slot.movingThisFrame) continue;
+        if (!isInFront(slot.groundPos, 2.5f)) continue;
+
         if (slot.style == Style::GroundRune) {
-            if ((slot.flags & kFlagMoveOnly) != 0 && !slot.movingThisFrame) continue;
-            if (isInFront(slot.groundPos, 2.2f)) {
-                RenderGroundRuneCircle(slot);
-            }
+            RenderGroundRuneCircle(slot);
+        } else if (slot.style == Style::LightningAura) {
+            RenderLightningAura(slot, camPos);
+        } else if (slot.style == Style::ShadowPhantom) {
+            RenderShadowPhantom(slot, camPos, camRight, camUp);
+        } else if (slot.style == Style::GoldenVip) {
+            RenderGoldenVipCrown(slot, camPos, camRight, camUp);
         }
     }
 
-    // 2. Fading Ground Footstep Marks (lava rings, frost stars, sakura blooms, neon rings, mini runes)
+    // 2. Fading Ground Footstep Marks
     for (int i = 0; i < kMaxGroundMarks; ++i) {
         const GroundMark &m = g_marks[i];
         if (!m.alive || !isInFront(m.pos, m.radius + 0.5f)) continue;
         RenderGroundMark(m);
     }
 
-    // 3. Smooth Energy Ribbons (NeonRibbon, RainbowTrail, subtle Ice/Sakura trails)
+    // 3. Smooth Energy Ribbons
     for (int i = 0; i < kMaxActivePlayers; ++i) {
         const PlayerFxSlot &slot = g_slots[i];
         if (!slot.active) continue;
-        const bool isNeon = (slot.style == Style::NeonRibbon || slot.style == Style::RainbowTrail);
-        const float footWidth = (isNeon ? 0.14f : 0.085f) * slot.scale;
+        const bool isNeon = (slot.style == Style::NeonRibbon ||
+                             slot.style == Style::RainbowTrail ||
+                             slot.style == Style::GoldenVip);
+        const bool hasCore = (isNeon || slot.style == Style::ShadowPhantom);
+        const float footWidth = (isNeon ? 0.14f : (slot.style == Style::ShadowPhantom ? 0.13f : 0.085f)) * slot.scale;
         RenderRibbonStrip(slot.leftRibbon, footWidth, camPos, isNeon);
         RenderRibbonStrip(slot.rightRibbon, footWidth, camPos, isNeon);
-        if (isNeon) {
-            RenderRibbonStrip(slot.coreRibbon, 0.20f * slot.scale, camPos, true);
+        if (hasCore) {
+            float coreW = (slot.style == Style::GoldenVip ? 0.28f : 0.20f) * slot.scale;
+            RenderRibbonStrip(slot.coreRibbon, coreW, camPos, isNeon);
         }
     }
 
