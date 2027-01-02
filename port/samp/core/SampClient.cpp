@@ -3,6 +3,7 @@
 #include "samp_engine_hooks.h"
 #include "../reallife/FireworkSystem.h"
 #include "../reallife/FashionFxSystem.h"
+#include "../reallife/WeaponSkinSystem.h"
 #include "../reallife/CinematicCam.h"
 
 #include <ctype.h>
@@ -2718,6 +2719,48 @@ static void SendChatOrCommand(const char *text) {
         SampOverlay::AddChatMessage(0x66F0FFFF, msg);
         return;
     }
+    if (strncasecmp(text, "/wskintest", 10) == 0 && (text[10] == '\0' || text[10] == ' ')) {
+        const char *arg = text + 10;
+        while (*arg == ' ') ++arg;
+        CPlayerPed *ped = FindPlayerPed(-1);
+        int wid = ped ? (int)ped->GetWeapon()->GetWeaponType() : 0;
+        if (wid <= 0 || wid >= WeaponSkinSystem::kMaxWeaponId) {
+            SampOverlay::AddChatMessage(0xFF9966FF, "-> Hold a weapon in your hand first, then use /wskintest [gold|red|cyan|purple|pink|green|white|off|RRGGBB]");
+            return;
+        }
+        if (arg[0] == '\0' || strcasecmp(arg, "help") == 0) {
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Weapon skin preview: /wskintest [gold|red|cyan|purple|pink|green|white|off|RRGGBB]");
+            return;
+        }
+        if (strcasecmp(arg, "off") == 0 || strcasecmp(arg, "reset") == 0) {
+            WeaponSkinSystem::ClearWeaponSkin(0xFFFF, (uint8_t)wid);
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Weapon skin cleared for current weapon.");
+            return;
+        }
+        uint32_t rgba = 0xFBBF24FFu;
+        const char *label = "Custom";
+        if (strcasecmp(arg, "gold") == 0)        { rgba = 0xFBBF24FFu; label = "24K Gold"; }
+        else if (strcasecmp(arg, "red") == 0)    { rgba = 0xEF4444FFu; label = "Crimson Blaze"; }
+        else if (strcasecmp(arg, "cyan") == 0)   { rgba = 0x22D3EEFFu; label = "Cyber Cyan"; }
+        else if (strcasecmp(arg, "purple") == 0) { rgba = 0xA855F7FFu; label = "Hyperion Violet"; }
+        else if (strcasecmp(arg, "pink") == 0)   { rgba = 0xFF4DA6FFu; label = "Neon Pink"; }
+        else if (strcasecmp(arg, "green") == 0)  { rgba = 0x10B981FFu; label = "Emerald Ronin"; }
+        else if (strcasecmp(arg, "white") == 0)  { rgba = 0xE2E8F0FFu; label = "Glacier White"; }
+        else {
+            const char *hx = (arg[0] == '#') ? arg + 1 : arg;
+            uint32_t rgb = (uint32_t)strtoul(hx, nullptr, 16) & 0x00FFFFFFu;
+            rgba = (rgb << 8) | 0xFFu;
+        }
+        WeaponSkinSystem::WeaponSkinEntry e{};
+        e.active = true;
+        e.flags = WeaponSkinSystem::kFlagColor;
+        e.colorRGBA = rgba;
+        WeaponSkinSystem::SetWeaponSkin(0xFFFF, (uint8_t)wid, e);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "-> Applied weapon skin '%s' to weapon ID %d (use /wskintest off to clear)", label, wid);
+        SampOverlay::AddChatMessage(0xFFD966FF, msg);
+        return;
+    }
     if (strncasecmp(text, "/debug", 6) == 0 && (text[6] == '\0' || text[6] == ' ')) {
         bool on = SampOverlay::ToggleDebugHud();
         SampOverlay::AddChatMessage(0xA9C4E4FF, on ? "-> Debug HUD: ON" : "-> Debug HUD: OFF");
@@ -2823,6 +2866,7 @@ static void RPC_OnServerQuit(RPCParameters *params) {
     SampWorldPools::OnServerQuit(playerId);
     RealLifeProtocols::OnRemotePlayerQuit(playerId);
     FashionFxSystem::OnRemotePlayerQuit(playerId);
+    WeaponSkinSystem::OnRemotePlayerQuit(playerId);
 }
 
 static void RPC_OnWorldPlayerAdd(RPCParameters *params) {
@@ -3180,6 +3224,7 @@ static void RPC_OnGameModeRestart(RPCParameters *) {
     RealLifeProtocols::ResetAll();
     FireworkSystem::ResetAll();
     FashionFxSystem::ResetAll();
+    WeaponSkinSystem::ResetAll();
     CinematicCam::Reset();
     SampHook_SetGravity(0.008f);
     SampHook_SetUseCJWalk(false);
@@ -4677,6 +4722,9 @@ static void OnGameProcess() {
             case 222:
                 RealLifeProtocols::OnVoicePacket(pkt->data, pkt->length);
                 break;
+            case 248:
+                WeaponSkinSystem::OnWeaponSkinPacket(pkt->data, pkt->length, g_localPlayerId);
+                break;
             case 249:
                 FireworkSystem::OnFestivalPacket(pkt->data, pkt->length, g_localPlayerId);
                 break;
@@ -4966,6 +5014,7 @@ static void OnGameShutdown() {
     RealLifeProtocols::ResetAll();
     FireworkSystem::Shutdown();
     FashionFxSystem::Shutdown();
+    WeaponSkinSystem::Shutdown();
     if (g_rakClient) {
         g_rakClient->Disconnect(0);
         RakNetworkFactory::DestroyRakClientInterface(g_rakClient);
@@ -5005,6 +5054,7 @@ void RegisterClientHooks() {
     h.on_render_radar_gang_overlay = SampWorldPools::RenderGangZones;
     h.on_render_ped = OnRenderPed;
     h.on_render_ped_shadow = OnRenderPedShadow;
+    h.on_render_weapon = WeaponSkinSystem::OnRenderWeapon;
     h.on_pre_render_object = SampWorldPools::OnPreRenderObject;
     h.on_post_render_object = SampWorldPools::OnPostRenderObject;
     h.on_touch_event = OnTouchEvent;

@@ -121,6 +121,10 @@ bool SampHook_OnRenderPed(void *ped) {
     return g_hooks.on_render_ped ? g_hooks.on_render_ped(ped) : false;
 }
 
+bool SampHook_OnRenderWeapon(void *ped, void *weaponClump, void *weaponMatrix) {
+    return g_hooks.on_render_weapon ? g_hooks.on_render_weapon(ped, weaponClump, weaponMatrix) : false;
+}
+
 bool SampHook_OnRenderPedShadow(void *ped) {
     return g_hooks.on_render_ped_shadow ? g_hooks.on_render_ped_shadow(ped) : false;
 }

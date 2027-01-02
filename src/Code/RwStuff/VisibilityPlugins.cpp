@@ -22,6 +22,9 @@
 #include "../../RWMBR/SDK/src/plcore/bavector.h"
 #include "../../RWMBR/SDK/world/bamateri.h"
 #include "../../RWMBR/SDK/world/pipe/p2/mbr/openglpipe.h"
+#ifdef SAMP_BUILD
+#include "samp_engine_hooks.h"
+#endif
 
 // the sorted lists' sizes and the distance of their tail entry; names ours, not the original's (unconfirmed)
 #define NUM_ALPHA_LIST_ENTRIES 20
@@ -243,6 +246,9 @@ void CVisibilityPlugins::RenderWeaponPedsForPC()
 
         pPed->SetGunFlashAlpha(false);
         RwFrameUpdateObjects(pWeaponFrame);
+#ifdef SAMP_BUILD
+        if (!SampHook_OnRenderWeapon(pPed, pPed->m_pWeaponClump, pWeaponMatrix))
+#endif
         RpClumpRender(pPed->m_pWeaponClump);
 
         if (CWeaponInfo::GetWeaponInfo(pPed->GetWeapon()->GetWeaponType(), pPed->GetWeaponSkill())
@@ -260,6 +266,9 @@ void CVisibilityPlugins::RenderWeaponPedsForPC()
 
             pPed->SetGunFlashAlpha(true);
             RwFrameUpdateObjects(pWeaponFrame);
+#ifdef SAMP_BUILD
+            if (!SampHook_OnRenderWeapon(pPed, pPed->m_pWeaponClump, pWeaponMatrix))
+#endif
             RpClumpRender(pPed->m_pWeaponClump);
         }
 
