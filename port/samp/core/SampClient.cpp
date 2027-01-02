@@ -2,6 +2,7 @@
 #include "SampRpcWorld.h"
 #include "samp_engine_hooks.h"
 #include "../reallife/FireworkSystem.h"
+#include "../reallife/FashionFxSystem.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -2588,6 +2589,61 @@ static void SendChatOrCommand(const char *text) {
         SampOverlay::AddChatMessage(0xFFD966FF, msg);
         return;
     }
+    const bool localPreviewFx =
+        (strncasecmp(text, "/fxtest", 7) == 0 && (text[7] == '\0' || text[7] == ' ')) ||
+        (!g_connected && strncasecmp(text, "/fx", 3) == 0 && (text[3] == '\0' || text[3] == ' '));
+    if (localPreviewFx) {
+        const char *arg = text + (strncasecmp(text, "/fxtest", 7) == 0 ? 7 : 3);
+        while (*arg == ' ') ++arg;
+
+        FashionFxSystem::Style st = FashionFxSystem::Style::None;
+        const char *label = nullptr;
+        uint32_t customHex = 0;
+
+        char token[32] = {};
+        char colorTok[32] = {};
+        sscanf(arg, "%31s %31s", token, colorTok);
+        if (colorTok[0] != '\0') {
+            const char *hexStart = (colorTok[0] == '#') ? colorTok + 1 : colorTok;
+            customHex = (uint32_t)strtoul(hexStart, nullptr, 16) & 0x00FFFFFFu;
+        }
+
+        if (token[0] == '\0' || strcasecmp(token, "help") == 0) {
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|off] [RRGGBB]");
+            return;
+        } else if (strcasecmp(token, "off") == 0 || strcasecmp(token, "stop") == 0 || strcmp(token, "0") == 0) {
+            FashionFxSystem::ClearPlayerFx(0xFFFF);
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX: OFF");
+            return;
+        } else if (strncasecmp(token, "neon", 4) == 0 || strcmp(token, "1") == 0) {
+            st = FashionFxSystem::Style::NeonRibbon;
+            label = "Neon Cyber Ribbon Trail";
+        } else if (strncasecmp(token, "fire", 4) == 0 || strcmp(token, "2") == 0) {
+            st = FashionFxSystem::Style::FireFootsteps;
+            label = "Inferno Flame Footsteps";
+        } else if (strncasecmp(token, "ice", 3) == 0 || strncasecmp(token, "frost", 5) == 0 || strcmp(token, "3") == 0) {
+            st = FashionFxSystem::Style::IceFootsteps;
+            label = "Frost Crystal Footsteps";
+        } else if (strncasecmp(token, "sakura", 6) == 0 || strncasecmp(token, "petal", 5) == 0 || strcmp(token, "4") == 0) {
+            st = FashionFxSystem::Style::SakuraFootsteps;
+            label = "Sakura Blossom Footsteps";
+        } else if (strncasecmp(token, "rune", 4) == 0 || strncasecmp(token, "magic", 5) == 0 || strcmp(token, "5") == 0) {
+            st = FashionFxSystem::Style::GroundRune;
+            label = "Arcane Ground Magic Circle";
+        } else if (strncasecmp(token, "rain", 4) == 0 || strncasecmp(token, "prism", 5) == 0 || strcmp(token, "6") == 0) {
+            st = FashionFxSystem::Style::RainbowTrail;
+            label = "Prismatic Rainbow Trail";
+        } else {
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|off] [RRGGBB]");
+            return;
+        }
+
+        FashionFxSystem::SetPlayerFx(0xFFFF, st, customHex, 0, 1.0f, 0);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "-> Fashion FX enabled: %s (use /fxtest off to clear)", label);
+        SampOverlay::AddChatMessage(0x66F0FFFF, msg);
+        return;
+    }
     if (strncasecmp(text, "/debug", 6) == 0 && (text[6] == '\0' || text[6] == ' ')) {
         bool on = SampOverlay::ToggleDebugHud();
         SampOverlay::AddChatMessage(0xA9C4E4FF, on ? "-> Debug HUD: ON" : "-> Debug HUD: OFF");
@@ -2692,6 +2748,7 @@ static void RPC_OnServerQuit(RPCParameters *params) {
     bs.Read(reason);
     SampWorldPools::OnServerQuit(playerId);
     RealLifeProtocols::OnRemotePlayerQuit(playerId);
+    FashionFxSystem::OnRemotePlayerQuit(playerId);
 }
 
 static void RPC_OnWorldPlayerAdd(RPCParameters *params) {
@@ -3048,6 +3105,7 @@ static void RPC_OnGameModeRestart(RPCParameters *) {
     SampWorldPools::ResetAll();
     RealLifeProtocols::ResetAll();
     FireworkSystem::ResetAll();
+    FashionFxSystem::ResetAll();
     SampHook_SetGravity(0.008f);
     SampHook_SetUseCJWalk(false);
     g_spawned = false;
@@ -4397,6 +4455,7 @@ static void OnGameProcess() {
         if (s_lastFwMs != 0) {
             float dt = (float)(fwNow - s_lastFwMs) * 0.001f;
             FireworkSystem::Update(dt);
+            FashionFxSystem::Update(dt);
         }
         s_lastFwMs = fwNow;
     }
@@ -4544,6 +4603,9 @@ static void OnGameProcess() {
                 break;
             case 249:
                 FireworkSystem::OnFestivalPacket(pkt->data, pkt->length, g_localPlayerId);
+                break;
+            case 250:
+                FashionFxSystem::OnFashionFxPacket(pkt->data, pkt->length, g_localPlayerId);
                 break;
             case 251:
                 HandleLauncherAuthChallenge(pkt);
@@ -4729,6 +4791,7 @@ static void OnGameProcess() {
     stats.remotePlayers = SampWorldPools::GetStreamedPlayerCount();
     stats.vehicles = SampWorldPools::GetVehicleCount();
     stats.objects = SampWorldPools::GetObjectCount();
+    stats.money = CWorld::Players[0].Score;
     if (CPlayerPed *ped = GetLocalPed()) {
         CVector p = ped->GetPosition();
         stats.posX = p.x;
@@ -4802,6 +4865,7 @@ static void OnRenderWorld() {
     SampWorldPools::Render3D();
     RealLifeProtocols::Render3D();
     FireworkSystem::Render3D();
+    FashionFxSystem::Render3D();
 }
 
 static void OnRender2D() {
@@ -4825,6 +4889,7 @@ static void OnGameShutdown() {
     SampWorldPools::ResetAll();
     RealLifeProtocols::ResetAll();
     FireworkSystem::Shutdown();
+    FashionFxSystem::Shutdown();
     if (g_rakClient) {
         g_rakClient->Disconnect(0);
         RakNetworkFactory::DestroyRakClientInterface(g_rakClient);

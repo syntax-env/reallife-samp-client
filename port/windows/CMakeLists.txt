@@ -75,6 +75,7 @@ add_executable(gtasa
   "${ROOT}/port/samp/ui/Minimap3D.cpp"
   "${ROOT}/port/samp/reallife/RealLifeProtocols.cpp"
   "${ROOT}/port/samp/reallife/FireworkSystem.cpp"
+  "${ROOT}/port/samp/reallife/FashionFxSystem.cpp"
   "${ROOT}/port/samp/reallife/ClientIntegrity.cpp"
   "${ROOT}/port/samp/reallife/ImgCrypto.cpp"
   "${ROOT}/port/samp/reallife/OutfitSystem.cpp"
