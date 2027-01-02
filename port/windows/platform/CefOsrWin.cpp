@@ -27,6 +27,7 @@
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_request_handler_capi.h"
 
 #include "Code/Renderer/sprite2d.h"
 #include "RWMBR/SDK/driver/mbr/baintogl.h"
@@ -61,6 +62,8 @@ std::atomic<bool> g_visible{true};
 std::atomic<bool> g_focused{false};
 std::atomic<bool> g_closing{false};
 std::atomic<bool> g_closed{false};
+std::atomic<bool> g_needReloadHost{false};
+DWORD g_lastReloadTick = 0;
 std::atomic<int> g_viewW{1920};
 std::atomic<int> g_viewH{1080};
 
@@ -589,6 +592,32 @@ static void CEF_CALLBACK LoadOnLoadEnd(cef_load_handler_t *, cef_browser_t *brow
     }
 }
 
+static void CEF_CALLBACK LoadOnLoadError(cef_load_handler_t *, cef_browser_t *,
+                                         cef_frame_t *frame, cef_errorcode_t errorCode,
+                                         const cef_string_t *, const cef_string_t *failedUrl) {
+    if (errorCode == ERR_ABORTED) return;
+    if (frame && frame->is_main(frame)) {
+        std::string u = (failedUrl && failedUrl->str) ? WideToUtf8(reinterpret_cast<const wchar_t *>(failedUrl->str)) : "";
+        char buf[384];
+        snprintf(buf, sizeof(buf), "Main-frame load error (%d) on '%s' -> scheduling auto-reload", (int)errorCode, u.c_str());
+        printf("[GTASA-Win] CEF %s\n", buf);
+        OmpCefHandshake::LogDiagnostic("CefOsr", buf);
+        g_needReloadHost.store(true, std::memory_order_release);
+    }
+}
+
+static void CEF_CALLBACK RequestOnRenderProcessTerminated(cef_request_handler_t *, cef_browser_t *,
+                                                          cef_termination_status_t status,
+                                                          int error_code,
+                                                          const cef_string_t *) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "Renderer process terminated (status=%d err=%d) -> auto-reloading CEF host",
+             (int)status, error_code);
+    printf("[GTASA-Win] CEF %s\n", buf);
+    OmpCefHandshake::LogDiagnostic("CefOsr", buf);
+    g_needReloadHost.store(true, std::memory_order_release);
+}
+
 static int CEF_CALLBACK DisplayOnConsoleMessage(cef_display_handler_t *, cef_browser_t *,
                                               cef_log_severity_t level,
                                               const cef_string_t *message,
@@ -611,6 +640,7 @@ cef_life_span_handler_t g_lifeSpan;
 cef_render_handler_t g_renderHandler;
 cef_load_handler_t g_loadHandler;
 cef_display_handler_t g_displayHandler;
+cef_request_handler_t g_requestHandler;
 
 static cef_life_span_handler_t *CEF_CALLBACK ClientGetLifeSpanHandler(cef_client_t *) {
     return &g_lifeSpan;
@@ -623,6 +653,9 @@ static cef_load_handler_t *CEF_CALLBACK ClientGetLoadHandler(cef_client_t *) {
 }
 static cef_display_handler_t *CEF_CALLBACK ClientGetDisplayHandler(cef_client_t *) {
     return &g_displayHandler;
+}
+static cef_request_handler_t *CEF_CALLBACK ClientGetRequestHandler(cef_client_t *) {
+    return &g_requestHandler;
 }
 
 static RwRaster *EnsurePlaceholderRaster(RwRaster *&raster, std::atomic<const void *> &rqTexOut) {
@@ -794,15 +827,20 @@ bool Init(HWND parentHwnd, int width, int height) {
 
     InitStaticBase(g_loadHandler);
     g_loadHandler.on_load_end = LoadOnLoadEnd;
+    g_loadHandler.on_load_error = LoadOnLoadError;
 
     InitStaticBase(g_displayHandler);
     g_displayHandler.on_console_message = DisplayOnConsoleMessage;
+
+    InitStaticBase(g_requestHandler);
+    g_requestHandler.on_render_process_terminated = RequestOnRenderProcessTerminated;
 
     InitStaticBase(g_client);
     g_client.get_life_span_handler = ClientGetLifeSpanHandler;
     g_client.get_render_handler = ClientGetRenderHandler;
     g_client.get_load_handler = ClientGetLoadHandler;
     g_client.get_display_handler = ClientGetDisplayHandler;
+    g_client.get_request_handler = ClientGetRequestHandler;
 
     wchar_t tempDirW[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tempDirW);
@@ -879,6 +917,20 @@ bool IsActive() {
 
 void Tick() {
     if (!g_active.load(std::memory_order_acquire) || g_closing.load(std::memory_order_relaxed)) return;
+
+    // Self-heal if Chromium main-frame failed to load, renderer crashed, or JS poll stalled
+    DWORD nowTick = GetTickCount();
+    if (g_needReloadHost.load(std::memory_order_acquire) && (nowTick - g_lastReloadTick >= 1500)) {
+        g_needReloadHost.store(false, std::memory_order_release);
+        g_lastReloadTick = nowTick;
+        g_navigatedUrl.clear();
+    } else if (!g_navigatedUrl.empty() && OmpCefHandshake::IsHttpPollStalled() &&
+               (nowTick - g_lastReloadTick >= 8000)) {
+        g_lastReloadTick = nowTick;
+        OmpCefHandshake::LogDiagnostic("CefOsr", "HTTP poll stalled -> auto-reloading CEF host");
+        g_navigatedUrl.clear();
+    }
+
     NavigateIfReady();
     bool wantFocus = g_visible.load(std::memory_order_relaxed) &&
                      !OmpCefHandshake::IsGameMenuActive() &&

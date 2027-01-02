@@ -3,6 +3,7 @@
 #include "samp_engine_hooks.h"
 #include "../reallife/FireworkSystem.h"
 #include "../reallife/FashionFxSystem.h"
+#include "../reallife/CinematicCam.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -1538,9 +1539,12 @@ static void OnBulletImpact(void *hitEntityPtr, int weaponId,
     RealLifeProtocols::AddBulletTracer(ox, oy, oz, hx, hy, hz, 0xFFDD55FF);
 }
 
-// FiveM-style 2-hit knife combat state (cross-platform: PC LMB + Mobile normal Attack button)
+// FiveM-style 2-hit knife combat + lunge-step + backstab state (cross-platform: PC + Mobile)
 static bool g_prevKnifeAttackHeld = false;
 static uint32_t g_lastKnifeStabMs = 0;
+static uint32_t g_pendingKnifeHitMs = 0;
+static uint16_t g_pendingKnifeTargetId = 0xFFFF;
+static bool g_pendingKnifeBackstab = false;
 static uint8_t g_knifeComboToggle = 0;
 static uint32_t g_lastLocalMeleeGiveMs = 0;
 static uint32_t g_pendingMeleeApexMs = 0;
@@ -1660,17 +1664,61 @@ static void OnRemoteMeleeHitLocal(uint16_t attackerId, uint8_t weaponId) {
 static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     if (!g_rakClient || !g_connected || !g_spawned || g_wasDead) {
         g_prevKnifeAttackHeld = false;
+        g_pendingKnifeHitMs = 0;
+        g_pendingKnifeTargetId = 0xFFFF;
+        g_pendingKnifeBackstab = false;
         return;
     }
     CPlayerPed *ped = GetLocalPed();
     if (!ped || ped->m_nHealth <= 0.0f || ped->m_nPedFlags.bInVehicle || ped->m_nPedFlags.bIsDucking) {
         g_prevKnifeAttackHeld = false;
+        g_pendingKnifeHitMs = 0;
+        g_pendingKnifeTargetId = 0xFFFF;
+        g_pendingKnifeBackstab = false;
         return;
     }
     CWeapon *wpn = ped->GetWeapon();
     if (!wpn || wpn->m_eWeaponType != WEAPONTYPE_KNIFE) {
         g_prevKnifeAttackHeld = false;
+        g_pendingKnifeHitMs = 0;
+        g_pendingKnifeTargetId = 0xFFFF;
+        g_pendingKnifeBackstab = false;
         return;
+    }
+
+    // Deliver delayed knife hit only at the blade-thrust apex (~135ms / ~150ms backstab)
+    // and only if the lunge actually brought the blade into physical contact range.
+    if (g_pendingKnifeHitMs != 0 && nowMs >= g_pendingKnifeHitMs) {
+        g_pendingKnifeHitMs = 0;
+        uint16_t tid = g_pendingKnifeTargetId;
+        bool wasBackstab = g_pendingKnifeBackstab;
+        g_pendingKnifeTargetId = 0xFFFF;
+        g_pendingKnifeBackstab = false;
+        if (tid != 0xFFFF) {
+            CVector pos = ped->GetPosition();
+            float fwdX = -sinf(ped->m_fCurrentHeading);
+            float fwdY = cosf(ped->m_fCurrentHeading);
+            CPed *hitPed = nullptr;
+            uint16_t confirmedId = SampWorldPools::FindNearestKnifeTarget(
+                pos.x, pos.y, pos.z, fwdX, fwdY, wasBackstab ? 1.55f : 1.48f, 0.50f, &hitPed);
+            if (confirmedId != 0xFFFF && hitPed) {
+                g_lastLocalMeleeGiveMs = nowMs;
+                g_localMeleeHitCombo = (uint8_t)((g_localMeleeHitCombo + 1) % 3);
+                SampOverlay::TriggerHitmarker(wasBackstab || g_localMeleeHitCombo == 0);
+                CVector tpos = hitPed->GetPosition();
+                float dx = tpos.x - pos.x;
+                float dy = tpos.y - pos.y;
+                float d = sqrtf(dx * dx + dy * dy);
+                float nx = (d > 0.01f) ? (dx / d) : fwdX;
+                float ny = (d > 0.01f) ? (dy / d) : fwdY;
+                CVector bloodPos(tpos.x, tpos.y, tpos.z + (wasBackstab ? 0.35f : 0.25f));
+                CVector bloodDir(nx * 0.38f, ny * 0.38f, 0.18f);
+                g_fx.AddBlood(bloodPos, bloodDir, wasBackstab ? 28 : 18, hitPed->m_lightingFromCollision);
+                // bodypart=9 signals a backstab critical to the server (verified server-side by angle)
+                SendGiveTakeDamage(false, confirmedId, GetWeaponSampDamage(WEAPONTYPE_KNIFE),
+                                   WEAPONTYPE_KNIFE, wasBackstab ? 9 : 3);
+            }
+        }
     }
 
     // While in knife stab recovery, suppress GTA's secondary CTaskSimpleFight so it never
@@ -1711,18 +1759,16 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
         fwdY = cosf(ped->m_fCurrentHeading);
     }
 
+    // Search up to 2.35m for FiveM/Thai-RP forward lunge-step into knife contact range
     CVector pos = ped->GetPosition();
     CPed *targetPed = nullptr;
     uint16_t targetId = SampWorldPools::FindNearestKnifeTarget(
-        pos.x, pos.y, pos.z, fwdX, fwdY, 1.85f, 0.45f, &targetPed);
+        pos.x, pos.y, pos.z, fwdX, fwdY, 2.35f, 0.48f, &targetPed);
     if (targetId == 0xFFFF || !targetPed) return;
 
     g_lastKnifeStabMs = nowMs;
-    g_lastLocalMeleeGiveMs = nowMs;
     g_lastMeleeSwingActionMs = nowMs;
     g_pendingMeleeApexMs = 0;
-    g_localMeleeHitCombo = (uint8_t)((g_localMeleeHitCombo + 1) % 3);
-    SampOverlay::TriggerHitmarker(g_localMeleeHitCombo == 0);
 
     CVector tpos = targetPed->GetPosition();
     float dx = tpos.x - pos.x;
@@ -1731,14 +1777,23 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
     float nx = (dist > 0.01f) ? (dx / dist) : fwdX;
     float ny = (dist > 0.01f) ? (dy / dist) : fwdY;
 
-    // Face target smoothly and step/lunge forward into stab range
+    // Backstab check: attacker is behind the victim (facing same direction as victim's back)
+    float vicFwdX = -sinf(targetPed->m_fCurrentHeading);
+    float vicFwdY = cosf(targetPed->m_fCurrentHeading);
+    float backDot = nx * vicFwdX + ny * vicFwdY;
+    bool isBackstab = (backDot >= 0.55f && dist <= 1.75f);
+
+    // Snap smoothly toward target and execute a crisp forward lunge-step into contact range
     float targetHeading = atan2f(-nx, ny);
     ped->SetHeading(targetHeading);
     ped->m_fCurrentHeading = targetHeading;
     ped->m_fDesiredHeading = targetHeading;
-    if (dist > 0.85f) {
-        ped->m_vecMoveSpeed.x = nx * 0.22f;
-        ped->m_vecMoveSpeed.y = ny * 0.22f;
+    if (dist > 0.72f) {
+        // Stronger Thai-RP / FiveM lunge-step velocity scaled to gap (0.24..0.38)
+        float lungeSpd = 0.24f + (dist - 0.72f) * 0.11f;
+        if (lungeSpd > 0.38f) lungeSpd = 0.38f;
+        ped->m_vecMoveSpeed.x = nx * lungeSpd;
+        ped->m_vecMoveSpeed.y = ny * lungeSpd;
     }
 
     // Abort any GTA melee fight task on the secondary slot so it doesn't battle our lunge-stab anim
@@ -1752,19 +1807,16 @@ static void CheckAndProcessFiveMKnife(uint32_t nowMs) {
         }
     }
 
-    // Crisp alternating lunge-stab animation with fast recovery (no stiff freeze)
-    const char *stabAnim = (g_knifeComboToggle++ & 1) ? "knife_1" : "knife_3";
-    SampWorldPools::ApplyPlayerAnimation(ped, "KNIFE", stabAnim, 8.0f, false, true, true, false, 340);
-
-    // Blood splatter + knife hit sound (let server's RPC_ApplyAnim drive victim stagger cleanly)
-    CVector bloodPos(tpos.x, tpos.y, tpos.z + 0.25f);
-    CVector bloodDir(nx * 0.35f, ny * 0.35f, 0.15f);
-    g_fx.AddBlood(bloodPos, bloodDir, 18, targetPed->m_lightingFromCollision);
+    // Backstab uses dramatic thrust (knife_hit_3); normal lunge-step alternates knife_1 / knife_3
+    const char *stabAnim = isBackstab ? "knife_hit_3" : ((g_knifeComboToggle++ & 1) ? "knife_1" : "knife_3");
+    SampWorldPools::ApplyPlayerAnimation(ped, "KNIFE", stabAnim, 8.0f, false, true, true, false,
+                                         isBackstab ? 420 : 340);
     AudioEngine.ReportWeaponEvent(AUDIO_EVENT_WEAPON_FIRE, WEAPONTYPE_KNIFE, ped);
 
-    // Send exact GTA:SA knife damage float (14.0f * 0.33f = 4.62000036f) so weapon-config.inc
-    // accepts the hit and applies the server's configured knife damage.
-    SendGiveTakeDamage(false, targetId, GetWeaponSampDamage(WEAPONTYPE_KNIFE), WEAPONTYPE_KNIFE, 3);
+    // Arm apex contact check so blood & damage fire when the blade actually touches the victim
+    g_pendingKnifeHitMs = nowMs + (isBackstab ? 150u : 135u);
+    g_pendingKnifeTargetId = targetId;
+    g_pendingKnifeBackstab = isBackstab;
 }
 
 // Reliable attacker-side melee GiveDamage fallback for all non-knife melee weapons (Fist, Katana,
@@ -1803,11 +1855,12 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
                      heavyCombo);
     }
 
-    // Arm a 120ms apex-frame check when a melee swing starts (and no native hit already fired)
+    // Arm weapon-matched apex-frame check when a melee swing starts (and no native hit already fired)
     if (attacking) {
         g_lastMeleeSwingActionMs = nowMs;
         if (g_pendingMeleeApexMs == 0 && (nowMs - g_lastLocalMeleeGiveMs) >= 550) {
-            g_pendingMeleeApexMs = nowMs + 120;
+            bool longMelee = (wt == 8 || wt == 2 || wt == 5 || wt == 6 || wt == 7 || wt == 9 || wt == 15);
+            g_pendingMeleeApexMs = nowMs + (longMelee ? 180u : 145u);
             g_pendingMeleeWeapon = wt;
         }
     }
@@ -1821,13 +1874,13 @@ static void CheckAndProcessLocalMeleeGive(uint32_t nowMs) {
     float fwdX = -sinf(ped->m_fCurrentHeading);
     float fwdY = cosf(ped->m_fCurrentHeading);
     float reach = (wt == 8 || wt == 2 || wt == 5 || wt == 6 || wt == 7 || wt == 9 || wt == 15)
-                      ? 1.85f
-                      : (wt == 3 ? 1.55f : 1.35f);
+                      ? 1.58f
+                      : (wt == 3 ? 1.35f : 1.18f);
 
     CVector pos = ped->GetPosition();
     CPed *targetPed = nullptr;
     uint16_t targetId = SampWorldPools::FindNearestKnifeTarget(
-        pos.x, pos.y, pos.z, fwdX, fwdY, reach, 0.45f, &targetPed);
+        pos.x, pos.y, pos.z, fwdX, fwdY, reach, 0.55f, &targetPed);
     if (targetId == 0xFFFF || !targetPed) return;
 
     g_lastLocalMeleeGiveMs = nowMs;
@@ -3115,6 +3168,7 @@ static void RPC_OnGameModeRestart(RPCParameters *) {
     RealLifeProtocols::ResetAll();
     FireworkSystem::ResetAll();
     FashionFxSystem::ResetAll();
+    CinematicCam::Reset();
     SampHook_SetGravity(0.008f);
     SampHook_SetUseCJWalk(false);
     g_spawned = false;
@@ -4465,6 +4519,7 @@ static void OnGameProcess() {
             float dt = (float)(fwNow - s_lastFwMs) * 0.001f;
             FireworkSystem::Update(dt);
             FashionFxSystem::Update(dt);
+            CinematicCam::Update(dt);
         }
         s_lastFwMs = fwNow;
     }

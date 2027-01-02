@@ -30,6 +30,7 @@ void Start(const char *host, uint16_t gamePort, int32_t playerId);
 void Stop();
 bool IsConnected();
 bool IsResourcesReady();
+bool IsHttpPollStalled();
 bool HasFocusedBrowser();
 void SetGameMenuActive(bool active);
 bool IsGameMenuActive();

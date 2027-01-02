@@ -786,7 +786,7 @@ extern "C" bool IOS_IsSoftKeyboardVisible()
 
 static NSString *const kRLPrefNickname = @"RealLifeRP.nickname";
 static NSString *const kRLLockedHost   = @"199.119.136.178";
-static const NSInteger kRLLockedPort   = 7777;
+static const NSInteger kRLLockedPort   = 7776;
 static NSString *const kRLPrefHost     = @"RealLifeRP.serverHost";
 static NSString *const kRLPrefPort     = @"RealLifeRP.serverPort";
 static NSString *const kRLPrefFpsLimit = @"RealLifeRP.fpsLimit";

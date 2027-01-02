@@ -24,6 +24,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #include "../../../port/samp/samp_engine_hooks.h"
 #include "../../../port/samp/core/SampClient.h"
 #include "../../../port/samp/reallife/OmpCefHandshake.h"
+#include "../../../port/samp/reallife/CinematicCam.h"
 #include "../../../port/samp/reallife/SampVoiceClient.h"
 #include "../../../port/samp/ui/SampOverlay.h"
 #include "../../../port/samp/ui/SampPauseMenu.h"
@@ -671,6 +672,22 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             {
                 if (CefOsrWin::IsActive()) CefOsrWin::ToggleVisible();
                 else CefWebView2Win::ToggleVisible();
+                SampOverlay::AddChatMessage(0x33CCFFFF, "[CEF] Toggled CEF overlay visibility (press F11 again to toggle back).");
+                break;
+            }
+            if (CinematicCam::IsFlyControlActive())
+            {
+                int32_t vk = SdlScancodeToWinVk(event.key.keysym.scancode);
+                if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                    (event.key.keysym.scancode == SDL_SCANCODE_TAB || event.key.keysym.scancode == SDL_SCANCODE_ESCAPE))
+                {
+                    OmpCefHandshake::SendClientEventJson(1975, "cam:cmd", "[\"fly\",0,0]");
+                    break;
+                }
+                if (vk != 0)
+                {
+                    CinematicCam::OnRawKey(vk, event.type == SDL_KEYDOWN);
+                }
                 break;
             }
             if (CefOsrWin::IsActive())
@@ -782,6 +799,11 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
 #endif
         case SDL_MOUSEMOTION:
 #if defined(_WIN32) && defined(SAMP_BUILD)
+            if (CinematicCam::IsFlyControlActive())
+            {
+                CinematicCam::OnMouseDelta((float)event.motion.xrel, (float)event.motion.yrel);
+                break;
+            }
             if (CefOsrWin::IsInteractive() && !SampOverlay::IsInputCaptured())
             {
                 MouseX = event.motion.x;
@@ -830,6 +852,11 @@ int32_t NVEventGetNextEvent(NVEvent *ev, int waitMSecs)
             break;
         case SDL_MOUSEWHEEL:
 #if defined(_WIN32) && defined(SAMP_BUILD)
+            if (CinematicCam::IsFlyControlActive() && event.wheel.y != 0)
+            {
+                CinematicCam::OnMouseWheel((float)event.wheel.y);
+                break;
+            }
             if (SampPauseMenu::IsWaitingForKeybind() && event.wheel.y != 0)
             {
                 int mb = (event.wheel.y > 0) ? 3 : 4; // MOUSE_WHEEL_FORWARD / MOUSE_WHEEL_BACKWARD

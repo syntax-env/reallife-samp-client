@@ -15,6 +15,7 @@ struct SampOverlayStats {
     int remotePlayers = 0;
     int vehicles = 0;
     int objects = 0;
+    int32_t money = 0;
     float posX = 0.0f;
     float posY = 0.0f;
     float posZ = 0.0f;
@@ -164,6 +165,8 @@ void SetTextDrawSelectionMode(bool active, uint32_t hoverColorAbgr);
 void ClearAllTextDraws();
 void ShowGameText(int style, int timeMs, const char *text);
 void TriggerHitmarker(bool heavy = false);
+void SetQuickbarSlot(int slotIdx, const char *itemName, int modelId, int qty);
+void SetQuickbarState(bool visible, bool expanded, int activeSlot);
 bool ToggleDebugHud();
 bool IsDebugHudVisible();
 

@@ -9,7 +9,7 @@
 #include "../samp_engine_hooks.h"
 #include "../core/SampClient.h"
 #include "reallife/OmpCefHandshake.h"
-#include "reallife/OmpCefHandshake.h"
+#include "reallife/CinematicCam.h"
 #include "reallife/RealLifeProtocols.h"
 #include "reallife/SampVoiceClient.h"
 #if defined(_WIN32)
@@ -1673,6 +1673,857 @@ static bool HandlePassengerBtnTouch(int actionType, int pointerId, int x, int y)
     return false;
 }
 #endif
+
+// ============================================================================
+// Top-Right "Liquid Glass" Overlay HUD (Cross-Platform ImGui / RenderWare)
+// Row 1: Cash Pill ($ 40,542)
+// Row 2: 4-Icon Quick Dock (Inventory, Animations, Phone, Server Menu)
+// Row 3: Quick Action Circles (N Interact + Gear Settings)
+// Direct multi-touch passthrough: touches outside the 6 buttons pass straight
+// to GTA:SA movement/camera so players can walk/drive & tap freely.
+// ============================================================================
+struct TopRightBtn {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    bool pressed = false;
+    int activePointer = -1;
+};
+
+struct TopRightHudState {
+    bool visible = false;
+    float scale = 1.0f;
+    // Row 1: Cash pill rect
+    float cashX = 0.0f, cashY = 0.0f, cashW = 0.0f, cashH = 0.0f;
+    // Row 2: 4-icon dock pill rect
+    float dockX = 0.0f, dockY = 0.0f, dockW = 0.0f, dockH = 0.0f;
+    // 6 interactive buttons: 0=inv, 1=anim, 2=phone, 3=menu, 4=N, 5=settings
+    TopRightBtn btns[6];
+    // Cash change flash animation
+    int32_t lastMoney = 0;
+    bool moneyInit = false;
+    float cashFlashTimer = 0.0f;
+    int cashFlashDir = 0; // +1 gain, -1 loss
+};
+static TopRightHudState g_topRightHud;
+
+static void FormatCommaMoney(int32_t val, char *out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    bool neg = (val < 0);
+    uint64_t absVal = neg ? (uint64_t)(-(int64_t)val) : (uint64_t)val;
+    char digits[32];
+    snprintf(digits, sizeof(digits), "%llu", (unsigned long long)absVal);
+    size_t len = strlen(digits);
+    size_t pos = 0;
+    if (neg && pos + 1 < outSize) out[pos++] = '-';
+    for (size_t i = 0; i < len && pos + 1 < outSize; ++i) {
+        if (i > 0 && ((len - i) % 3) == 0 && pos + 1 < outSize) {
+            out[pos++] = ',';
+        }
+        out[pos++] = digits[i];
+    }
+    out[pos] = '\0';
+}
+
+static bool ShouldShowTopRightHud() {
+    if (!g_stats.connected || !g_stats.spawned) return false;
+    if (g_hideHudHeld || g_dialog.active || g_chatInputOpen || g_scoreboardOpen ||
+        g_objEdit.active || g_classSelectActive || g_voiceMicHud.editMode ||
+        SampPauseMenu::IsOpen() || gMobileMenu.IsActive() ||
+        OmpCefHandshake::HasFocusedBrowser()) {
+        return false;
+    }
+    return true;
+}
+
+static void LayoutTopRightHud(float sw, float sh, const char *cashStr) {
+    // Match scriptfiles/cef/hud/style.css (.top-right-root & .top-right-cluster) 1:1
+    // so invisible mobile touch hitboxes align pixel-for-pixel with CEF frosted-glass buttons.
+    float s = 0.94f;
+    float marginR = 22.0f;
+    float marginT = 18.0f;
+    if (sw >= 2200.0f) {
+        s = 1.12f;
+    } else if (sw <= 860.0f || sh <= 460.0f) {
+        s = 0.64f;
+        marginR = 10.0f;
+        marginT = 8.0f;
+    } else if (sw <= 1024.0f || sh <= 600.0f) {
+        s = 0.74f;
+        marginR = 14.0f;
+        marginT = 12.0f;
+    } else if (sw <= 1366.0f || sh <= 768.0f) {
+        s = 0.84f;
+    }
+    g_topRightHud.scale = s;
+
+    const float rowGap = 10.0f * s;
+
+    // Row 1: Cash Pill (height: 44px)
+    const float cashH = 44.0f * s;
+    const float fontPx = 20.0f * s;
+    ImFont *font = ImGui::GetFont();
+    float textW = font ? font->CalcTextSizeA(fontPx, 1000.0f, 0.0f, cashStr).x : (strlen(cashStr) * 11.0f * s);
+    float cashW = textW + 58.0f * s;
+    if (cashW < 126.0f * s) cashW = 126.0f * s;
+    g_topRightHud.cashW = cashW;
+    g_topRightHud.cashH = cashH;
+    g_topRightHud.cashX = sw - marginR - cashW;
+    g_topRightHud.cashY = marginT;
+
+    // Row 2: 4-Icon Dock Pill (height: 54px, padding: 0 12px, gap: 6px, btn: 44x44)
+    const float dockH = 54.0f * s;
+    const float btnW = 44.0f * s;
+    const float btnGap = 6.0f * s;
+    const float dockPadX = 12.0f * s;
+    const float dockW = dockPadX * 2.0f + btnW * 4.0f + btnGap * 3.0f;
+    g_topRightHud.dockW = dockW;
+    g_topRightHud.dockH = dockH;
+    g_topRightHud.dockX = sw - marginR - dockW;
+    g_topRightHud.dockY = g_topRightHud.cashY + cashH + rowGap;
+
+    for (int i = 0; i < 4; ++i) {
+        TopRightBtn &b = g_topRightHud.btns[i];
+        b.x = g_topRightHud.dockX + dockPadX + i * (btnW + btnGap);
+        b.y = g_topRightHud.dockY + (dockH - btnW) * 0.5f;
+        b.w = btnW;
+        b.h = btnW;
+    }
+
+    // Row 3: Two action buttons (N pill + Settings circle) right-aligned with padding-right: 4px
+    const float actH = 38.0f * s;
+    const float gearW = 38.0f * s;
+    const float nW = 46.0f * s;
+    const float actGap = 10.0f * s;
+    const float actY = g_topRightHud.dockY + dockH + rowGap;
+    const float rightEdge = sw - marginR - 4.0f * s;
+
+    // Button 5: Settings Gear (rightmost)
+    g_topRightHud.btns[5].w = gearW;
+    g_topRightHud.btns[5].h = actH;
+    g_topRightHud.btns[5].x = rightEdge - gearW;
+    g_topRightHud.btns[5].y = actY;
+
+    // Button 4: N Interact (left of gear)
+    g_topRightHud.btns[4].w = nW;
+    g_topRightHud.btns[4].h = actH;
+    g_topRightHud.btns[4].x = g_topRightHud.btns[5].x - actGap - nW;
+    g_topRightHud.btns[4].y = actY;
+}
+
+static void DrawGlassPill(ImDrawList *dl, float x, float y, float w, float h,
+                          bool highlighted, ImU32 customBorder = 0) {
+    float r = h * 0.5f;
+    bool isCircle = (fabsf(w - h) < 1.5f);
+    ImVec2 p0(x, y);
+    ImVec2 p1(x + w, y + h);
+    ImVec2 center(x + w * 0.5f, y + h * 0.5f);
+
+    ImU32 shadowCol = IM_COL32(0, 0, 0, 68);
+    ImU32 fillCol = highlighted ? IM_COL32(0, 148, 240, 142) : IM_COL32(14, 24, 38, 124);
+    ImU32 topSheenCol = highlighted ? IM_COL32(140, 238, 255, 48) : IM_COL32(255, 255, 255, 34);
+    ImU32 borderCol = customBorder != 0
+                          ? customBorder
+                          : (highlighted ? IM_COL32(72, 220, 255, 230) : IM_COL32(255, 255, 255, 102));
+
+    if (isCircle) {
+        // Razor-smooth true circle for circular glass buttons (e.g. Settings Gear)
+        dl->AddCircleFilled(ImVec2(center.x, center.y + 2.5f), r + 0.5f, shadowCol, 36);
+        dl->AddCircleFilled(center, r, fillCol, 36);
+        // Subtle upper specular highlight inside circle
+        dl->AddCircleFilled(ImVec2(center.x, center.y - r * 0.22f), r * 0.68f,
+                            IM_COL32(255, 255, 255, highlighted ? 34 : 22), 28);
+        dl->AddCircle(center, r, borderCol, 36, highlighted ? 1.75f : 1.25f);
+        return;
+    }
+
+    // Outer soft drop shadow
+    dl->AddRectFilled(ImVec2(x, y + 2.5f), ImVec2(x + w, y + h + 3.5f),
+                      shadowCol, r, ImDrawCornerFlags_All);
+
+    // Frosted dark-tinted liquid glass fill (matches CEF .glass-pill)
+    dl->AddRectFilled(p0, p1, fillCol, r, ImDrawCornerFlags_All);
+
+    // Subtle upper specular glass sheen (inset cleanly inside top half)
+    float insetX = r * 0.28f;
+    if (w > insetX * 2.0f + 4.0f) {
+        dl->AddRectFilled(ImVec2(x + insetX, y + 1.5f),
+                          ImVec2(x + w - insetX, y + h * 0.44f),
+                          topSheenCol, r * 0.45f, ImDrawCornerFlags_Top);
+    }
+
+    // Crisp specular glass rim border with full pill rounding
+    dl->AddRect(p0, p1, borderCol, r, ImDrawCornerFlags_All, highlighted ? 1.75f : 1.25f);
+}
+
+static void DrawIconBackpack(ImDrawList *dl, float cx, float cy, float sz, ImU32 col) {
+    float u = sz / 24.0f;
+    // Top handle
+    dl->AddRect(ImVec2(cx - 3.2f * u, cy - 9.2f * u), ImVec2(cx + 3.2f * u, cy - 5.2f * u),
+                col, 2.5f * u, ImDrawCornerFlags_All, 1.8f * u);
+    // Main bag body
+    dl->AddRectFilled(ImVec2(cx - 6.8f * u, cy - 6.2f * u), ImVec2(cx + 6.8f * u, cy + 8.5f * u),
+                      col, 3.6f * u, ImDrawCornerFlags_All);
+    // Side pouches
+    dl->AddRectFilled(ImVec2(cx - 9.2f * u, cy - 0.5f * u), ImVec2(cx - 6.8f * u, cy + 6.5f * u),
+                      col, 1.6f * u, ImDrawCornerFlags_All);
+    dl->AddRectFilled(ImVec2(cx + 6.8f * u, cy - 0.5f * u), ImVec2(cx + 9.2f * u, cy + 6.5f * u),
+                      col, 1.6f * u, ImDrawCornerFlags_All);
+    // Front pocket cutout + zipper line
+    dl->AddRect(ImVec2(cx - 4.4f * u, cy + 1.2f * u), ImVec2(cx + 4.4f * u, cy + 6.6f * u),
+                IM_COL32(12, 22, 36, 185), 1.6f * u, ImDrawCornerFlags_All, 1.5f * u);
+    dl->AddLine(ImVec2(cx - 3.6f * u, cy - 2.4f * u), ImVec2(cx + 3.6f * u, cy - 2.4f * u),
+                IM_COL32(12, 22, 36, 190), 1.6f * u);
+}
+
+static void DrawIconEmote(ImDrawList *dl, float cx, float cy, float sz, ImU32 col) {
+    float u = sz / 24.0f;
+    // Head
+    dl->AddCircleFilled(ImVec2(cx, cy - 6.6f * u), 2.3f * u, col, 14);
+    // Torso
+    dl->AddLine(ImVec2(cx, cy - 3.8f * u), ImVec2(cx, cy + 2.6f * u), col, 2.8f * u);
+    // Raised celebrating arms
+    dl->AddLine(ImVec2(cx, cy - 2.4f * u), ImVec2(cx - 5.2f * u, cy - 6.2f * u), col, 2.2f * u);
+    dl->AddLine(ImVec2(cx, cy - 2.4f * u), ImVec2(cx + 5.2f * u, cy - 6.2f * u), col, 2.2f * u);
+    // Jumping legs
+    dl->AddLine(ImVec2(cx, cy + 2.4f * u), ImVec2(cx - 3.8f * u, cy + 8.2f * u), col, 2.3f * u);
+    dl->AddLine(ImVec2(cx, cy + 2.4f * u), ImVec2(cx + 4.2f * u, cy + 7.2f * u), col, 2.3f * u);
+    // Sparkle dots
+    dl->AddCircleFilled(ImVec2(cx - 7.6f * u, cy + 0.5f * u), 1.2f * u, col, 8);
+    dl->AddCircleFilled(ImVec2(cx + 7.6f * u, cy - 1.2f * u), 1.2f * u, col, 8);
+}
+
+static void DrawIconPhone(ImDrawList *dl, float cx, float cy, float sz, ImU32 col) {
+    float u = sz / 24.0f;
+    // Phone outline
+    dl->AddRect(ImVec2(cx - 5.2f * u, cy - 9.0f * u), ImVec2(cx + 5.2f * u, cy + 9.0f * u),
+                col, 2.4f * u, ImDrawCornerFlags_All, 1.9f * u);
+    // Top speaker notch
+    dl->AddLine(ImVec2(cx - 1.8f * u, cy - 6.6f * u), ImVec2(cx + 1.8f * u, cy - 6.6f * u),
+                col, 1.4f * u);
+    // Bottom home indicator
+    dl->AddLine(ImVec2(cx - 2.0f * u, cy + 6.6f * u), ImVec2(cx + 2.0f * u, cy + 6.6f * u),
+                col, 1.5f * u);
+}
+
+static void DrawIconMenuGrid(ImDrawList *dl, float cx, float cy, float sz, ImU32 col) {
+    float u = sz / 24.0f;
+    float r = 1.6f * u;
+    // Top-Left square
+    dl->AddRectFilled(ImVec2(cx - 7.8f * u, cy - 7.8f * u), ImVec2(cx - 1.2f * u, cy - 1.2f * u), col, r, ImDrawCornerFlags_All);
+    // Bottom-Left square
+    dl->AddRectFilled(ImVec2(cx - 7.8f * u, cy + 1.2f * u), ImVec2(cx - 1.2f * u, cy + 7.8f * u), col, r, ImDrawCornerFlags_All);
+    // Bottom-Right square
+    dl->AddRectFilled(ImVec2(cx + 1.2f * u, cy + 1.2f * u), ImVec2(cx + 7.8f * u, cy + 7.8f * u), col, r, ImDrawCornerFlags_All);
+    // Top-Right rotated diamond
+    float dcx = cx + 4.5f * u;
+    float dcy = cy - 4.5f * u;
+    float dr = 4.2f * u;
+    ImVec2 diamond[4] = {
+        ImVec2(dcx, dcy - dr),
+        ImVec2(dcx + dr, dcy),
+        ImVec2(dcx, dcy + dr),
+        ImVec2(dcx - dr, dcy),
+    };
+    dl->AddConvexPolyFilled(diamond, 4, col);
+}
+
+static void DrawIconGear(ImDrawList *dl, float cx, float cy, float sz, ImU32 col) {
+    float u = sz / 24.0f;
+    const int teeth = 8;
+    float rOuter = 8.4f * u;
+    float rInner = 6.2f * u;
+    for (int i = 0; i < teeth; ++i) {
+        float ang = (float)i * (6.2831853f / (float)teeth);
+        float tx = cx + cosf(ang) * rOuter;
+        float ty = cy + sinf(ang) * rOuter;
+        dl->AddCircleFilled(ImVec2(tx, ty), 2.0f * u, col, 10);
+    }
+    dl->AddCircleFilled(ImVec2(cx, cy), rInner, col, 20);
+    dl->AddCircleFilled(ImVec2(cx, cy), 3.0f * u, IM_COL32(12, 22, 36, 220), 16);
+}
+
+static void DrawTopRightHud(float sw, float sh) {
+    g_topRightHud.visible = ShouldShowTopRightHud();
+    if (!g_topRightHud.visible) return;
+
+    int32_t money = g_stats.money;
+    if (g_topRightHud.moneyInit && money != g_topRightHud.lastMoney) {
+        g_topRightHud.cashFlashDir = (money > g_topRightHud.lastMoney) ? 1 : -1;
+        g_topRightHud.cashFlashTimer = 0.65f;
+    }
+    g_topRightHud.lastMoney = money;
+    g_topRightHud.moneyInit = true;
+
+    float dt = ImGui::GetIO().DeltaTime;
+    if (g_topRightHud.cashFlashTimer > 0.0f) {
+        g_topRightHud.cashFlashTimer -= dt;
+        if (g_topRightHud.cashFlashTimer < 0.0f) g_topRightHud.cashFlashTimer = 0.0f;
+    }
+
+    char cashStr[32];
+    FormatCommaMoney(money, cashStr, sizeof(cashStr));
+    LayoutTopRightHud(sw, sh, cashStr);
+
+    // When Aurora CEF is active, CEF renders the frosted-glass Top-Right HUD visuals
+    // and ImGui acts purely as an invisible direct multi-touch hitbox layer.
+    if (OmpCefHandshake::IsResourcesReady()) return;
+
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+
+    const float s = g_topRightHud.scale;
+    ImFont *font = ImGui::GetFont();
+
+    // --- Row 1: Cash Pill ---
+    ImU32 cashBorder = 0;
+    if (g_topRightHud.cashFlashTimer > 0.0f) {
+        cashBorder = (g_topRightHud.cashFlashDir > 0)
+                         ? IM_COL32(25, 255, 102, 215)
+                         : IM_COL32(255, 49, 68, 215);
+    }
+    DrawGlassPill(dl, g_topRightHud.cashX, g_topRightHud.cashY,
+                  g_topRightHud.cashW, g_topRightHud.cashH, false, cashBorder);
+
+    // Emerald-green glowing '$'
+    float dollarCx = g_topRightHud.cashX + 20.0f * s;
+    float dollarCy = g_topRightHud.cashY + g_topRightHud.cashH * 0.5f;
+    dl->AddCircleFilled(ImVec2(dollarCx, dollarCy), 13.0f * s, IM_COL32(25, 255, 102, 42), 18);
+    dl->AddCircleFilled(ImVec2(dollarCx, dollarCy), 8.5f * s, IM_COL32(25, 255, 102, 58), 16);
+    float cashFontPx = 19.5f * s;
+    ImVec2 dSz = font ? font->CalcTextSizeA(cashFontPx, 200.0f, 0.0f, "$") : ImVec2(11.0f * s, cashFontPx);
+    dl->AddText(font, cashFontPx, ImVec2(dollarCx - dSz.x * 0.5f, dollarCy - dSz.y * 0.5f),
+                IM_COL32(25, 255, 102, 255), "$");
+
+    // Bold white cash digits
+    ImVec2 valSz = font ? font->CalcTextSizeA(cashFontPx, 400.0f, 0.0f, cashStr) : ImVec2(60.0f * s, cashFontPx);
+    float valX = g_topRightHud.cashX + 37.0f * s;
+    float valY = dollarCy - valSz.y * 0.5f;
+    dl->AddText(font, cashFontPx, ImVec2(valX + 1.0f, valY + 1.5f), IM_COL32(0, 0, 0, 150), cashStr);
+    dl->AddText(font, cashFontPx, ImVec2(valX, valY), IM_COL32(255, 255, 255, 255), cashStr);
+
+    // --- Row 2: 4-Icon Quick Dock Pill ---
+    DrawGlassPill(dl, g_topRightHud.dockX, g_topRightHud.dockY,
+                  g_topRightHud.dockW, g_topRightHud.dockH, false);
+
+    for (int i = 0; i < 4; ++i) {
+        const TopRightBtn &b = g_topRightHud.btns[i];
+        float cx = b.x + b.w * 0.5f;
+        float cy = b.y + b.h * 0.5f;
+        if (b.pressed) {
+            dl->AddCircleFilled(ImVec2(cx, cy), b.w * 0.46f, IM_COL32(0, 162, 255, 115), 24);
+            dl->AddCircle(ImVec2(cx, cy), b.w * 0.46f, IM_COL32(72, 220, 255, 210), 24, 1.4f);
+        }
+        float iconSz = 23.0f * s * (b.pressed ? 0.92f : 1.0f);
+        ImU32 iconCol = b.pressed ? IM_COL32(180, 245, 255, 255) : IM_COL32(255, 255, 255, 245);
+        switch (i) {
+            case 0: DrawIconBackpack(dl, cx, cy, iconSz, iconCol); break;
+            case 1: DrawIconEmote(dl, cx, cy, iconSz, iconCol); break;
+            case 2: DrawIconPhone(dl, cx, cy, iconSz, iconCol); break;
+            case 3: DrawIconMenuGrid(dl, cx, cy, iconSz, iconCol); break;
+        }
+    }
+
+    // --- Row 3: N Button + Gear Settings Button ---
+    {
+        const TopRightBtn &bn = g_topRightHud.btns[4];
+        DrawGlassPill(dl, bn.x, bn.y, bn.w, bn.h, bn.pressed);
+        float nFontPx = 17.5f * s;
+        ImVec2 nSz = font ? font->CalcTextSizeA(nFontPx, 100.0f, 0.0f, "N") : ImVec2(12.0f * s, nFontPx);
+        float nx = bn.x + (bn.w - nSz.x) * 0.5f;
+        float ny = bn.y + (bn.h - nSz.y) * 0.5f;
+        dl->AddText(font, nFontPx, ImVec2(nx + 1.0f, ny + 1.0f), IM_COL32(0, 0, 0, 150), "N");
+        dl->AddText(font, nFontPx, ImVec2(nx, ny), IM_COL32(255, 255, 255, 255), "N");
+    }
+    {
+        const TopRightBtn &bg = g_topRightHud.btns[5];
+        DrawGlassPill(dl, bg.x, bg.y, bg.w, bg.h, bg.pressed);
+        float gcx = bg.x + bg.w * 0.5f;
+        float gcy = bg.y + bg.h * 0.5f;
+        DrawIconGear(dl, gcx, gcy, 19.0f * s * (bg.pressed ? 0.92f : 1.0f),
+                     IM_COL32(255, 255, 255, 245));
+    }
+}
+
+static bool HandleTopRightHudTouch(int actionType, int pointerId, int x, int y) {
+    // Always release owned pointers on UP / CANCEL even if a modal opened mid-press
+    if (actionType == 1 || actionType == 4) {
+        for (int i = 0; i < 6; ++i) {
+            TopRightBtn &b = g_topRightHud.btns[i];
+            if (b.activePointer == pointerId) {
+                b.activePointer = -1;
+                b.pressed = false;
+                if (i == 4) {
+                    samp::OnRawKey('N', false);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Keep consuming MOVE events for an already-captured button pointer
+    if (actionType == 3) {
+        for (int i = 0; i < 6; ++i) {
+            if (g_topRightHud.btns[i].activePointer == pointerId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (!g_topRightHud.visible || g_screenW <= 0 || g_screenH <= 0) return false;
+
+    // DOWN: hit-test the 6 buttons with +6px touch slop
+    if (actionType == 2) {
+        float fx = (float)x;
+        float fy = (float)y;
+        const float slop = 6.0f;
+        for (int i = 0; i < 6; ++i) {
+            TopRightBtn &b = g_topRightHud.btns[i];
+            if (fx >= b.x - slop && fx <= b.x + b.w + slop &&
+                fy >= b.y - slop && fy <= b.y + b.h + slop) {
+                if (i == 4) {
+                    // Holdable N interact key
+                    b.activePointer = pointerId;
+                    b.pressed = true;
+                    samp::OnRawKey('N', true);
+                } else {
+                    // Commandless direct KCP CEF events (HUD_BROWSER_ID = 1100)
+                    b.activePointer = -1;
+                    b.pressed = false;
+                    if (i == 0) OmpCefHandshake::SendClientEventJson(1100, "hud:quickAction", "[\"inventory\"]");
+                    else if (i == 1) OmpCefHandshake::SendClientEventJson(1100, "hud:quickAction", "[\"animations\"]");
+                    else if (i == 2) OmpCefHandshake::SendClientEventJson(1100, "hud:quickAction", "[\"phone\"]");
+                    else if (i == 3) OmpCefHandshake::SendClientEventJson(1100, "hud:quickAction", "[\"menu\"]");
+                    else if (i == 5) SampPauseMenu::Open();
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Bottom-Center 7-Slot Quickbar HUD (Cross-Platform ImGui / RenderWare)
+// Receives live slots & state from server `hud:qbSlot` / `hud:qbState` events.
+// Direct multi-touch passthrough: tap slots 1..7 or H toggle while walking!
+// ============================================================================
+struct QuickbarSlotData {
+    char name[48] = {};
+    int modelId = 0;
+    int qty = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    bool pressed = false;
+    int activePointer = -1;
+};
+
+struct QuickbarHudState {
+    std::mutex mtx;
+    bool serverVisible = false;
+    bool expanded = true;
+    int activeSlot = -1;
+    bool renderVisible = false;
+    float scale = 1.0f;
+    // Toggle pill rect ("H  QUICKBAR")
+    float togX = 0.0f, togY = 0.0f, togW = 0.0f, togH = 0.0f;
+    bool togPressed = false;
+    int togPointer = -1;
+    // Dock container rect
+    float dockX = 0.0f, dockY = 0.0f, dockW = 0.0f, dockH = 0.0f;
+    QuickbarSlotData slots[7];
+};
+static QuickbarHudState g_quickbarHud;
+
+static bool StrContainsCI(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static void DrawQuickbarItemIcon(ImDrawList *dl, const char *name, float cx, float cy, float sz, ImU32 col) {
+    float u = sz / 24.0f;
+    if (StrContainsCI(name, "phone")) {
+        DrawIconPhone(dl, cx, cy, sz, col);
+        return;
+    }
+    if (StrContainsCI(name, "backpack")) {
+        DrawIconBackpack(dl, cx, cy, sz, col);
+        return;
+    }
+    if (StrContainsCI(name, "first aid") || StrContainsCI(name, "med") || StrContainsCI(name, "bandag")) {
+        // Medkit cross
+        dl->AddRectFilled(ImVec2(cx - 8.5f * u, cy - 6.5f * u), ImVec2(cx + 8.5f * u, cy + 7.5f * u),
+                          IM_COL32(255, 49, 68, 220), 2.5f * u);
+        dl->AddRectFilled(ImVec2(cx - 4.2f * u, cy - 1.3f * u), ImVec2(cx + 4.2f * u, cy + 2.3f * u),
+                          IM_COL32(255, 255, 255, 255), 0.8f * u);
+        dl->AddRectFilled(ImVec2(cx - 1.8f * u, cy - 3.7f * u), ImVec2(cx + 1.8f * u, cy + 4.7f * u),
+                          IM_COL32(255, 255, 255, 255), 0.8f * u);
+        return;
+    }
+    if (StrContainsCI(name, "water") || StrContainsCI(name, "soda") || StrContainsCI(name, "bottle")) {
+        // Water / drink bottle
+        dl->AddRectFilled(ImVec2(cx - 2.4f * u, cy - 9.5f * u), ImVec2(cx + 2.4f * u, cy - 6.2f * u),
+                          IM_COL32(72, 220, 255, 240), 1.0f * u);
+        dl->AddRectFilled(ImVec2(cx - 4.6f * u, cy - 6.2f * u), ImVec2(cx + 4.6f * u, cy + 9.0f * u),
+                          IM_COL32(0, 162, 255, 210), 2.5f * u);
+        dl->AddRect(ImVec2(cx - 4.6f * u, cy - 6.2f * u), ImVec2(cx + 4.6f * u, cy + 9.0f * u),
+                    IM_COL32(180, 240, 255, 230), 2.5f * u, ImDrawCornerFlags_All, 1.3f * u);
+        return;
+    }
+    if (StrContainsCI(name, "pizza") || StrContainsCI(name, "burger") || StrContainsCI(name, "chicken") ||
+        StrContainsCI(name, "food")) {
+        // Food burger/meal icon
+        ImU32 bun = IM_COL32(255, 190, 72, 240);
+        dl->AddRectFilled(ImVec2(cx - 7.8f * u, cy - 6.2f * u), ImVec2(cx + 7.8f * u, cy - 1.0f * u), bun, 4.0f * u);
+        dl->AddRectFilled(ImVec2(cx - 8.2f * u, cy - 0.5f * u), ImVec2(cx + 8.2f * u, cy + 2.6f * u),
+                          IM_COL32(160, 82, 45, 245), 1.4f * u);
+        dl->AddRectFilled(ImVec2(cx - 7.4f * u, cy + 3.2f * u), ImVec2(cx + 7.4f * u, cy + 6.8f * u), bun, 2.5f * u);
+        return;
+    }
+    if (StrContainsCI(name, "ak") || StrContainsCI(name, "m4") || StrContainsCI(name, "rifle") ||
+        StrContainsCI(name, "sniper") || StrContainsCI(name, "shotgun") || StrContainsCI(name, "mp5") ||
+        StrContainsCI(name, "smg") || StrContainsCI(name, "tec")) {
+        // Rifle silhouette
+        dl->AddLine(ImVec2(cx - 9.0f * u, cy + 3.2f * u), ImVec2(cx + 9.2f * u, cy - 4.2f * u), col, 3.0f * u);
+        dl->AddLine(ImVec2(cx - 2.0f * u, cy + 0.5f * u), ImVec2(cx - 0.2f * u, cy + 6.8f * u), col, 2.4f * u);
+        dl->AddLine(ImVec2(cx - 5.5f * u, cy + 2.2f * u), ImVec2(cx - 6.8f * u, cy + 6.5f * u), col, 2.2f * u);
+        return;
+    }
+    if (StrContainsCI(name, "eagle") || StrContainsCI(name, "colt") || StrContainsCI(name, "pistol") ||
+        StrContainsCI(name, "deagle")) {
+        // Pistol silhouette
+        dl->AddRectFilled(ImVec2(cx - 6.8f * u, cy - 4.8f * u), ImVec2(cx + 7.8f * u, cy - 0.2f * u), col, 1.4f * u);
+        ImVec2 grip[4] = {
+            ImVec2(cx - 6.0f * u, cy - 0.5f * u),
+            ImVec2(cx - 1.4f * u, cy - 0.5f * u),
+            ImVec2(cx - 3.4f * u, cy + 7.6f * u),
+            ImVec2(cx - 7.8f * u, cy + 7.6f * u),
+        };
+        dl->AddConvexPolyFilled(grip, 4, col);
+        return;
+    }
+    if (StrContainsCI(name, "knife") || StrContainsCI(name, "katana") || StrContainsCI(name, "bat") ||
+        StrContainsCI(name, "club") || StrContainsCI(name, "shovel")) {
+        // Melee blade
+        dl->AddLine(ImVec2(cx - 6.8f * u, cy + 6.8f * u), ImVec2(cx + 7.4f * u, cy - 7.4f * u), col, 2.6f * u);
+        dl->AddLine(ImVec2(cx - 4.8f * u, cy + 1.4f * u), ImVec2(cx - 1.4f * u, cy + 4.8f * u),
+                    IM_COL32(72, 220, 255, 235), 2.0f * u);
+        return;
+    }
+    // Generic sleek sky-blue item cube
+    dl->AddQuad(ImVec2(cx, cy - 8.2f * u), ImVec2(cx + 7.5f * u, cy - 3.8f * u),
+                ImVec2(cx, cy + 0.6f * u), ImVec2(cx - 7.5f * u, cy - 3.8f * u), col, 1.6f * u);
+    dl->AddLine(ImVec2(cx - 7.5f * u, cy - 3.8f * u), ImVec2(cx - 7.5f * u, cy + 4.6f * u), col, 1.6f * u);
+    dl->AddLine(ImVec2(cx + 7.5f * u, cy - 3.8f * u), ImVec2(cx + 7.5f * u, cy + 4.6f * u), col, 1.6f * u);
+    dl->AddLine(ImVec2(cx, cy + 0.6f * u), ImVec2(cx, cy + 8.6f * u), col, 1.6f * u);
+    dl->AddLine(ImVec2(cx - 7.5f * u, cy + 4.6f * u), ImVec2(cx, cy + 8.6f * u), col, 1.6f * u);
+    dl->AddLine(ImVec2(cx + 7.5f * u, cy + 4.6f * u), ImVec2(cx, cy + 8.6f * u), col, 1.6f * u);
+}
+
+static bool ShouldShowQuickbarHud(bool serverVisible) {
+    if (!serverVisible) return false;
+    if (!g_stats.connected || !g_stats.spawned) return false;
+    if (g_hideHudHeld || g_dialog.active || g_chatInputOpen || g_scoreboardOpen ||
+        g_objEdit.active || g_classSelectActive || g_voiceMicHud.editMode ||
+        SampPauseMenu::IsOpen() || gMobileMenu.IsActive() ||
+        OmpCefHandshake::HasFocusedBrowser()) {
+        return false;
+    }
+    return true;
+}
+
+static void LayoutQuickbarHud(float sw, float sh, bool expanded) {
+    // Match scriptfiles/cef/hud/style.css (.quickbar-root & .quickbar-cluster) 1:1
+    float s = 0.94f;
+    float marginB = 18.0f;
+    if (sw >= 2200.0f) {
+        s = 1.12f;
+    } else if (sw <= 860.0f || sh <= 460.0f) {
+        s = 0.64f;
+        marginB = 8.0f;
+    } else if (sw <= 1024.0f || sh <= 600.0f) {
+        s = 0.74f;
+        marginB = 10.0f;
+    } else if (sw <= 1366.0f || sh <= 768.0f) {
+        s = 0.84f;
+    }
+    g_quickbarHud.scale = s;
+
+    const float slotSz = 60.0f * s;
+    const float slotGap = 6.0f * s;
+    const float dockPadX = 8.0f * s;
+    const float dockPadY = 7.0f * s;
+    const float dockW = dockPadX * 2.0f + slotSz * 7.0f + slotGap * 6.0f;
+    const float dockH = dockPadY * 2.0f + slotSz;
+
+    g_quickbarHud.dockW = dockW;
+    g_quickbarHud.dockH = dockH;
+    g_quickbarHud.dockX = (sw - dockW) * 0.5f;
+    g_quickbarHud.dockY = sh - marginB - dockH;
+
+    for (int i = 0; i < 7; ++i) {
+        QuickbarSlotData &sl = g_quickbarHud.slots[i];
+        sl.x = g_quickbarHud.dockX + dockPadX + i * (slotSz + slotGap);
+        sl.y = g_quickbarHud.dockY + dockPadY;
+        sl.w = slotSz;
+        sl.h = slotSz;
+    }
+
+    const float togW = 108.0f * s;
+    const float togH = 24.0f * s;
+    g_quickbarHud.togW = togW;
+    g_quickbarHud.togH = togH;
+    g_quickbarHud.togX = (sw - togW) * 0.5f;
+    g_quickbarHud.togY = expanded ? (g_quickbarHud.dockY - 6.0f * s - togH) : (sh - marginB - togH);
+}
+
+static void DrawQuickbarHud(float sw, float sh) {
+    bool serverVis = false;
+    bool expanded = true;
+    int activeSlot = -1;
+    char slotNames[7][48] = {};
+    int slotQtys[7] = {};
+    {
+        std::lock_guard<std::mutex> lk(g_quickbarHud.mtx);
+        serverVis = g_quickbarHud.serverVisible;
+        expanded = g_quickbarHud.expanded;
+        activeSlot = g_quickbarHud.activeSlot;
+        for (int i = 0; i < 7; ++i) {
+            strncpy(slotNames[i], g_quickbarHud.slots[i].name, sizeof(slotNames[i]) - 1);
+            slotQtys[i] = g_quickbarHud.slots[i].qty;
+        }
+    }
+
+    bool vis = ShouldShowQuickbarHud(serverVis);
+    g_quickbarHud.renderVisible = vis;
+    if (!vis) return;
+
+    LayoutQuickbarHud(sw, sh, expanded);
+
+    // When Aurora CEF is active, CEF renders the Sky Blue Dark Glass Quickbar visuals
+    // and ImGui acts purely as an invisible direct multi-touch hitbox layer.
+    if (OmpCefHandshake::IsResourcesReady()) return;
+
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+
+    const float s = g_quickbarHud.scale;
+    ImFont *font = ImGui::GetFont();
+
+    // --- Toggle Pill ("H  QUICKBAR" + vector chevron) ---
+    {
+        float togR = g_quickbarHud.togH * 0.5f;
+        ImVec2 tp0(g_quickbarHud.togX, g_quickbarHud.togY);
+        ImVec2 tp1(g_quickbarHud.togX + g_quickbarHud.togW, g_quickbarHud.togY + g_quickbarHud.togH);
+        dl->AddRectFilled(ImVec2(tp0.x, tp0.y + 2.0f), ImVec2(tp1.x, tp1.y + 3.0f),
+                          IM_COL32(0, 0, 0, 80), togR, ImDrawCornerFlags_All);
+        dl->AddRectFilled(tp0, tp1,
+                          g_quickbarHud.togPressed ? IM_COL32(0, 140, 230, 175) : IM_COL32(10, 15, 24, 224),
+                          togR, ImDrawCornerFlags_All);
+        dl->AddRect(tp0, tp1,
+                    g_quickbarHud.togPressed ? IM_COL32(72, 220, 255, 245) : IM_COL32(72, 220, 255, 96),
+                    togR, ImDrawCornerFlags_All, 1.2f);
+
+        float tx = g_quickbarHud.togX + 9.0f * s;
+        float tcy = g_quickbarHud.togY + g_quickbarHud.togH * 0.5f;
+        float keySz = 15.0f * s;
+        dl->AddRectFilled(ImVec2(tx, tcy - keySz * 0.5f), ImVec2(tx + keySz, tcy + keySz * 0.5f),
+                          IM_COL32(0, 162, 255, 88), 4.0f * s, ImDrawCornerFlags_All);
+        dl->AddRect(ImVec2(tx, tcy - keySz * 0.5f), ImVec2(tx + keySz, tcy + keySz * 0.5f),
+                    IM_COL32(72, 220, 255, 195), 4.0f * s, ImDrawCornerFlags_All, 1.0f);
+        float kFont = 10.0f * s;
+        ImVec2 hSz = font ? font->CalcTextSizeA(kFont, 50.0f, 0.0f, "H") : ImVec2(7.0f * s, kFont);
+        dl->AddText(font, kFont, ImVec2(tx + (keySz - hSz.x) * 0.5f, tcy - hSz.y * 0.5f),
+                    IM_COL32(72, 220, 255, 255), "H");
+
+        float lFont = 10.2f * s;
+        const char *lbl = "QUICKBAR";
+        ImVec2 lSz = font ? font->CalcTextSizeA(lFont, 120.0f, 0.0f, lbl) : ImVec2(54.0f * s, lFont);
+        float lx = tx + keySz + 6.0f * s;
+        dl->AddText(font, lFont, ImVec2(lx, tcy - lSz.y * 0.5f),
+                    IM_COL32(235, 246, 255, 235), lbl);
+
+        // Crisp vector chevron instead of ASCII 'v' / '^'
+        float chX = lx + lSz.x + 7.5f * s;
+        float chW = 3.2f * s;
+        float chH = 2.0f * s;
+        ImU32 chCol = IM_COL32(72, 220, 255, 220);
+        if (expanded) {
+            dl->AddLine(ImVec2(chX - chW, tcy - chH), ImVec2(chX, tcy + chH), chCol, 1.5f * s);
+            dl->AddLine(ImVec2(chX, tcy + chH), ImVec2(chX + chW, tcy - chH), chCol, 1.5f * s);
+        } else {
+            dl->AddLine(ImVec2(chX - chW, tcy + chH), ImVec2(chX, tcy - chH), chCol, 1.5f * s);
+            dl->AddLine(ImVec2(chX, tcy - chH), ImVec2(chX + chW, tcy + chH), chCol, 1.5f * s);
+        }
+    }
+
+    if (!expanded) return;
+
+    // --- 7-Slot Sky Blue Dark Glass Dock (matches CEF .quickbar-dock 1:1) ---
+    float dockR = 13.0f * s;
+    ImVec2 dp0(g_quickbarHud.dockX, g_quickbarHud.dockY);
+    ImVec2 dp1(g_quickbarHud.dockX + g_quickbarHud.dockW, g_quickbarHud.dockY + g_quickbarHud.dockH);
+    dl->AddRectFilled(ImVec2(dp0.x, dp0.y + 3.0f), ImVec2(dp1.x, dp1.y + 4.5f),
+                      IM_COL32(0, 0, 0, 105), dockR, ImDrawCornerFlags_All);
+    dl->AddRectFilled(dp0, dp1, IM_COL32(10, 15, 24, 224), dockR, ImDrawCornerFlags_All);
+    // Subtle cyan top accent hairline inside dock
+    dl->AddLine(ImVec2(dp0.x + dockR, dp0.y + 1.0f), ImVec2(dp1.x - dockR, dp0.y + 1.0f),
+                IM_COL32(72, 220, 255, 64), 1.0f);
+    dl->AddRect(dp0, dp1, IM_COL32(72, 220, 255, 86), dockR, ImDrawCornerFlags_All, 1.25f);
+
+    for (int i = 0; i < 7; ++i) {
+        const QuickbarSlotData &sl = g_quickbarHud.slots[i];
+        bool hasItem = (slotNames[i][0] != '\0' && slotQtys[i] > 0);
+        bool isActive = (hasItem && activeSlot == i);
+        float sr = 9.5f * s;
+        ImVec2 sp0(sl.x, sl.y);
+        ImVec2 sp1(sl.x + sl.w, sl.y + sl.h);
+
+        ImU32 bgCol = isActive ? IM_COL32(0, 130, 220, 118)
+                               : (sl.pressed ? IM_COL32(0, 162, 255, 90)
+                                             : (hasItem ? IM_COL32(6, 10, 17, 215) : IM_COL32(6, 10, 17, 155)));
+        ImU32 bdCol = isActive ? IM_COL32(72, 220, 255, 240)
+                               : (sl.pressed ? IM_COL32(72, 220, 255, 200)
+                                             : (hasItem ? IM_COL32(255, 255, 255, 40) : IM_COL32(255, 255, 255, 24)));
+        dl->AddRectFilled(sp0, sp1, bgCol, sr, ImDrawCornerFlags_All);
+        dl->AddRect(sp0, sp1, bdCol, sr, ImDrawCornerFlags_All, isActive ? 1.6f : 1.05f);
+
+        // Keycap badge (1..7)
+        float kbSz = 15.0f * s;
+        ImVec2 kb0(sl.x + 4.0f * s, sl.y + 4.0f * s);
+        ImVec2 kb1(kb0.x + kbSz, kb0.y + kbSz);
+        dl->AddRectFilled(kb0, kb1, isActive ? IM_COL32(0, 162, 255, 235) : IM_COL32(10, 15, 24, 220),
+                          4.0f * s, ImDrawCornerFlags_All);
+        dl->AddRect(kb0, kb1, isActive ? IM_COL32(72, 220, 255, 255) : IM_COL32(255, 255, 255, 38),
+                    4.0f * s, ImDrawCornerFlags_All, 1.0f);
+        char keyStr[4];
+        snprintf(keyStr, sizeof(keyStr), "%d", i + 1);
+        float kPx = 10.0f * s;
+        ImVec2 kSz = font ? font->CalcTextSizeA(kPx, 30.0f, 0.0f, keyStr) : ImVec2(6.0f * s, kPx);
+        dl->AddText(font, kPx, ImVec2(kb0.x + (kbSz - kSz.x) * 0.5f, kb0.y + (kbSz - kSz.y) * 0.5f),
+                    isActive ? IM_COL32(255, 255, 255, 255) : IM_COL32(210, 232, 255, 195), keyStr);
+
+        if (hasItem) {
+            // Quantity badge (top-right when qty > 1)
+            if (slotQtys[i] > 1) {
+                char qStr[16];
+                snprintf(qStr, sizeof(qStr), "x%d", slotQtys[i]);
+                float qPx = 10.0f * s;
+                ImVec2 qSz = font ? font->CalcTextSizeA(qPx, 50.0f, 0.0f, qStr) : ImVec2(14.0f * s, qPx);
+                dl->AddText(font, qPx, ImVec2(sl.x + sl.w - qSz.x - 4.0f * s, sl.y + 3.5f * s),
+                            IM_COL32(72, 220, 255, 255), qStr);
+            }
+
+            // Center vector icon
+            float icx = sl.x + sl.w * 0.5f;
+            float icy = sl.y + sl.h * 0.46f;
+            DrawQuickbarItemIcon(dl, slotNames[i], icx, icy, 24.0f * s * (sl.pressed ? 0.92f : 1.0f),
+                                 isActive ? IM_COL32(190, 246, 255, 255) : IM_COL32(240, 248, 255, 240));
+
+            // Truncated item label at bottom
+            char shortName[12];
+            strncpy(shortName, slotNames[i], 10);
+            shortName[10] = '\0';
+            float nPx = 9.2f * s;
+            ImVec2 nSz = font ? font->CalcTextSizeA(nPx, sl.w - 4.0f * s, 0.0f, shortName) : ImVec2(32.0f * s, nPx);
+            float nx = sl.x + (sl.w - nSz.x) * 0.5f;
+            if (nx < sl.x + 2.0f * s) nx = sl.x + 2.0f * s;
+            float ny = sl.y + sl.h - nSz.y - 3.0f * s;
+            dl->AddText(font, nPx, ImVec2(nx, ny), IM_COL32(235, 246, 255, 225), shortName);
+        }
+    }
+}
+
+static bool HandleQuickbarTouch(int actionType, int pointerId, int x, int y) {
+    if (actionType == 1 || actionType == 4) {
+        if (g_quickbarHud.togPointer == pointerId) {
+            g_quickbarHud.togPointer = -1;
+            g_quickbarHud.togPressed = false;
+            return true;
+        }
+        for (int i = 0; i < 7; ++i) {
+            if (g_quickbarHud.slots[i].activePointer == pointerId) {
+                g_quickbarHud.slots[i].activePointer = -1;
+                g_quickbarHud.slots[i].pressed = false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (actionType == 3) {
+        if (g_quickbarHud.togPointer == pointerId) return true;
+        for (int i = 0; i < 7; ++i) {
+            if (g_quickbarHud.slots[i].activePointer == pointerId) return true;
+        }
+        return false;
+    }
+
+    if (!g_quickbarHud.renderVisible || g_screenW <= 0 || g_screenH <= 0) return false;
+
+    if (actionType == 2) {
+        float fx = (float)x;
+        float fy = (float)y;
+        const float slop = 6.0f;
+
+        // Toggle pill hit-test
+        if (fx >= g_quickbarHud.togX - slop && fx <= g_quickbarHud.togX + g_quickbarHud.togW + slop &&
+            fy >= g_quickbarHud.togY - slop && fy <= g_quickbarHud.togY + g_quickbarHud.togH + slop) {
+            g_quickbarHud.togPointer = pointerId;
+            g_quickbarHud.togPressed = true;
+            {
+                std::lock_guard<std::mutex> lk(g_quickbarHud.mtx);
+                g_quickbarHud.expanded = !g_quickbarHud.expanded;
+            }
+            OmpCefHandshake::SendClientEventJson(1100, "hud:qbToggle", "[]");
+            return true;
+        }
+
+        bool expanded = false;
+        {
+            std::lock_guard<std::mutex> lk(g_quickbarHud.mtx);
+            expanded = g_quickbarHud.expanded;
+        }
+        if (!expanded) return false;
+
+        // 7 slots hit-test
+        for (int i = 0; i < 7; ++i) {
+            QuickbarSlotData &sl = g_quickbarHud.slots[i];
+            if (fx >= sl.x - 2.0f && fx <= sl.x + sl.w + 2.0f &&
+                fy >= sl.y - slop && fy <= sl.y + sl.h + slop) {
+                bool hasItem = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_quickbarHud.mtx);
+                    hasItem = (sl.name[0] != '\0' && sl.qty > 0);
+                }
+                sl.activePointer = pointerId;
+                sl.pressed = true;
+                if (hasItem) {
+                    char jsonArgs[16];
+                    snprintf(jsonArgs, sizeof(jsonArgs), "[%d]", i);
+                    OmpCefHandshake::SendClientEventJson(1100, "hud:qbUse", jsonArgs);
+                } else {
+                    OmpCefHandshake::SendClientEventJson(1100, "hud:quickAction", "[\"quickbar\"]");
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 // --- Chat / Command History (PC Up/Down arrows + Mobile Prev/Next buttons) ---
 static constexpr int kMaxChatHistory = 32;
@@ -3535,6 +4386,29 @@ void TriggerHitmarker(bool heavy) {
     g_hitmarkerHeavy = heavy;
 }
 
+void SetQuickbarSlot(int slotIdx, const char *itemName, int modelId, int qty) {
+    if (slotIdx < 0 || slotIdx >= 7) return;
+    std::lock_guard<std::mutex> lk(g_quickbarHud.mtx);
+    QuickbarSlotData &sl = g_quickbarHud.slots[slotIdx];
+    if (itemName && itemName[0] && qty > 0) {
+        strncpy(sl.name, itemName, sizeof(sl.name) - 1);
+        sl.name[sizeof(sl.name) - 1] = '\0';
+        sl.modelId = modelId;
+        sl.qty = qty;
+    } else {
+        sl.name[0] = '\0';
+        sl.modelId = 0;
+        sl.qty = 0;
+    }
+}
+
+void SetQuickbarState(bool visible, bool expanded, int activeSlot) {
+    std::lock_guard<std::mutex> lk(g_quickbarHud.mtx);
+    g_quickbarHud.serverVisible = visible;
+    g_quickbarHud.expanded = expanded;
+    g_quickbarHud.activeSlot = activeSlot;
+}
+
 static void DrawHitmarker(float sw, float sh, float dt) {
     if (g_hitmarkerTimer <= 0.0f) return;
     g_hitmarkerTimer -= dt;
@@ -3693,7 +4567,8 @@ void Render(int screenWidth, int screenHeight) {
         return;
     }
 
-    if (!g_hideHudHeld) {
+    const bool hideAllOverlay = g_hideHudHeld || CinematicCam::IsCleanHideEnabled();
+    if (!hideAllOverlay) {
         DrawNametags();
         DrawTextLabels3D();
         DrawTextDraws((float)screenWidth, (float)screenHeight);
@@ -3800,8 +4675,10 @@ void Render(int screenWidth, int screenHeight) {
         }
     }
     if (!SampPauseMenu::IsOpen()) {
-        DrawChatWindow((float)screenWidth, (float)screenHeight);
-        if (!g_hideHudHeld) {
+        if (!CinematicCam::IsCleanHideEnabled()) {
+            DrawChatWindow((float)screenWidth, (float)screenHeight);
+        }
+        if (!g_hideHudHeld && !CinematicCam::IsCleanHideEnabled()) {
             DrawStatusPill((float)screenWidth);
             if (g_killFeedVisible) {
                 DrawKillFeed((float)screenWidth);
@@ -3817,6 +4694,8 @@ void Render(int screenWidth, int screenHeight) {
     if (!g_hideHudHeld && !SampPauseMenu::IsOpen()) {
         Minimap3D::Render(screenWidth, screenHeight);
         DrawVoiceMicHud((float)screenWidth, (float)screenHeight);
+        DrawTopRightHud((float)screenWidth, (float)screenHeight);
+        DrawQuickbarHud((float)screenWidth, (float)screenHeight);
 #if defined(__ANDROID__) || defined(__APPLE__)
         DrawQuickKeysBar((float)screenWidth, (float)screenHeight);
         DrawPassengerRideButton((float)screenWidth, (float)screenHeight);
@@ -3850,6 +4729,12 @@ static bool g_overlayOwnsPointer[10] = {};
 bool OnTouch(int actionType, int pointerId, int x, int y) {
     if (!SampPauseMenu::IsOpen()) {
         if (HandleVoiceMicTouch(actionType, pointerId, x, y)) {
+            return true;
+        }
+        if (HandleTopRightHudTouch(actionType, pointerId, x, y)) {
+            return true;
+        }
+        if (HandleQuickbarTouch(actionType, pointerId, x, y)) {
             return true;
         }
 #if defined(__ANDROID__) || defined(__APPLE__)

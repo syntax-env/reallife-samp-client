@@ -412,6 +412,15 @@ void Init(HWND parentHwnd) {
 
 void Tick() {
     if (g_ready) {
+        static DWORD s_lastStallReloadTick = 0;
+        DWORD nowStallTick = GetTickCount();
+        if (g_navigated && OmpCefHandshake::IsHttpPollStalled() &&
+            (nowStallTick - s_lastStallReloadTick >= 8000)) {
+            s_lastStallReloadTick = nowStallTick;
+            OmpCefHandshake::LogDiagnostic("WebView2", "HTTP poll stalled -> auto-reloading CEF host");
+            g_navigatedUrl.clear();
+            g_navigated = false;
+        }
         NavigateIfReady();
     }
     if (g_ready && g_navigated && g_visible) {
@@ -433,6 +442,10 @@ void Tick() {
             if (nowTick - s_lastGeoCheckTick >= 66) {
                 s_lastGeoCheckTick = nowTick;
                 SyncOverlayGeometry(false);
+                if (g_overlayHwnd && !IsWindowVisible(g_overlayHwnd) && !IsIconic(g_parentHwnd) && IsWindowVisible(g_parentHwnd)) {
+                    ShowWindow(g_overlayHwnd, SW_SHOWNOACTIVATE);
+                    if (g_controller) g_controller->put_IsVisible(TRUE);
+                }
                 // Guard against WebView2 stealing keyboard focus asynchronously when a
                 // hidden/passive CEF iframe loads (e.g. inventory/HUD right after spawn).
                 if (!wantFocus && g_overlayHwnd && g_parentHwnd) {

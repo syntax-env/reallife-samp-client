@@ -117,6 +117,7 @@ struct RemotePlayerSlot {
     float lastMeleeTime = 0.0f;
     float lastSyncedMeleeAnimTime = -10.0f;
     float lastMeleeHitTime = -10.0f;
+    float meleeSwingHitStart = -10.0f;
     float meleeSwingUntil = -10.0f;
     bool meleeSwingHitConsumed = true;
     uint8_t meleeComboIdx = 0;
@@ -576,6 +577,7 @@ void AddRemotePlayer(uint16_t playerId, uint8_t team, uint32_t skin,
     slot.lastMeleeTime = -10.0f;
     slot.lastSyncedMeleeAnimTime = -10.0f;
     slot.lastMeleeHitTime = -10.0f;
+    slot.meleeSwingHitStart = -10.0f;
     slot.meleeSwingUntil = -10.0f;
     slot.meleeSwingHitConsumed = true;
     slot.lastMoveState = PEDMOVE_STILL;
@@ -1209,54 +1211,20 @@ void ApplyRemoteOnFootSync(uint16_t playerId, const SampOnFootSyncData &sync, bo
         slot.playingPartialAnim = IsPartialAnimation(lib, anim);
     }
 
-    // Open a 0.34s active melee strike window on every remote melee swing.
-    // Never re-open from a lingering melee animation (isEffectiveMeleeAnim) after a swing
-    // already connected — only from a fresh swing or a held attack key past full combo cooldown.
+    // Open a delayed contact window on every remote melee swing so damage only evaluates
+    // once the weapon actually swings forward (never on frame-0 windup).
     bool continuousMeleeSwing = meleeAttackKey && !wantDuck &&
                                 g_worldAnimTime > slot.meleeSwingUntil &&
                                 (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.55f;
     if ((playedSyncedAttackAnim || triggeredFallbackMelee || continuousMeleeSwing) &&
         slot.currentWeapon <= 15) {
-        slot.meleeSwingUntil = g_worldAnimTime + 0.34f;
+        bool longMelee = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
+                          slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
+                          slot.currentWeapon == 15);
+        float windupSec = longMelee ? 0.18f : 0.14f;
+        slot.meleeSwingHitStart = g_worldAnimTime + windupSec;
+        slot.meleeSwingUntil = g_worldAnimTime + (longMelee ? 0.38f : 0.32f);
         slot.meleeSwingHitConsumed = false;
-    }
-
-    // Immediate frame-0 victim-side melee hit check (UpdateAll also checks every frame
-    // during the 0.34s active swing window).
-    if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
-        slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
-        (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.52f) {
-        if (CPlayerPed *localPed = CWorld::Players[0].pPed) {
-            if (localPed->m_nHealth > 0.0f && !localPed->m_nPedFlags.bInVehicle) {
-                CVector ap = ped->GetPosition();
-                CVector lp = localPed->GetPosition();
-                float dx = lp.x - ap.x;
-                float dy = lp.y - ap.y;
-                float dz = lp.z - ap.z;
-                float dist2D = sqrtf(dx * dx + dy * dy);
-                float sdx = lp.x - slot.syncedPos[0];
-                float sdy = lp.y - slot.syncedPos[1];
-                float sDist2D = sqrtf(sdx * sdx + sdy * sdy);
-                float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
-                               slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
-                               slot.currentWeapon == 15)
-                                  ? 1.85f
-                                  : ((slot.currentWeapon == 3 || slot.currentWeapon == 4) ? 1.60f : 1.35f);
-                if (dist2D <= reach && sDist2D <= (reach + 0.35f) && fabsf(dz) < 1.35f) {
-                    float fwdX = -sinf(slot.targetHeading);
-                    float fwdY = cosf(slot.targetHeading);
-                    float dot = (dist2D > 0.05f) ? ((dx * fwdX + dy * fwdY) / dist2D) : 1.0f;
-                    if ((dot >= 0.40f || dist2D < 0.85f) &&
-                        CWorld::GetIsLineOfSightClear(CVector(ap.x, ap.y, ap.z + 0.5f),
-                                                      CVector(lp.x, lp.y, lp.z + 0.5f),
-                                                      true, true, false, true, false, false, false)) {
-                        slot.meleeSwingHitConsumed = true;
-                        slot.lastMeleeHitTime = g_worldAnimTime;
-                        g_onRemoteMeleeHit(playerId, slot.currentWeapon);
-                    }
-                }
-            }
-        }
     }
 
     // Update or clear remote gun aiming stance if keys stopped aiming/firing OR switched to non-gun
@@ -3241,8 +3209,10 @@ void UpdateAll(float dt) {
         ped->m_nPhysicalFlags.bDoGravity = 0;
         ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
 
-        // Per-frame active melee strike window check (handles mid-swing lunges & moving targets)
-        if (!slot.meleeSwingHitConsumed && g_worldAnimTime <= slot.meleeSwingUntil &&
+        // Per-frame active melee contact window check (only fires after windup reaches visual impact)
+        if (!slot.meleeSwingHitConsumed &&
+            g_worldAnimTime >= slot.meleeSwingHitStart &&
+            g_worldAnimTime <= slot.meleeSwingUntil &&
             !slot.isDead && slot.currentWeapon <= 15 && g_onRemoteMeleeHit &&
             (g_worldAnimTime - slot.lastSyncTime) < 0.5f &&
             (g_worldAnimTime - slot.lastMeleeHitTime) >= 0.52f) {
@@ -3260,13 +3230,13 @@ void UpdateAll(float dt) {
                     float reach = (slot.currentWeapon == 8 || slot.currentWeapon == 2 || slot.currentWeapon == 5 ||
                                    slot.currentWeapon == 6 || slot.currentWeapon == 7 || slot.currentWeapon == 9 ||
                                    slot.currentWeapon == 15)
-                                      ? 1.85f
-                                      : ((slot.currentWeapon == 3 || slot.currentWeapon == 4) ? 1.60f : 1.35f);
-                    if (dist2D <= reach && sDist2D <= (reach + 0.35f) && fabsf(mdz) < 1.35f) {
-                        float fwdX = -sinf(slot.targetHeading);
-                        float fwdY = cosf(slot.targetHeading);
+                                      ? 1.58f
+                                      : ((slot.currentWeapon == 3 || slot.currentWeapon == 4) ? 1.35f : 1.18f);
+                    if (dist2D <= reach && sDist2D <= (reach + 0.25f) && fabsf(mdz) < 1.15f) {
+                        float fwdX = -sinf(ped->m_fCurrentHeading);
+                        float fwdY = cosf(ped->m_fCurrentHeading);
                         float dot = (dist2D > 0.05f) ? ((mdx * fwdX + mdy * fwdY) / dist2D) : 1.0f;
-                        if ((dot >= 0.40f || dist2D < 0.85f) &&
+                        if ((dot >= 0.55f || dist2D < 0.72f) &&
                             CWorld::GetIsLineOfSightClear(CVector(ap.x, ap.y, ap.z + 0.5f),
                                                           CVector(lp.x, lp.y, lp.z + 0.5f),
                                                           true, true, false, true, false, false, false)) {

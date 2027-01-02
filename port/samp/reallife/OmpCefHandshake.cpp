@@ -1,6 +1,8 @@
 #include "OmpCefHandshake.h"
+#include "CinematicCam.h"
 #include "OmpCefCrypto.h"
 #include "OmpCefKcp.h"
+#include "../ui/SampOverlay.h"
 
 #include <algorithm>
 #include <atomic>
@@ -113,7 +115,7 @@ constexpr uint8_t kArgBool = 3;
 
 constexpr uint32_t kDefaultClientVersion = (1u << 24) | (4u << 16) | (2u << 8) | 0u; // 1.4.2.0
 constexpr int kCefPortOffset = 2;
-constexpr int kMaxJoinAttempts = 12;
+constexpr int kMaxJoinAttempts = 36;
 
 struct OmpArg {
     uint8_t type = kArgString;
@@ -541,10 +543,19 @@ struct Session {
     std::unordered_map<std::string, std::unordered_map<std::string, std::vector<uint8_t>>> vfs;
 
     // Queued JSON server events for /__cef_poll (non-blocking WSAPoll/poll HTTP server)
+    struct ActiveBrowserRec {
+        std::string url;
+        bool visible = true;
+        bool focused = false;
+        bool controlsChat = false;
+    };
     std::mutex evMutex;
     std::condition_variable evCv;
     std::deque<std::string> eventQueue;
+    std::unordered_map<int32_t, ActiveBrowserRec> activeBrowsers;
     std::atomic<uint64_t> lastHttpPollMs{0};
+    std::atomic<uint64_t> resourcesReadyMs{0};
+    std::atomic<uint32_t> hostLoadCount{0};
     std::atomic<uint32_t> activeHttpConns{0};
     std::unordered_set<int32_t> focusedBrowsers;
     std::atomic<bool> hasFocusedBrowser{false};
@@ -737,6 +748,7 @@ static void FinishResourcesLocked() {
     std::vector<uint8_t> dc = {kTypeDownloadComplete};
     SendKcpLocked(dc);
     g_sess.resourcesReady = true;
+    g_sess.resourcesReadyMs.store(NowMs(), std::memory_order_relaxed);
 
     // Flush any CreateBrowser acks that arrived while downloading
     for (const auto &ack : g_sess.pendingBrowserAcks) {
@@ -938,8 +950,38 @@ static void DrainKcpLocked() {
                     if (en) g_sess.enabledKeys.insert(vk);
                     else g_sess.enabledKeys.erase(vk);
                     CEF_LOGI("  -> EnableKey vk=0x%X (%d) enabled=%d", vk, vk, en ? 1 : 0);
+                } else if (evName == "hud:qbSlot" && args.size() >= 4 &&
+                           args[0].type == kArgInt && args[1].type == kArgString &&
+                           args[2].type == kArgInt && args[3].type == kArgInt) {
+                    SampOverlay::SetQuickbarSlot(args[0].intVal, args[1].strVal.c_str(),
+                                                 args[2].intVal, args[3].intVal);
+                } else if (evName == "hud:qbState" && args.size() >= 3 &&
+                           args[0].type == kArgInt && args[1].type == kArgInt &&
+                           args[2].type == kArgInt) {
+                    SampOverlay::SetQuickbarState(args[0].intVal != 0, args[1].intVal != 0,
+                                                  args[2].intVal);
+                } else if (evName == "cam:open") {
+                    float maxR = 20.0f;
+                    bool isAdm = false;
+                    if (!args.empty()) {
+                        maxR = (args[0].type == kArgFloat) ? args[0].floatVal : (float)args[0].intVal;
+                    }
+                    if (args.size() >= 2) {
+                        isAdm = (args[1].type == kArgBool) ? args[1].boolVal : (args[1].intVal != 0);
+                    }
+                    CinematicCam::Enter(maxR, isAdm);
+                } else if (evName == "cam:close") {
+                    CinematicCam::Exit();
                 }
                 if (evName == "FocusBrowser" && args.size() >= 2 && args[0].type == kArgInt && args[1].type == kArgBool) {
+                    {
+                        std::lock_guard<std::mutex> elk(g_sess.evMutex);
+                        auto it = g_sess.activeBrowsers.find(args[0].intVal);
+                        if (it != g_sess.activeBrowsers.end()) {
+                            it->second.focused = args[1].boolVal;
+                            if (args[1].boolVal) it->second.visible = true;
+                        }
+                    }
                     if (args[1].boolVal) g_sess.focusedBrowsers.insert(args[0].intVal);
                     else g_sess.focusedBrowsers.erase(args[0].intVal);
                     bool nowFocused = !g_sess.focusedBrowsers.empty();
@@ -948,6 +990,10 @@ static void DrainKcpLocked() {
                         CEF_LOGI("CEF interactive focus -> %s (active=%zu)", nowFocused ? "ON" : "OFF", g_sess.focusedBrowsers.size());
                     }
                 } else if (evName == "DestroyBrowser" && !args.empty() && args[0].type == kArgInt) {
+                    {
+                        std::lock_guard<std::mutex> elk(g_sess.evMutex);
+                        g_sess.activeBrowsers.erase(args[0].intVal);
+                    }
                     g_sess.focusedBrowsers.erase(args[0].intVal);
                     bool nowFocused = !g_sess.focusedBrowsers.empty();
                     if (nowFocused != g_sess.hasFocusedBrowser.load()) {
@@ -955,12 +1001,28 @@ static void DrainKcpLocked() {
                         CEF_LOGI("CEF interactive focus -> %s (active=%zu)", nowFocused ? "ON" : "OFF", g_sess.focusedBrowsers.size());
                     }
                 } else if (evName == "SetBrowserVisible" && args.size() >= 2 && args[0].type == kArgInt &&
-                           args[1].type == kArgBool && !args[1].boolVal) {
-                    g_sess.focusedBrowsers.erase(args[0].intVal);
-                    bool nowFocused = !g_sess.focusedBrowsers.empty();
-                    if (nowFocused != g_sess.hasFocusedBrowser.load()) {
-                        g_sess.hasFocusedBrowser = nowFocused;
-                        CEF_LOGI("CEF interactive focus -> %s (active=%zu)", nowFocused ? "ON" : "OFF", g_sess.focusedBrowsers.size());
+                           args[1].type == kArgBool) {
+                    {
+                        std::lock_guard<std::mutex> elk(g_sess.evMutex);
+                        auto it = g_sess.activeBrowsers.find(args[0].intVal);
+                        if (it != g_sess.activeBrowsers.end()) {
+                            it->second.visible = args[1].boolVal;
+                            if (!args[1].boolVal) it->second.focused = false;
+                        }
+                    }
+                    if (!args[1].boolVal) {
+                        g_sess.focusedBrowsers.erase(args[0].intVal);
+                        bool nowFocused = !g_sess.focusedBrowsers.empty();
+                        if (nowFocused != g_sess.hasFocusedBrowser.load()) {
+                            g_sess.hasFocusedBrowser = nowFocused;
+                            CEF_LOGI("CEF interactive focus -> %s (active=%zu)", nowFocused ? "ON" : "OFF", g_sess.focusedBrowsers.size());
+                        }
+                    }
+                } else if (evName == "LoadUrl" && args.size() >= 2 && args[0].type == kArgInt && args[1].type == kArgString) {
+                    std::lock_guard<std::mutex> elk(g_sess.evMutex);
+                    auto it = g_sess.activeBrowsers.find(args[0].intVal);
+                    if (it != g_sess.activeBrowsers.end()) {
+                        it->second.url = args[1].strVal;
                     }
                 }
                 if (evName == "CreateBrowser" && !args.empty() && args[0].type == kArgInt) {
@@ -970,6 +1032,15 @@ static void DrainKcpLocked() {
                     // NOTE: args[3] is controls_chat, NOT hidden!
                     bool focused = (args.size() >= 3 && args[2].type == kArgBool) ? args[2].boolVal : false;
                     bool controlsChat = (args.size() >= 4 && args[3].type == kArgBool) ? args[3].boolVal : false;
+                    {
+                        std::lock_guard<std::mutex> elk(g_sess.evMutex);
+                        Session::ActiveBrowserRec rec;
+                        rec.url = urlStr;
+                        rec.visible = true;
+                        rec.focused = focused;
+                        rec.controlsChat = controlsChat;
+                        g_sess.activeBrowsers[realBid] = std::move(rec);
+                    }
                     if (focused) {
                         g_sess.focusedBrowsers.insert(realBid);
                         if (!g_sess.hasFocusedBrowser.load()) {
@@ -1027,7 +1098,7 @@ static void HandleUdpLocked(const uint8_t *data, size_t len) {
         g_sess.hasKeys = true;
         g_sess.state = 2;
         g_sess.finalizeAttempts = 0;
-        g_sess.nextActionMs = NowMs() + 500;
+        g_sess.nextActionMs = NowMs() + 800;
 
         std::vector<uint8_t> fin;
         WriteU8(fin, kTypeHandshakeFinalize);
@@ -1101,10 +1172,13 @@ static void WorkerLoop() {
             if (g_sess.state == 1 && now >= g_sess.nextActionMs) {
                 g_sess.joinAttempts++;
                 if (g_sess.joinAttempts > kMaxJoinAttempts) {
+                    CEF_LOGW("Aurora CEF handshake timed out after %d RequestJoin attempts", kMaxJoinAttempts);
                     g_sess.running = false;
                     break;
                 }
-                if (g_sess.joinAttempts >= 2) {
+                // Keep the SAME UDP socket across normal retries so in-flight HandshakeChallenge
+                // replies are never dropped by the OS; only rotate every 6th attempt for stale NAT.
+                if (g_sess.joinAttempts > 1 && (g_sess.joinAttempts % 6) == 0) {
                     SocketHandle ns = CreateNonBlockingUdp();
                     if (ns != kInvalidSocket) {
                         CloseSock(g_sess.sock);
@@ -1116,20 +1190,21 @@ static void WorkerLoop() {
                 WriteI32(req, g_sess.playerId);
                 WriteU32(req, g_sess.clientVersion);
                 SendRawLocked(req.data(), req.size());
-                g_sess.nextActionMs = now + 500;
+                uint64_t retryDelay = (g_sess.joinAttempts <= 4) ? 350 : ((g_sess.joinAttempts <= 12) ? 600 : 900);
+                g_sess.nextActionMs = now + retryDelay;
             } else if (g_sess.state == 2 && now >= g_sess.nextActionMs) {
                 g_sess.finalizeAttempts++;
-                if (g_sess.finalizeAttempts <= 3 && g_sess.hasKeys && !g_sess.cookie.empty()) {
+                if (g_sess.finalizeAttempts <= 4 && g_sess.hasKeys && !g_sess.cookie.empty()) {
                     std::vector<uint8_t> fin;
                     WriteU8(fin, kTypeHandshakeFinalize);
                     WriteBytes(fin, g_sess.cookie.data(), (uint32_t)g_sess.cookie.size());
                     WriteBytes(fin, g_sess.clientPk, 32);
                     SendRawLocked(fin.data(), fin.size());
-                    g_sess.nextActionMs = now + 500;
+                    g_sess.nextActionMs = now + 800;
                 } else {
                     g_sess.state = 1;
                     g_sess.hasKeys = false;
-                    g_sess.nextActionMs = now;
+                    g_sess.nextActionMs = now + 200;
                 }
             } else if (g_sess.state == 3 && g_sess.kcp) {
                 g_sess.kcp->update((uint32_t)now);
@@ -1188,6 +1263,7 @@ static void WorkerLoop() {
                     {
                         std::lock_guard<std::mutex> elk(g_sess.evMutex);
                         g_sess.eventQueue.clear();
+                        g_sess.activeBrowsers.clear();
                         g_sess.eventQueue.push_back("{\"browserId\":0,\"event\":\"__ResetAllBrowsers\",\"args\":[]}");
                     }
                     // Open a fresh UDP socket immediately so aurora-mp/omp-cef cleanly accepts RequestJoin rejoin
@@ -1586,6 +1662,35 @@ static void ProcessHttpRequest(HttpConn &conn, const std::string &hdrs, const st
     if (qpos != std::string::npos) path.resize(qpos);
 
     if (path == "/__cef_host.html") {
+        uint32_t loadNum = g_sess.hostLoadCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        g_sess.lastHttpPollMs.store(now, std::memory_order_relaxed);
+        if (loadNum > 1) {
+            std::lock_guard<std::mutex> lk(g_sess.evMutex);
+            if (!g_sess.activeBrowsers.empty()) {
+                CEF_LOGI("CEF host reloaded (#%u) -> replaying %zu active browser(s)",
+                         loadNum, g_sess.activeBrowsers.size());
+                std::deque<std::string> replay;
+                for (const auto &kv : g_sess.activeBrowsers) {
+                    int32_t bid = kv.first;
+                    const auto &rec = kv.second;
+                    replay.push_back("{\"browserId\":0,\"event\":\"CreateBrowser\",\"args\":[" +
+                                     std::to_string(bid) + ",\"" + JsonEscape(rec.url) + "\"," +
+                                     (rec.focused ? "true" : "false") + "," +
+                                     (rec.controlsChat ? "true" : "false") + "]}");
+                    if (!rec.visible) {
+                        replay.push_back("{\"browserId\":0,\"event\":\"SetBrowserVisible\",\"args\":[" +
+                                         std::to_string(bid) + ",false]}");
+                    }
+                    if (rec.focused) {
+                        replay.push_back("{\"browserId\":0,\"event\":\"FocusBrowser\",\"args\":[" +
+                                         std::to_string(bid) + ",true]}");
+                    }
+                }
+                for (size_t ri = replay.size(); ri-- > 0; ) {
+                    g_sess.eventQueue.push_front(std::move(replay[ri]));
+                }
+            }
+        }
         AppendHttpResponse(conn.writeBuf, "200 OK", "text/html; charset=utf-8",
                            kCefHostHtml, strlen(kCefHostHtml), false, keepAlive);
     } else if (path == "/__cef_bridge.js") {
@@ -1593,30 +1698,11 @@ static void ProcessHttpRequest(HttpConn &conn, const std::string &hdrs, const st
                            kCefBridgeJs, strlen(kCefBridgeJs), true, keepAlive);
     } else if (path == "/__cef_poll") {
         g_sess.lastHttpPollMs.store(now, std::memory_order_relaxed);
-        std::string json;
-        {
-            std::lock_guard<std::mutex> lk(g_sess.evMutex);
-            if (!g_sess.eventQueue.empty()) {
-                json = "[";
-                bool first = true;
-                while (!g_sess.eventQueue.empty()) {
-                    if (!first) json += ",";
-                    first = false;
-                    json += g_sess.eventQueue.front();
-                    g_sess.eventQueue.pop_front();
-                }
-                json += "]";
-            }
-        }
-        if (!json.empty()) {
-            AppendHttpResponse(conn.writeBuf, "200 OK", "application/json; charset=utf-8",
-                               json.data(), json.size(), false, keepAlive);
-        } else {
-            // Park non-blocking until either an event arrives or 250ms elapses — zero threads blocked!
-            conn.waitingPoll = true;
-            conn.pollKeepAlive = keepAlive;
-            conn.pollStartMs = now;
-        }
+        // Always route through HttpServerLoop's zero-loss FlushHttpConn + batch-restore path
+        // so an aborted keep-alive socket can NEVER drop CreateBrowser / SetBrowserVisible events.
+        conn.waitingPoll = true;
+        conn.pollKeepAlive = keepAlive;
+        conn.pollStartMs = now;
     } else if (path == "/__cef_emit" && strcmp(method, "POST") == 0) {
         if (!bodyStr.empty()) {
             const char *body = bodyStr.c_str();
@@ -2042,16 +2128,18 @@ void Start(const char *host, uint16_t gamePort, int32_t playerId) {
     remote.sin_family = AF_INET;
     remote.sin_port = htons(cefPort);
 
-    struct addrinfo hints{};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_DGRAM;
-    struct addrinfo *res = nullptr;
-    if (getaddrinfo(host, nullptr, &hints, &res) != 0 || !res) {
-        CEF_LOGW("Failed to resolve CEF host %s", host);
-        return;
+    if (inet_pton(AF_INET, host, &remote.sin_addr) != 1) {
+        struct addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = nullptr;
+        if (getaddrinfo(host, nullptr, &hints, &res) != 0 || !res) {
+            CEF_LOGW("Failed to resolve CEF host %s", host);
+            return;
+        }
+        remote.sin_addr = ((sockaddr_in *)res->ai_addr)->sin_addr;
+        freeaddrinfo(res);
     }
-    remote.sin_addr = ((sockaddr_in *)res->ai_addr)->sin_addr;
-    freeaddrinfo(res);
 
     SocketHandle s = CreateNonBlockingUdp();
     if (s == kInvalidSocket) return;
@@ -2084,7 +2172,10 @@ void Start(const char *host, uint16_t gamePort, int32_t playerId) {
         {
             std::lock_guard<std::mutex> elk(g_sess.evMutex);
             g_sess.eventQueue.clear();
+            g_sess.activeBrowsers.clear();
         }
+        g_sess.resourcesReadyMs.store(0, std::memory_order_relaxed);
+        g_sess.hostLoadCount.store(0, std::memory_order_relaxed);
         g_sess.running = true;
     }
 
@@ -2124,12 +2215,25 @@ void Stop() {
     {
         std::lock_guard<std::mutex> elk(g_sess.evMutex);
         g_sess.eventQueue.clear();
+        g_sess.activeBrowsers.clear();
     }
+    g_sess.resourcesReadyMs.store(0, std::memory_order_relaxed);
+    g_sess.hostLoadCount.store(0, std::memory_order_relaxed);
     CEF_LOGI("Aurora CEF stopped cleanly");
 }
 
 bool IsConnected() { return g_sess.connected.load(); }
 bool IsResourcesReady() { return g_sess.resourcesReady.load(); }
+bool IsHttpPollStalled() {
+    if (!g_sess.resourcesReady.load(std::memory_order_relaxed)) return false;
+    uint64_t now = NowMs();
+    uint64_t lastPoll = g_sess.lastHttpPollMs.load(std::memory_order_relaxed);
+    if (lastPoll == 0) {
+        uint64_t readyAt = g_sess.resourcesReadyMs.load(std::memory_order_relaxed);
+        return (readyAt != 0 && (now - readyAt) > 6500);
+    }
+    return (now - lastPoll) > 6500;
+}
 bool HasFocusedBrowser() { return g_sess.hasFocusedBrowser.load(); }
 void SetGameMenuActive(bool active) {
     bool prev = g_sess.gameMenuActive.exchange(active);
@@ -2244,6 +2348,29 @@ void SendClientEventJson(int32_t browserId, const std::string &eventName, const 
             else { a.type = kArgInt; a.intVal = (int32_t)strtol(tok.c_str(), nullptr, 10); }
             args.push_back(a);
         }
+    }
+
+    if (eventName == "cam:cmd" && !args.empty() && args[0].type == kArgString) {
+        float fVal = 0.0f;
+        int iVal = 0;
+        if (args.size() >= 2) {
+            fVal = (args[1].type == kArgFloat) ? args[1].floatVal : (float)args[1].intVal;
+            iVal = (args[1].type == kArgInt) ? args[1].intVal : (int)fVal;
+        }
+        if (args.size() >= 3) {
+            iVal = (args[2].type == kArgInt) ? args[2].intVal : (args[2].type == kArgBool ? (args[2].boolVal ? 1 : 0) : iVal);
+        }
+        CinematicCam::HandleCefCommand(args[0].strVal.c_str(), fVal, iVal);
+        if (args[0].strVal == "fly") {
+            std::lock_guard<std::mutex> lock(g_sess.mutex);
+            if (iVal != 0) {
+                g_sess.focusedBrowsers.erase(browserId);
+            } else {
+                g_sess.focusedBrowsers.insert(browserId);
+            }
+            g_sess.hasFocusedBrowser = !g_sess.focusedBrowsers.empty();
+        }
+        return;
     }
 
     std::lock_guard<std::mutex> lock(g_sess.mutex);

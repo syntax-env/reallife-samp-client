@@ -196,7 +196,7 @@ class LauncherBridge {
   static final LauncherBridge instance = LauncherBridge._();
   static const MethodChannel _channel = MethodChannel('reallife.launcher/bridge');
   static const String lockedServerHost = '199.119.136.178';
-  static const int lockedServerPort = 7777;
+  static const int lockedServerPort = 7776;
   // Shared with open.mp launcher_auth.inc (RL_LAUNCHER_SECRET)
   static const String _launcherAuthSecret = 'RL26_Lnch#9f4A2c8E1b7D0xQ5mW3vK8';
 

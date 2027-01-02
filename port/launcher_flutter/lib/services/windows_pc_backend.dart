@@ -31,7 +31,7 @@ class WindowsPcBackend {
   String gtasaExePath = '';
   String nickname = 'Player_RL';
   static const String lockedServerHost = '199.119.136.178';
-  static const int lockedServerPort = 7777;
+  static const int lockedServerPort = 7776;
   String serverHost = lockedServerHost;
   int serverPort = lockedServerPort;
   static const String defaultApiBaseUrl = 'http://199.119.136.178:15070';
