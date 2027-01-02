@@ -786,7 +786,7 @@ extern "C" bool IOS_IsSoftKeyboardVisible()
 
 static NSString *const kRLPrefNickname = @"RealLifeRP.nickname";
 static NSString *const kRLLockedHost   = @"199.119.136.178";
-static const NSInteger kRLLockedPort   = 7776;
+static const NSInteger kRLLockedPort   = 7777;
 static NSString *const kRLPrefHost     = @"RealLifeRP.serverHost";
 static NSString *const kRLPrefPort     = @"RealLifeRP.serverPort";
 static NSString *const kRLPrefFpsLimit = @"RealLifeRP.fpsLimit";
@@ -997,7 +997,7 @@ static void RLQuerySampServerUdp(NSString *host, NSInteger port,
 
     NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if (![bundleVer isKindOfClass:[NSString class]] || bundleVer.length == 0) {
-        bundleVer = @"1.0.13";
+        bundleVer = @"1.0.14";
     }
 
     return @{

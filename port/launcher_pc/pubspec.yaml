@@ -1,7 +1,7 @@
 name: reallife_pc_launcher
 description: "Real Life Roleplay Hookless SA-MP Windows PC Launcher (Flutter Desktop)"
 publish_to: 'none'
-version: 1.0.13+13
+version: 1.0.14+14
 
 environment:
   sdk: ^3.14.3

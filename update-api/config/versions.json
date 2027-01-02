@@ -5,36 +5,36 @@
   },
   "server": {
     "host": "199.119.136.178",
-    "port": 7776,
+    "port": 7777,
     "name": "Real Life Roleplay"
   },
   "platforms": {
     "windows": {
-      "latestVersion": "1.0.13",
+      "latestVersion": "1.0.14",
       "minVersion": "1.0.0",
       "requireLatest": true,
       "gamedataVersion": "2026.12.31.1",
       "downloadUrl": "/api/v1/releases/windows",
       "sha256": "",
-      "changelog": "v1.0.13: Cross-platform RenderWare Fireworks (6 signature patterns + two-handed handheld with face lighting), Phra Pratip & Sky Lanterns (Packet 249), and performance optimizations."
+      "changelog": "v1.0.14: Production server 199.119.136.178:7777, DPI-proof mobile CEF HUD/Quickbar touch hitbox auto-sync, CEF self-heal, melee contact/knife step, and CinematicCam."
     },
     "android": {
-      "latestVersion": "1.0.13",
+      "latestVersion": "1.0.14",
       "minVersion": "1.0.0",
       "requireLatest": true,
       "gamedataVersion": "2026.12.31.1",
       "downloadUrl": "/api/v1/releases/android",
       "sha256": "",
-      "changelog": "v1.0.13: Cross-platform RenderWare Fireworks (6 signature patterns + two-handed handheld with face lighting), Phra Pratip & Sky Lanterns (Packet 249), and performance optimizations."
+      "changelog": "v1.0.14: Production server 199.119.136.178:7777, DPI-proof mobile CEF HUD/Quickbar touch hitbox auto-sync, CEF self-heal, melee contact/knife step, and CinematicCam."
     },
     "ios": {
-      "latestVersion": "1.0.13",
+      "latestVersion": "1.0.14",
       "minVersion": "1.0.0",
       "requireLatest": true,
       "gamedataVersion": "2026.12.31.1",
       "downloadUrl": "/api/v1/releases/ios",
       "sha256": "",
-      "changelog": "v1.0.13: Cross-platform RenderWare Fireworks (6 signature patterns + two-handed handheld with face lighting), Phra Pratip & Sky Lanterns (Packet 249), and performance optimizations."
+      "changelog": "v1.0.14: Production server 199.119.136.178:7777, DPI-proof mobile CEF HUD/Quickbar touch hitbox auto-sync, CEF self-heal, melee contact/knife step, and CinematicCam."
     }
   }
 }
