@@ -1,11 +1,19 @@
 #include "FashionFxSystem.h"
+#include "RealLifeProtocols.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "Code/Core/Camera.h"
 #include "Code/Core/World.h"
+#include "Code/Core/fileMgr.h"
 #include "Code/Maths/Vector.h"
 #include "Code/Peds/Ped.h"
 #include "Code/Peds/PlayerPed.h"
@@ -151,6 +159,14 @@ void GetSignaturePalette(Style style, uint32_t pHex, uint32_t sHex, Rgb &outP, R
             outP = RgbFromHex(0xFFAE00); // Super Solar Gold
             outS = RgbFromHex(0xFFF5B8); // White-Hot Core Energy
             break;
+        case Style::Butterflies:
+            outP = RgbFromHex(0x5EE8FF); // Iridescent Fairy Cyan
+            outS = RgbFromHex(0xFF77E9); // Luminous Monarch Pink
+            break;
+        case Style::CustomJson:
+            outP = RgbFromHex(0x66E8FF);
+            outS = RgbFromHex(0xFFFFFF);
+            break;
         default:
             outP = {1.0f, 1.0f, 1.0f};
             outS = {1.0f, 1.0f, 1.0f};
@@ -248,6 +264,27 @@ struct GroundMark {
     Rgb secondary{};
 };
 
+struct CustomFxConfig {
+    bool loaded = false;
+    std::string spriteFile;
+    std::string attach = "body"; // "body", "head", "feet", "ground"
+    Rgb primary{0.4f, 0.9f, 1.0f};
+    Rgb secondary{1.0f, 0.55f, 0.92f};
+    float size = 0.22f;
+    int count = 10;
+    bool orbit = true;
+    float orbitRadius = 0.78f;
+    float orbitSpeed = 1.6f;
+    float riseSpeed = 0.45f;
+    float sway = 0.65f;
+    bool flap = false;
+    bool groundRing = true;
+    bool trail = true;
+    bool light = true;
+    RwRaster *spriteRaster = nullptr;
+    bool spriteLoadTried = false;
+};
+
 struct PlayerFxSlot {
     bool active = false;
     uint16_t playerId = 0xFFFF; // 0xFFFF = local player
@@ -258,6 +295,7 @@ struct PlayerFxSlot {
     Rgb secondary{};
     float scale = 1.0f;
     uint8_t flags = 0;
+    char customName[48] = {};
 
     float time = 0.0f;
     bool hasLastPos = false;
@@ -289,6 +327,190 @@ int g_markCursor = 0;
 
 RwRaster *g_glowRaster = nullptr;
 bool g_glowInitTried = false;
+std::unordered_map<std::string, CustomFxConfig> g_customConfigs;
+std::unordered_map<std::string, RwRaster *> g_customRasters;
+
+// Sanitize custom FX / sprite filename (prevent path traversal)
+std::string SanitizeFxName(const char *raw) {
+    if (!raw) return {};
+    std::string out;
+    for (const char *p = raw; *p && out.size() < 44; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (std::isalnum(c) || c == '_' || c == '-' || c == '.') {
+            if (c == '.' && !out.empty() && out.back() == '.') continue;
+            out.push_back((char)std::tolower(c));
+        }
+    }
+    return out;
+}
+
+bool ReadWholeGameFile(const std::string &relPath, std::vector<uint8_t> &out) {
+    CFileMgr::SetDir("");
+    u_native fd = CFileMgr::OpenFile(relPath.c_str(), "rb");
+    if (fd == 0) return false;
+    int32 sz = CFileMgr::GetTotalSize(fd);
+    if (sz <= 0 || sz > 4 * 1024 * 1024) {
+        CFileMgr::CloseFile(fd);
+        return false;
+    }
+    out.resize((size_t)sz);
+    int32 got = CFileMgr::ReadBytes(fd, reinterpret_cast<char *>(out.data()), sz);
+    CFileMgr::CloseFile(fd);
+    return got == sz;
+}
+
+RwRaster *CreatePotRasterFromRgba(const uint8_t *rgba, int width, int height) {
+    if (!rgba || width <= 0 || height <= 0) return nullptr;
+    auto toPotDown = [](int v) -> int {
+        int p = 1;
+        while ((p << 1) <= v && (p << 1) <= 256) p <<= 1;
+        return p;
+    };
+    int potW = toPotDown(width);
+    int potH = toPotDown(height);
+    std::vector<uint8_t> resized;
+    const uint8_t *src = rgba;
+    if (potW != width || potH != height) {
+        resized.resize((size_t)potW * (size_t)potH * 4u);
+        for (int y = 0; y < potH; ++y) {
+            int sy = std::min(height - 1, (y * height) / potH);
+            const uint8_t *sRow = rgba + (size_t)sy * (size_t)width * 4u;
+            uint8_t *dRow = resized.data() + (size_t)y * (size_t)potW * 4u;
+            for (int x = 0; x < potW; ++x) {
+                int sx = std::min(width - 1, (x * width) / potW);
+                memcpy(dRow + (size_t)x * 4u, sRow + (size_t)sx * 4u, 4);
+            }
+        }
+        src = resized.data();
+        width = potW;
+        height = potH;
+    }
+    RwImage *img = RwImageCreate(width, height, 32);
+    if (!img) return nullptr;
+    if (!RwImageAllocatePixels(img)) {
+        RwImageDestroy(img);
+        return nullptr;
+    }
+    for (int y = 0; y < height; ++y) {
+        memcpy(img->cpPixels + y * img->stride, src + (size_t)y * (size_t)width * 4u, (size_t)width * 4u);
+    }
+    RwInt32 w = 0, h = 0, d = 0, flags = 0;
+    RwImageFindRasterFormat(img, rwRASTERTYPETEXTURE, &w, &h, &d, &flags);
+    RwRaster *raster = (w == width && h == height) ? RwRasterCreate(w, h, d, flags) : nullptr;
+    if (raster) {
+        raster = RwRasterSetFromImage(raster, img);
+    }
+    RwImageDestroy(img);
+    return raster;
+}
+
+RwRaster *GetOrLoadCustomSprite(const std::string &spriteFile) {
+    if (spriteFile.empty()) return nullptr;
+    auto it = g_customRasters.find(spriteFile);
+    if (it != g_customRasters.end()) return it->second;
+
+    RwRaster *raster = nullptr;
+    std::vector<uint8_t> raw;
+    if (ReadWholeGameFile("reallife/fx/" + spriteFile, raw)) {
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+        if (RealLifeProtocols::DecodePngRgba(raw.data(), raw.size(), w, h, rgba)) {
+            raster = CreatePotRasterFromRgba(rgba.data(), w, h);
+        }
+    }
+    g_customRasters[spriteFile] = raster;
+    return raster;
+}
+
+bool JsonFindValuePos(const std::string &json, const char *key, size_t &outValPos) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return false;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return false;
+    pos++;
+    while (pos < json.size() && std::isspace((unsigned char)json[pos])) pos++;
+    if (pos >= json.size()) return false;
+    outValPos = pos;
+    return true;
+}
+
+bool JsonReadString(const std::string &json, const char *key, std::string &out) {
+    size_t pos = 0;
+    if (!JsonFindValuePos(json, key, pos) || json[pos] != '"') return false;
+    pos++;
+    size_t end = json.find('"', pos);
+    if (end == std::string::npos) return false;
+    out = json.substr(pos, end - pos);
+    return true;
+}
+
+bool JsonReadFloat(const std::string &json, const char *key, float &out) {
+    size_t pos = 0;
+    if (!JsonFindValuePos(json, key, pos)) return false;
+    char *endPtr = nullptr;
+    float v = strtof(json.c_str() + pos, &endPtr);
+    if (endPtr == json.c_str() + pos || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+bool JsonReadBool(const std::string &json, const char *key, bool &out) {
+    size_t pos = 0;
+    if (!JsonFindValuePos(json, key, pos)) return false;
+    if (json.compare(pos, 4, "true") == 0) { out = true; return true; }
+    if (json.compare(pos, 5, "false") == 0) { out = false; return true; }
+    return false;
+}
+
+bool ParseHexColorString(const std::string &s, Rgb &out) {
+    if (s.empty()) return false;
+    const char *p = s.c_str();
+    if (*p == '#') p++;
+    else if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    if (!*p) return false;
+    uint32_t hex = (uint32_t)strtoul(p, nullptr, 16) & 0x00FFFFFFu;
+    out = RgbFromHex(hex);
+    return true;
+}
+
+const CustomFxConfig *GetOrLoadCustomConfig(const char *rawName) {
+    std::string key = SanitizeFxName(rawName);
+    if (key.empty()) return nullptr;
+    auto it = g_customConfigs.find(key);
+    if (it != g_customConfigs.end()) {
+        return it->second.loaded ? &it->second : nullptr;
+    }
+
+    CustomFxConfig cfg{};
+    std::vector<uint8_t> raw;
+    std::string path = "reallife/fx/" + key + ".json";
+    if (ReadWholeGameFile(path, raw)) {
+        std::string json(reinterpret_cast<const char *>(raw.data()), raw.size());
+        std::string sVal;
+        float fVal = 0.0f;
+        bool bVal = false;
+        if (JsonReadString(json, "sprite", sVal)) cfg.spriteFile = SanitizeFxName(sVal.c_str());
+        if (JsonReadString(json, "attach", sVal)) cfg.attach = sVal;
+        if (JsonReadString(json, "color", sVal)) ParseHexColorString(sVal, cfg.primary);
+        if (JsonReadString(json, "secondaryColor", sVal)) ParseHexColorString(sVal, cfg.secondary);
+        if (JsonReadFloat(json, "size", fVal)) cfg.size = std::max(0.05f, std::min(1.5f, fVal));
+        if (JsonReadFloat(json, "count", fVal)) cfg.count = std::max(1, std::min(20, (int)fVal));
+        if (JsonReadBool(json, "orbit", bVal)) cfg.orbit = bVal;
+        if (JsonReadFloat(json, "orbitRadius", fVal)) cfg.orbitRadius = std::max(0.25f, std::min(2.5f, fVal));
+        if (JsonReadFloat(json, "orbitSpeed", fVal)) cfg.orbitSpeed = std::max(0.1f, std::min(8.0f, fVal));
+        if (JsonReadFloat(json, "riseSpeed", fVal)) cfg.riseSpeed = std::max(-1.0f, std::min(3.5f, fVal));
+        if (JsonReadFloat(json, "sway", fVal)) cfg.sway = std::max(0.0f, std::min(2.0f, fVal));
+        if (JsonReadBool(json, "flap", bVal)) cfg.flap = bVal;
+        if (JsonReadBool(json, "groundRing", bVal)) cfg.groundRing = bVal;
+        if (JsonReadBool(json, "trail", bVal)) cfg.trail = bVal;
+        if (JsonReadBool(json, "light", bVal)) cfg.light = bVal;
+        cfg.loaded = true;
+    }
+
+    auto inserted = g_customConfigs.emplace(key, std::move(cfg));
+    return inserted.first->second.loaded ? &inserted.first->second : nullptr;
+}
 
 // Procedural 64x64 Gaussian radial glow raster (pure RenderWare, zero external assets)
 RwRaster *EnsureGlowRaster() {
@@ -664,6 +886,57 @@ void SpawnFootstepBurst(const PlayerFxSlot &slot, const Vec3 &footPos, float gro
             }
             break;
         }
+        case Style::Butterflies: {
+            m->kind = GroundMarkKind::SakuraRing;
+            m->radius = 0.38f * sc;
+            m->maxLife = 1.45f;
+
+            for (int i = 0; i < 6; ++i) {
+                Particle *p = AllocParticle();
+                p->kind = ParticleKind::Spark;
+                float a = RandRange(0.0f, kTwoPi);
+                float r = RandRange(0.05f, 0.24f * sc);
+                p->pos = {gPos.x + cosf(a) * r, gPos.y + sinf(a) * r, gPos.z + RandRange(0.06f, 0.28f)};
+                p->vel = {cosf(a) * RandRange(0.25f, 0.80f), sinf(a) * RandRange(0.25f, 0.80f), RandRange(0.55f, 1.30f)};
+                p->color = (i % 2 == 0) ? pCol : sCol;
+                p->colorEnd = sCol;
+                p->maxLife = RandRange(0.70f, 1.30f);
+                p->size = RandRange(0.08f, 0.14f) * sc;
+                p->drag = 1.5f;
+                p->gravity = 0.15f;
+                p->swayAmp = 0.45f;
+                p->swayFreq = RandRange(3.5f, 6.0f);
+                p->phase = RandRange(0.0f, kTwoPi);
+                p->twinkle = true;
+            }
+            break;
+        }
+        case Style::CustomJson: {
+            const CustomFxConfig *cfg = GetOrLoadCustomConfig(slot.customName);
+            m->kind = GroundMarkKind::NeonRing;
+            m->radius = 0.36f * sc;
+            m->maxLife = 1.10f;
+            if (cfg) {
+                m->primary = cfg->primary;
+                m->secondary = cfg->secondary;
+            }
+            for (int i = 0; i < 5; ++i) {
+                Particle *p = AllocParticle();
+                p->kind = ParticleKind::Spark;
+                float a = RandRange(0.0f, kTwoPi);
+                p->pos = {gPos.x + cosf(a) * 0.14f * sc, gPos.y + sinf(a) * 0.14f * sc, gPos.z + 0.08f};
+                p->vel = {cosf(a) * RandRange(0.25f, 0.8f), sinf(a) * RandRange(0.25f, 0.8f), RandRange(0.4f, 1.1f)};
+                p->color = cfg ? cfg->primary : pCol;
+                p->colorEnd = cfg ? cfg->secondary : sCol;
+                p->maxLife = RandRange(0.50f, 0.95f);
+                p->size = (cfg ? cfg->size * 0.45f : 0.10f) * sc;
+                p->drag = 1.5f;
+                p->gravity = 0.25f;
+                p->twinkle = true;
+                p->phase = RandRange(0.0f, kTwoPi);
+            }
+            break;
+        }
         case Style::NeonRibbon:
         case Style::RainbowTrail:
         default: {
@@ -810,6 +1083,39 @@ void SpawnIdleAmbient(const PlayerFxSlot &slot) {
             p->swayFreq = 9.5f;
             p->twinkle = true;
             break;
+        case Style::Butterflies:
+            p->kind = ParticleKind::Spark;
+            p->pos = {slot.torsoPos.x + cosf(a) * RandRange(0.45f, 0.95f) * sc,
+                      slot.torsoPos.y + sinf(a) * RandRange(0.45f, 0.95f) * sc,
+                      g.z + RandRange(0.25f, 1.75f) * sc};
+            p->vel = {-sinf(a) * 0.35f, cosf(a) * 0.35f, RandRange(-0.15f, 0.45f)};
+            p->color = (Rand01() < 0.5f) ? pCol : sCol;
+            p->colorEnd = Rgb{1.0f, 0.96f, 0.80f};
+            p->maxLife = RandRange(0.75f, 1.40f);
+            p->size = RandRange(0.06f, 0.12f) * sc;
+            p->gravity = 0.12f;
+            p->swayAmp = 0.35f;
+            p->swayFreq = 4.2f;
+            p->twinkle = true;
+            break;
+        case Style::CustomJson: {
+            const CustomFxConfig *cfg = GetOrLoadCustomConfig(slot.customName);
+            p->kind = ParticleKind::Spark;
+            float baseZ = (cfg && cfg->attach == "head") ? slot.headPos.z : (cfg && cfg->attach == "feet") ? g.z + 0.12f : g.z + RandRange(0.20f, 1.50f) * sc;
+            p->pos = {g.x + cosf(a) * RandRange(0.28f, cfg ? cfg->orbitRadius : 0.72f) * sc,
+                      g.y + sinf(a) * RandRange(0.28f, cfg ? cfg->orbitRadius : 0.72f) * sc,
+                      baseZ};
+            p->vel = {cosf(a) * 0.18f, sinf(a) * 0.18f, cfg ? cfg->riseSpeed : 0.45f};
+            p->color = cfg ? cfg->primary : pCol;
+            p->colorEnd = cfg ? cfg->secondary : sCol;
+            p->maxLife = RandRange(0.75f, 1.35f);
+            p->size = (cfg ? cfg->size * 0.48f : 0.10f) * sc;
+            p->gravity = 0.10f;
+            p->swayAmp = cfg ? cfg->sway * 0.45f : 0.30f;
+            p->swayFreq = 4.0f;
+            p->twinkle = true;
+            break;
+        }
         case Style::NeonRibbon:
         case Style::RainbowTrail:
         default:
@@ -1319,6 +1625,149 @@ void RenderDragonAura(const PlayerFxSlot &slot, const Vec3 &camPos) {
     }
 }
 
+// Render a single 3D animated flapping butterfly oriented along its velocity vector `fwd`
+void Push3DFlappingButterfly(const Vec3 &pos, const Vec3 &fwdIn, float wingSpan, float flapAngle,
+                             const Rgb &wingOuter, const Rgb &wingInner, uint8_t alpha) {
+    // Build local orthonormal frame (fwd, right, up)
+    float fLen = sqrtf(fwdIn.x * fwdIn.x + fwdIn.y * fwdIn.y + fwdIn.z * fwdIn.z);
+    Vec3 fwd = (fLen > 0.001f) ? Vec3{fwdIn.x / fLen, fwdIn.y / fLen, fwdIn.z / fLen} : Vec3{1.0f, 0.0f, 0.0f};
+    Vec3 worldUp = {0.0f, 0.0f, 1.0f};
+    Vec3 right = {
+        fwd.y * worldUp.z - fwd.z * worldUp.y,
+        fwd.z * worldUp.x - fwd.x * worldUp.z,
+        fwd.x * worldUp.y - fwd.y * worldUp.x,
+    };
+    float rLen = sqrtf(right.x * right.x + right.y * right.y + right.z * right.z);
+    if (rLen > 0.001f) { right.x /= rLen; right.y /= rLen; right.z /= rLen; }
+    else { right = {0.0f, 1.0f, 0.0f}; }
+    Vec3 up = {
+        right.y * fwd.z - right.z * fwd.y,
+        right.z * fwd.x - right.x * fwd.z,
+        right.x * fwd.y - right.y * fwd.x,
+    };
+
+    const float cFlap = cosf(flapAngle);
+    const float sFlap = sinf(flapAngle);
+
+    // Wing directions for left (-1) and right (+1)
+    const uint8_t orR = FloatToByte(wingOuter.r), orG = FloatToByte(wingOuter.g), orB = FloatToByte(wingOuter.b);
+    const uint8_t inR = FloatToByte(wingInner.r), inG = FloatToByte(wingInner.g), inB = FloatToByte(wingInner.b);
+
+    for (int side = -1; side <= 1; side += 2) {
+        float sgn = (float)side;
+        Vec3 wOut = {
+            right.x * (sgn * cFlap) + up.x * sFlap,
+            right.y * (sgn * cFlap) + up.y * sFlap,
+            right.z * (sgn * cFlap) + up.z * sFlap,
+        };
+
+        // Forewing (larger upper wing swept slightly forward)
+        Vec3 fRoot0 = {pos.x + fwd.x * (0.14f * wingSpan), pos.y + fwd.y * (0.14f * wingSpan), pos.z + fwd.z * (0.14f * wingSpan)};
+        Vec3 fRoot1 = {pos.x - fwd.x * (0.18f * wingSpan), pos.y - fwd.y * (0.18f * wingSpan), pos.z - fwd.z * (0.18f * wingSpan)};
+        Vec3 fTip0  = {
+            pos.x + fwd.x * (0.62f * wingSpan) + wOut.x * (1.05f * wingSpan),
+            pos.y + fwd.y * (0.62f * wingSpan) + wOut.y * (1.05f * wingSpan),
+            pos.z + fwd.z * (0.62f * wingSpan) + wOut.z * (1.05f * wingSpan),
+        };
+        Vec3 fTip1  = {
+            pos.x - fwd.x * (0.12f * wingSpan) + wOut.x * (0.85f * wingSpan),
+            pos.y - fwd.y * (0.12f * wingSpan) + wOut.y * (0.85f * wingSpan),
+            pos.z - fwd.z * (0.12f * wingSpan) + wOut.z * (0.85f * wingSpan),
+        };
+        g_batch.PushQuad(fRoot0, fTip0, fTip1, fRoot1, inR, inG, inB, alpha, orR, orG, orB, alpha);
+
+        // Hindwing (delicate rounded lower wing swept backward)
+        Vec3 hRoot0 = fRoot1;
+        Vec3 hRoot1 = {pos.x - fwd.x * (0.52f * wingSpan), pos.y - fwd.y * (0.52f * wingSpan), pos.z - fwd.z * (0.52f * wingSpan)};
+        Vec3 hTip0  = {
+            pos.x - fwd.x * (0.16f * wingSpan) + wOut.x * (0.72f * wingSpan),
+            pos.y - fwd.y * (0.16f * wingSpan) + wOut.y * (0.72f * wingSpan),
+            pos.z - fwd.z * (0.16f * wingSpan) + wOut.z * (0.72f * wingSpan),
+        };
+        Vec3 hTip1  = {
+            pos.x - fwd.x * (0.68f * wingSpan) + wOut.x * (0.48f * wingSpan),
+            pos.y - fwd.y * (0.68f * wingSpan) + wOut.y * (0.48f * wingSpan),
+            pos.z - fwd.z * (0.68f * wingSpan) + wOut.z * (0.48f * wingSpan),
+        };
+        g_batch.PushQuad(hRoot0, hTip0, hTip1, hRoot1, inR, inG, inB, (uint8_t)(alpha * 0.88f), orR, orG, orB, (uint8_t)(alpha * 0.85f));
+    }
+}
+
+void RenderButterfliesAura(const PlayerFxSlot &slot, const Vec3 &camPos,
+                           const Vec3 &camRight, const Vec3 &camUp,
+                           int countOverride = 12, float radiusOverride = 0.0f,
+                           float speedOverride = 0.0f, float sizeOverride = 0.0f,
+                           bool drawGroundRing = true) {
+    const float sc = slot.scale;
+    const float t = slot.time;
+    const Vec3 &g = slot.groundPos;
+    const float prF = slot.primary.r, pgF = slot.primary.g, pbF = slot.primary.b;
+
+    // 1. Delicate glowing fairy ring on the ground
+    if (drawGroundRing) {
+        float pulse = 0.82f + 0.18f * sinf(t * 2.6f);
+        PushFlatRing(g, 0.82f * sc, 0.055f * sc, 28, t * 0.55f,
+                     FloatToByte(prF), FloatToByte(pgF), FloatToByte(pbF), FloatToByte(0.55f * pulse), false);
+        PushFlatGlowDisc(g, 0.92f * sc, FloatToByte(prF), FloatToByte(pgF), FloatToByte(pbF), FloatToByte(0.18f * pulse));
+    }
+
+    // 2. Orbiting 3D Flapping Butterflies circling all around the body (knees -> torso -> head)
+    const int nButterflies = std::max(1, std::min(20, countOverride));
+    const float baseRad = (radiusOverride > 0.01f) ? radiusOverride : 0.82f;
+    const float baseSpd = (speedOverride > 0.01f) ? speedOverride : 1.55f;
+    const float baseSpan = (sizeOverride > 0.01f) ? sizeOverride : 0.19f;
+
+    for (int i = 0; i < nButterflies; ++i) {
+        float fi = (float)i;
+        float dir = (i % 3 == 0) ? -1.0f : 1.0f;
+        float spd = baseSpd * (0.72f + 0.45f * fmodf(fi * 0.37f, 1.0f)) * dir;
+        float phase = fi * 2.39996f; // golden-angle distribution around the player
+        float ang = t * spd + phase;
+
+        // Organic radial breathing + vertical figure-8 bobbing from waist to above shoulders
+        float rad = (baseRad * (0.68f + 0.44f * fmodf(fi * 0.53f, 1.0f)) + 0.14f * sinf(t * 2.3f + phase)) * sc;
+        float zBase = 0.30f + 1.38f * fmodf(fi * 0.29f + 0.17f, 1.0f);
+        float zBob = 0.24f * sinf(t * 1.9f + phase * 1.3f);
+
+        Vec3 bPos = {
+            slot.torsoPos.x + cosf(ang) * rad,
+            slot.torsoPos.y + sinf(ang) * rad,
+            g.z + (zBase + zBob) * sc,
+        };
+
+        // Velocity tangent so each butterfly faces its flight direction naturally
+        Vec3 bFwd = {
+            -sinf(ang) * rad * spd,
+             cosf(ang) * rad * spd,
+             0.24f * 1.9f * cosf(t * 1.9f + phase * 1.3f) * sc,
+        };
+
+        // Crisp rapid wing flap with slight pause at top/bottom
+        float flapSpeed = 16.0f + 5.0f * fmodf(fi * 0.41f, 1.0f);
+        float flapAngle = 0.15f + sinf(t * flapSpeed + phase) * 0.92f;
+        float span = baseSpan * (0.82f + 0.36f * fmodf(fi * 0.61f, 1.0f)) * sc;
+
+        // Iridescent color mix between primary, secondary, and soft gold shimmer
+        float colorMix = 0.5f + 0.5f * sinf(fi * 1.7f + t * 0.9f);
+        Rgb outerCol = LerpRgb(slot.primary, slot.secondary, colorMix);
+        Rgb innerCol = LerpRgb(outerCol, Rgb{1.0f, 0.98f, 0.90f}, 0.55f);
+
+        Push3DFlappingButterfly(bPos, bFwd, span, flapAngle, outerCol, innerCol, 232);
+
+        // Soft glowing fairy-halo around each butterfly's body
+        float hRad = span * 0.72f;
+        const Vec3 rx = {camRight.x * hRad, camRight.y * hRad, camRight.z * hRad};
+        const Vec3 uy = {camUp.x * hRad, camUp.y * hRad, camUp.z * hRad};
+        Vec3 q0 = {bPos.x - rx.x - uy.x, bPos.y - rx.y - uy.y, bPos.z - rx.z - uy.z};
+        Vec3 q1 = {bPos.x + rx.x - uy.x, bPos.y + rx.y - uy.y, bPos.z + rx.z - uy.z};
+        Vec3 q2 = {bPos.x + rx.x + uy.x, bPos.y + rx.y + uy.y, bPos.z + rx.z + uy.z};
+        Vec3 q3 = {bPos.x - rx.x + uy.x, bPos.y - rx.y + uy.y, bPos.z - rx.z + uy.z};
+        g_batch.PushQuad(q0, q1, q2, q3,
+                         FloatToByte(outerCol.r), FloatToByte(outerCol.g), FloatToByte(outerCol.b), 125,
+                         FloatToByte(outerCol.r), FloatToByte(outerCol.g), FloatToByte(outerCol.b), 125);
+    }
+}
+
 void RenderGroundMark(const GroundMark &m) {
     float u = Clamp01(m.age / m.maxLife);
     float fade = (u < 0.12f) ? (u / 0.12f) : Clamp01(1.0f - (u - 0.12f) / 0.88f);
@@ -1445,12 +1894,39 @@ void SetPlayerFx(uint16_t playerId, Style style, uint32_t primaryRgb, uint32_t s
     GetSignaturePalette(style, slot->primaryHex, slot->secondaryHex, slot->primary, slot->secondary);
     slot->scale = scale;
     slot->flags = flags;
+    slot->customName[0] = '\0';
     if (styleChanged) {
         slot->leftRibbon.Clear();
         slot->rightRibbon.Clear();
         slot->coreRibbon.Clear();
         slot->distAccum = 0.0f;
     }
+}
+
+void SetPlayerCustomFxName(uint16_t playerId, const char *fxName) {
+    std::string clean = SanitizeFxName(fxName);
+    if (clean.empty()) {
+        ClearPlayerFx(playerId);
+        return;
+    }
+    PlayerFxSlot *slot = FindOrAllocSlot(playerId, true);
+    if (!slot) return;
+    slot->style = Style::CustomJson;
+    snprintf(slot->customName, sizeof(slot->customName), "%s", clean.c_str());
+    slot->scale = 1.0f;
+    slot->flags = 0;
+    const CustomFxConfig *cfg = GetOrLoadCustomConfig(slot->customName);
+    if (cfg) {
+        slot->primary = cfg->primary;
+        slot->secondary = cfg->secondary;
+        if (!cfg->light) slot->flags |= kFlagNoLight;
+    } else {
+        GetSignaturePalette(Style::CustomJson, 0, 0, slot->primary, slot->secondary);
+    }
+    slot->leftRibbon.Clear();
+    slot->rightRibbon.Clear();
+    slot->coreRibbon.Clear();
+    slot->distAccum = 0.0f;
 }
 
 void ClearPlayerFx(uint16_t playerId) {
@@ -1521,7 +1997,7 @@ void OnFashionFxPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) 
             readU32(sRgb);
             readF32(scale);
             readU8(flags);
-            if (styleU8 > (uint8_t)Style::DragonAura) styleU8 = 0;
+            if (styleU8 > (uint8_t)Style::Butterflies) styleU8 = 0;
             SetPlayerFx(normalizePid(pid), (Style)styleU8, pRgb, sRgb, scale, flags);
             break;
         }
@@ -1537,6 +2013,17 @@ void OnFashionFxPacket(const uint8_t *data, size_t len, uint16_t localPlayerId) 
         }
         case 3: { // FASHION_SUB_CLEAR_ALL
             ResetAll();
+            break;
+        }
+        case 4: { // FASHION_SUB_SET_CUSTOM_NAME (reallife/fx/<name>.json + optional .png)
+            uint16_t pid = 0xFFFF;
+            uint8_t nameLen = 0;
+            if (!readU16(pid) || !readU8(nameLen)) return;
+            if (nameLen == 0 || nameLen > 44 || off + nameLen > len) return;
+            char nameBuf[48] = {};
+            memcpy(nameBuf, data + off, nameLen);
+            nameBuf[nameLen] = '\0';
+            SetPlayerCustomFxName(normalizePid(pid), nameBuf);
             break;
         }
         default:
@@ -1606,6 +2093,7 @@ void Update(float dtSeconds) {
         slot.movingThisFrame = (slot.speed > 0.35f);
 
         // Ribbon emission for trail-based styles
+        const CustomFxConfig *customCfg = (slot.style == Style::CustomJson) ? GetOrLoadCustomConfig(slot.customName) : nullptr;
         const bool hasFootRibbons =
             (slot.style == Style::NeonRibbon ||
              slot.style == Style::RainbowTrail ||
@@ -1613,7 +2101,9 @@ void Update(float dtSeconds) {
              slot.style == Style::SakuraFootsteps ||
              slot.style == Style::ShadowPhantom ||
              slot.style == Style::GoldenVip ||
-             slot.style == Style::DragonAura);
+             slot.style == Style::DragonAura ||
+             slot.style == Style::Butterflies ||
+             (customCfg && customCfg->trail));
 
         if (hasFootRibbons && slot.movingThisFrame) {
             slot.leftRibbon.sampleAccum += dtSeconds;
@@ -1799,6 +2289,20 @@ void Render3D() {
             RenderGoldenVipCrown(slot, camPos, camRight, camUp);
         } else if (slot.style == Style::DragonAura) {
             RenderDragonAura(slot, camPos);
+        } else if (slot.style == Style::Butterflies) {
+            RenderButterfliesAura(slot, camPos, camRight, camUp);
+        } else if (slot.style == Style::CustomJson) {
+            const CustomFxConfig *cfg = GetOrLoadCustomConfig(slot.customName);
+            if (cfg && cfg->flap) {
+                RenderButterfliesAura(slot, camPos, camRight, camUp,
+                                      cfg->count, cfg->orbitRadius, cfg->orbitSpeed, cfg->size, cfg->groundRing);
+            } else if (cfg && cfg->groundRing) {
+                float pulse = 0.84f + 0.16f * sinf(slot.time * 2.8f);
+                PushFlatRing(slot.groundPos, cfg->orbitRadius * slot.scale, 0.06f * slot.scale, 28,
+                             slot.time * 0.7f,
+                             FloatToByte(cfg->primary.r), FloatToByte(cfg->primary.g), FloatToByte(cfg->primary.b),
+                             FloatToByte(0.65f * pulse), false);
+            }
         }
     }
 
@@ -1853,6 +2357,49 @@ void Render3D() {
 
     g_batch.Flush();
 
+    // 5. Custom JSON + PNG Sprite Orbiters (reallife/fx/<name>.json + <sprite>.png)
+    for (int i = 0; i < kMaxActivePlayers; ++i) {
+        const PlayerFxSlot &slot = g_slots[i];
+        if (!slot.active || !slot.visibleThisFrame || slot.style != Style::CustomJson) continue;
+        if ((slot.flags & kFlagMoveOnly) != 0 && !slot.movingThisFrame) continue;
+        if (!isInFront(slot.groundPos, 2.5f)) continue;
+
+        const CustomFxConfig *cfg = GetOrLoadCustomConfig(slot.customName);
+        if (!cfg || cfg->flap) continue;
+
+        RwRaster *spr = GetOrLoadCustomSprite(cfg->spriteFile);
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)(spr ? spr : glowRaster));
+
+        const float sc = slot.scale;
+        const float t = slot.time;
+        const uint8_t cr = FloatToByte(cfg->primary.r);
+        const uint8_t cg = FloatToByte(cfg->primary.g);
+        const uint8_t cb = FloatToByte(cfg->primary.b);
+
+        for (int k = 0; k < cfg->count; ++k) {
+            float fk = (float)k;
+            float phase = fk * 2.39996f;
+            float dir = (k % 2 == 0) ? 1.0f : -1.0f;
+            float ang = (cfg->orbit ? t * cfg->orbitSpeed * dir : 0.0f) + phase;
+            float rad = cfg->orbitRadius * (0.70f + 0.40f * fmodf(fk * 0.47f, 1.0f)) * sc;
+            float zOff = 0.0f;
+            if (cfg->attach == "head") {
+                zOff = (slot.headPos.z - slot.groundPos.z) + 0.25f * sc + sinf(t * 2.2f + phase) * 0.14f * sc;
+            } else if (cfg->attach == "feet" || cfg->attach == "ground") {
+                zOff = 0.16f * sc + fabsf(sinf(t * 2.0f + phase)) * 0.22f * sc;
+            } else {
+                zOff = (0.30f + 1.35f * fmodf(fk * 0.31f + 0.13f, 1.0f) + cfg->sway * 0.28f * sinf(t * 2.1f + phase)) * sc;
+            }
+            Vec3 pos = {
+                slot.torsoPos.x + cosf(ang) * rad,
+                slot.torsoPos.y + sinf(ang) * rad,
+                slot.groundPos.z + zOff,
+            };
+            pushBillboard(pos, cfg->size * sc, cr, cg, cb, 235);
+        }
+        g_batch.Flush();
+    }
+
     // Restore default RenderWare state
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
@@ -1873,6 +2420,11 @@ void Shutdown() {
         RwRasterDestroy(g_glowRaster);
         g_glowRaster = nullptr;
     }
+    for (auto &kv : g_customRasters) {
+        if (kv.second) RwRasterDestroy(kv.second);
+    }
+    g_customRasters.clear();
+    g_customConfigs.clear();
     g_glowInitTried = false;
 }
 

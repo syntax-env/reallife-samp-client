@@ -17,6 +17,8 @@ enum class Style : uint8_t {
     ShadowPhantom   = 8, // Dark violet/crimson void wisps + ghost shadow ribbon trail
     GoldenVip       = 9, // Floating 3D royal crown + golden carpet trail + gold sparks
     DragonAura      = 10, // Super Aura / Dragon Energy: roaring flames + dual helix + pressure rings
+    Butterflies     = 11, // 3D flapping glowing butterflies orbiting the body + fairy dust
+    CustomJson      = 12, // Data-driven FX loaded from reallife/fx/<name>.json (+ optional .png sprite)
 };
 
 // Optional bitmask flags for SetPlayerFx (0 = default: dynamic light on, visible while idle)
@@ -31,6 +33,9 @@ void SetPlayerFx(uint16_t playerId,
                  uint32_t secondaryRgb = 0,
                  float scale = 1.0f,
                  uint8_t flags = 0);
+
+// Apply a data-driven custom FX defined in reallife/fx/<fxName>.json (zero app rebuild needed).
+void SetPlayerCustomFxName(uint16_t playerId, const char *fxName);
 
 // Remove Fashion FX from a player (pass 0xFFFE to clear all players).
 void ClearPlayerFx(uint16_t playerId);

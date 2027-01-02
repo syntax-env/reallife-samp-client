@@ -2662,7 +2662,13 @@ static void SendChatOrCommand(const char *text) {
         }
 
         if (token[0] == '\0' || strcasecmp(token, "help") == 0) {
-            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|dragon|off] [RRGGBB]");
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Fashion FX preview: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|dragon|butterfly|file <name>|off] [RRGGBB]");
+            return;
+        } else if (strcasecmp(token, "file") == 0 && colorTok[0] != '\0') {
+            FashionFxSystem::SetPlayerCustomFxName(0xFFFF, colorTok);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "-> Loaded custom Fashion FX: reallife/fx/%s.json", colorTok);
+            SampOverlay::AddChatMessage(0x66F0FFFF, msg);
             return;
         } else if (strcasecmp(token, "off") == 0 || strcasecmp(token, "stop") == 0 || strcmp(token, "0") == 0) {
             FashionFxSystem::ClearPlayerFx(0xFFFF);
@@ -2698,8 +2704,11 @@ static void SendChatOrCommand(const char *text) {
         } else if (strncasecmp(token, "dragon", 6) == 0 || strncasecmp(token, "super", 5) == 0 || strncasecmp(token, "aura", 4) == 0 || strncasecmp(token, "ssj", 3) == 0 || strcmp(token, "10") == 0) {
             st = FashionFxSystem::Style::DragonAura;
             label = "Super Aura / Dragon Energy";
+        } else if (strncasecmp(token, "butter", 6) == 0 || strncasecmp(token, "bfly", 4) == 0 || strcmp(token, "11") == 0) {
+            st = FashionFxSystem::Style::Butterflies;
+            label = "3D Glowing Butterflies Aura";
         } else {
-            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|dragon|off]");
+            SampOverlay::AddChatMessage(0xA9C4E4FF, "-> Unknown FX style. Try: /fxtest [neon|fire|ice|sakura|rune|rainbow|lightning|shadow|vip|dragon|butterfly|file <name>|off]");
             return;
         }
 
